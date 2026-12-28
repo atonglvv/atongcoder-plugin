@@ -159,22 +159,22 @@ pnpm run probe dist/core/vibecoding-core-darwin-arm64
 | VS Code 壳全链路 | ✅ 无头冒烟通过，退出码 0，无孤儿进程 | `extensions/vscode/test/smoke.mjs` |
 | Core 零原生模块护栏 | ✅ 通过 | `pnpm plain:check` |
 | 五平台交叉编译 | ✅ 产物均能生成（含 linux-arm64，133–155MB/个） | `pnpm core:pack` |
-| JetBrains 壳 | ⚠️ **编译已验证**，打包交给 CI 的 `jetbrains` job | `./scripts/check-kotlin.sh` → 5 个 class 通过 |
-| Windows / Linux 运行 | ⏳ 本机无法验证，已交给 CI 的 `smoke-binary` job | 首次 push 后看 Actions 结果 |
+| JetBrains 壳 | ✅ CI 打包通过，产物 `jetbrains-plugin` 可下载 | CI `jetbrains` job（`buildPlugin`）+ `scripts/check-kotlin.sh` |
+| Windows / Linux 运行 | ✅ 真机跑通 `--version` + 握手 | CI `smoke-binary` job（三平台矩阵） |
 
 ## 已知缺口（都记录在案，不是遗漏）
 
-1. **JetBrains 打包/运行未在本机跑完**：卡在 1.6GB 平台包下载，完整 `buildPlugin` 交给 CI。
-   已经验证的部分：依赖解析（`idea:idea:2026.1` 可解析）、插件应用成功、
-   `buildPlugin` / `runIde` / `verifyPlugin` 任务均已注册、Kotlin 源码能编过
-   （`scripts/check-kotlin.sh`）。未验证的是「能否被平台加载、面板能否显示」。
+1. **JetBrains 插件「能否被加载、面板能否显示」仍未在真机确认**。
+   CI 已证明 `buildPlugin` 能产出 zip（依赖解析到 `idea:idea:2026.1`、Kotlin 编译通过），
+   但 CI 是 ubuntu 无头环境，**jar 能打出来 ≠ IDE 里能装上并正常渲染 JCEF 面板**。
+   结论只能来自一次真机 `./gradlew runIde`（或把 zip 拖进 IDEA 装一次）。
    注意网上的 IntelliJ 插件教程大多是 Gradle 插件 **1.x**，照抄必失败：
    插件 id 已是 `org.jetbrains.intellij.platform`（2.20.1）、需要 Gradle 9.0+、
    依赖写法是 `intellijPlatform { intellijIdea(version) }`——2025.3 起 JetBrains
    不再单独发布 Community(IC) 包，`create("IC", ...)` 会报 "no longer published"。
-2. **Windows / Linux 只验证了交叉编译，没验证运行**。
-   本机无虚拟机，`bun build --compile` 成功 ≠ 目标机能跑。
-   发布前必须在真机或 CI 矩阵里跑一次 `--version` 与握手冒烟。
+2. **Windows / macOS 上的「真机运行」仍只覆盖到 Core 二进制**：CI 的 `smoke-binary`
+   已在三平台跑通 `--version` + 协议握手，但两端壳（VS Code 扩展 / IDEA 插件）
+   在这些平台上的**交互行为**没有自动化验证。扩展与插件的 GUI 冒烟需要真机或带显示的环境。
 3. **JetBrains 侧 `fs/write` 故意未实现**。M0 只做只读操作是有意的：
    JetBrains 的写入必须走 PSI + `WriteCommandAction` 才能进 undo 栈，
    偷偷落盘会毁掉用户的撤销历史。宁可明确拒绝（返回 `-32001`）。
