@@ -137,6 +137,10 @@ jobs:
           - os: macos-latest
             file: vibecoding-core-darwin-arm64
     steps:
+      # 必须先 checkout：下面的探测脚本 scripts/probe-binary.mjs 在仓库里，
+      # download-artifact 只把二进制放到 runner，不带源码（漏这步会 MODULE_NOT_FOUND）
+      - uses: actions/checkout@v4
+
       - uses: actions/download-artifact@v4
         with:
           name: core-binaries
