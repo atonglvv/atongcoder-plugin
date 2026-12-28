@@ -166,6 +166,15 @@ jobs:
           gradle-version: '8.14'
           cache-read-only: false
 
+      # 空值属性会让 Gradle 在解析参数阶段直接崩（连构建脚本都进不去），
+      # 报错文案还不指向本文件，加一道前置检查省得下次再查一遍
+      - name: Preflight - no empty gradle properties
+        run: |
+          if grep -nE "^[[:space:]]*[A-Za-z0-9_.-]+[[:space:]]*=[[:space:]]*$" gradle.properties; then
+            echo "::error::gradle.properties 存在空值属性，Gradle 会直接失败"
+            exit 1
+          fi
+
       - name: Build plugin
         working-directory: extensions/jetbrains
         run: gradle buildPlugin --no-daemon --stacktrace

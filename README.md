@@ -99,9 +99,16 @@ pnpm build && pnpm core:pack darwin-arm64
 **注意：本仓库还没有生成 Gradle wrapper**，所以下面的 `./gradlew` 需要先生成一次。
 完整构建需要 JDK 21（IDEA 2024.2+ 的字节码目标就是 21）。
 
+> **JDK 21 通过 `JAVA_HOME` 传入，不要写进 `gradle.properties` 的 `org.gradle.java.home`。**
+> 该属性一旦写成空值，Gradle 会在**解析参数阶段**就失败
+> （`Value '' given for org.gradle.java.home Gradle property is invalid`），
+> 连构建脚本都进不去，报错也不指向这个文件。CI 里由 `actions/setup-java` 设好环境，
+> 并有一道 preflight 检查挡住空值属性。
+
 ```bash
 # 1) 装 JDK 21（没有 Homebrew bottle，用 Temurin 官方 pkg 最省事）
 #    https://adoptium.net/temurin/releases/?version=21
+export JAVA_HOME=$(/usr/libexec/java_home -v 21)   # macOS；Linux 指向 JDK 21 目录
 # 2) 生成 wrapper（需要一次本机 gradle；brew install gradle 即可）
 cd extensions/jetbrains
 gradle wrapper --gradle-version 8.14
