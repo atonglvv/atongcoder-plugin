@@ -2,6 +2,7 @@
   "name": "vibecoding",
   "version": "0.0.1",
   "private": true,
+  "license": "Apache-2.0",
   "description": "Vibecoding agent - IDE 插件（VS Code + JetBrains），Core 与壳分离",
   "packageManager": "pnpm@12.31.0",
   "engines": {

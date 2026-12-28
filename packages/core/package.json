@@ -2,6 +2,7 @@
   "name": "@vibecoding/core",
   "version": "0.0.1",
   "private": true,
+  "license": "Apache-2.0",
   "description": "vibecoding agent 内核：stdio JSON-RPC 服务端，不含任何原生模块",
   "type": "module",
   "main": "./dist/main.js",

@@ -2,6 +2,8 @@
 
 代码 vibecoding 助手的 IDE 插件，同时支持 **IDEA** 与 **VS Code**，覆盖 Windows / macOS / Linux。
 
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+
 当前状态：**M0 骨架完成**（协议 + Core + 两个壳的最小可运行版本，模型尚未接入）。
 
 设计文档、路线图、风险清单、架构决策记录都在 [`docs/`](docs/README.md)，本文件只讲**怎么跑起来**。
@@ -189,6 +191,19 @@ pnpm run probe dist/core/vibecoding-core-darwin-arm64
 
 ## 与其他文档的关系
 
-架构取舍、路线图、风险清单属于内部规划文档（`01-架构设计.md`、`02-路线图.md`、`03-风险清单.md`），
-目前不在本仓库内，需要时另行同步。
-本 README 只讲**已经落地的东西**，不重复规划内容。
+本 README 只讲**已经落地且能验证的东西**。设计和决策文档都在 [`docs/`](docs/README.md)：
+
+- [`docs/vibecoding-plan/01-架构设计.md`](docs/vibecoding-plan/01-架构设计.md) — 为什么是「一个 Core 两套壳」
+- [`docs/vibecoding-plan/02-路线图.md`](docs/vibecoding-plan/02-路线图.md) — M0–M4 与分工
+- [`docs/vibecoding-plan/03-风险清单.md`](docs/vibecoding-plan/03-风险清单.md) — 会咬人的坑
+- [`docs/adr/`](docs/adr/) — 已定型的架构决策及其否决方案
+
+冲突时的事实来源顺序：**代码 > ADR > 设计稿 > 环境记录**。
+
+## 许可证
+
+[Apache License 2.0](LICENSE)，含明确的专利授权与专利报复条款；商标权不随许可授予。
+引用或分发时请保留 [`NOTICE`](NOTICE)。
+
+这意味着你可以自由商用、修改、闭源再分发，但**修改过的文件需保留原声明并注明改动**
+（Apache-2.0 §4(b)）。贡献者提交代码即表示同意以同一许可授权（§5）。

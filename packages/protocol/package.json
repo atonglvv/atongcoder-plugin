@@ -2,6 +2,7 @@
   "name": "@vibecoding/protocol",
   "version": "0.1.0",
   "private": false,
+  "license": "Apache-2.0",
   "description": "Core 与 IDE 壳之间的唯一契约：schema、方法名、错误码、帧格式",
   "type": "module",
   "main": "./dist/index.js",

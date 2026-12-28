@@ -4,7 +4,7 @@
   "description": "代码 vibecoding 助手（VS Code 壳）：Agent 自主改代码",
   "version": "0.0.1",
   "publisher": "vibecoding",
-  "license": "UNLICENSED",
+  "license": "Apache-2.0",
   "private": true,
   "type": "module",
   "engines": {
