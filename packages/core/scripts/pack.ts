@@ -7,7 +7,7 @@
 // 因此发布时必须按平台分包，不能把四个二进制塞进一个 vsix。
 
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -77,7 +77,63 @@ function mb(bytes: number): string {
   return `${(bytes / 1024 / 1024).toFixed(0)}MB`
 }
 
+/** 协议包编译产物：bun 编译 main.ts 时通过 package.json 的 main 解析到它 */
+const PROTOCOL_DIST = join(REPO_ROOT, 'packages', 'protocol', 'dist', 'index.js')
+
+/**
+ * 保证协议包已构建。
+ *
+ * 为什么必须在这里做：pack 用 bun 把 main.ts 打包成单文件二进制，
+ * bun 解析 `@vibecoding/protocol` 走的是 package.json 的 main → dist/index.js。
+ * 若 dist 不存在，五个目标会一起报「Could not resolve」，而报错文案完全没提"协议包没构建"，
+ * 排查成本很高（CI 首次跑就是这么挂的）。前置条件应该由脚本自己兜住。
+ */
+function ensureProtocolBuilt(): void {
+  if (existsSync(PROTOCOL_DIST)) return
+
+  process.stdout.write('协议包尚未构建，先构建 @vibecoding/protocol…\n')
+  const pnpm = process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm'
+
+  // tsc -b 会读 .tsbuildinfo 判断"无需重建"，即使 dist 已被删掉。
+  // 这个缓存文件是纯推导产物，删掉让 tsc 重新计算是最省事且安全的做法。
+  const buildInfo = join(REPO_ROOT, 'packages', 'protocol', 'tsconfig.tsbuildinfo')
+  if (existsSync(buildInfo)) {
+    process.stdout.write('清掉过期的 .tsbuildinfo（它会骗 tsc 说"无需重建"）…\n')
+    try {
+      rmSync(buildInfo)
+    } catch {
+      /* 删不掉就继续，下面还有 --force 兜底 */
+    }
+  }
+
+  try {
+    execFileSync(pnpm, ['--filter', '@vibecoding/protocol', 'run', 'build'], { stdio: 'inherit' })
+  } catch (err) {
+    process.stderr.write(`❌ 协议包构建失败: ${(err as Error).message}\n`)
+    process.exit(1)
+  }
+
+  // 兜底：无论缓存怎么闹，强制再跑一次增量构建
+  if (!existsSync(PROTOCOL_DIST)) {
+    process.stdout.write('仍未产出 dist，强制重建…\n')
+    try {
+      execFileSync(pnpm, ['--filter', '@vibecoding/protocol', 'exec', 'tsc', '-b', '--force'], {
+        stdio: 'inherit',
+      })
+    } catch {
+      /* 交给下面的检查统一报错 */
+    }
+  }
+
+  if (!existsSync(PROTOCOL_DIST)) {
+    process.stderr.write(`❌ 协议包构建后仍找不到 ${PROTOCOL_DIST}，打包中止\n`)
+    process.exit(1)
+  }
+}
+
 function main(): void {
+  ensureProtocolBuilt()
+
   const only = process.argv.slice(2).filter((a) => !a.startsWith('-'))
   const selected = only.length
     ? TARGETS.filter((t) => only.includes(t.platform) || only.includes(t.bun))

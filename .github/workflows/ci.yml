@@ -93,6 +93,11 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
+      # 先构建协议包：pack 用 bun 解析 @vibecoding/protocol 会找 dist/index.js，
+      # 缺了会五个目标一起报 Could not resolve（pack 自身也会自动补，这里显式化让日志清楚）
+      - name: Build workspace packages
+        run: pnpm run build
+
       - name: Cross-compile all platform binaries
         run: pnpm run core:pack
 
