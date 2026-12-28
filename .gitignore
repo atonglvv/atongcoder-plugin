@@ -24,3 +24,4 @@ coverage/
 *.jks
 .npmrc
 .yarnrc
+.intellijPlatform/

@@ -14,7 +14,7 @@ plugins {
     // 用 kotlinc 直编时也复现过这个问题（见 scripts/check-kotlin.sh 里的说明）：
     // IDEA 2026.1 的平台 jar 比 2.1 新，所以这里不取 2.1。
     id("org.jetbrains.kotlin.jvm") version "2.2.20"
-    id("org.jetbrains.intellij.platform") version "2.1.0"
+    id("org.jetbrains.intellij.platform") version "2.20.1"
 }
 
 group = providers.gradleProperty("pluginGroup").get()
@@ -31,7 +31,10 @@ dependencies {
     // 用 IDEA Community 作为编译目标；Ultimate 的 API 是超集，
     // 只要不碰 Ultimate 专有 API，同一份产物在两者都能跑。
     intellijPlatform {
-        create("IC", providers.gradleProperty("platformVersion").get())
+        // 2025.3 起 JetBrains 不再单独发布 Community 包（IC），
+        // 改用统一的 intellijIdea(...)；仍用 create("IC", ...) 会报
+        // "IntelliJ IDEA Community (IC) is no longer published since 2025.3"。
+        intellijIdea(providers.gradleProperty("platformVersion").get())
         // JCEF 是可选模块，必须显式声明，否则 JBCefBrowser 编译不过
         bundledPlugin("com.intellij.java")
     }
