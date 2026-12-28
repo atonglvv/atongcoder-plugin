@@ -4,6 +4,8 @@
 
 当前状态：**M0 骨架完成**（协议 + Core + 两个壳的最小可运行版本，模型尚未接入）。
 
+设计文档、路线图、风险清单、架构决策记录都在 [`docs/`](docs/README.md)，本文件只讲**怎么跑起来**。
+
 ---
 
 ## 为什么是这个结构
@@ -97,7 +99,8 @@ pnpm build && pnpm core:pack darwin-arm64
 ### 在 IDEA 里手测
 
 **注意：本仓库还没有生成 Gradle wrapper**，所以下面的 `./gradlew` 需要先生成一次。
-完整构建需要 JDK 21（IDEA 2024.2+ 的字节码目标就是 21）。
+完整构建需要 **JDK 21**（字节码目标）和 **Gradle 9.0+**——IntelliJ Platform Gradle Plugin 2.20.1
+低于 9.0 会直接拒绝应用（`requires Gradle 9.0.0 and higher`）。
 
 > **JDK 21 通过 `JAVA_HOME` 传入，不要写进 `gradle.properties` 的 `org.gradle.java.home`。**
 > 该属性一旦写成空值，Gradle 会在**解析参数阶段**就失败
@@ -111,7 +114,7 @@ pnpm build && pnpm core:pack darwin-arm64
 export JAVA_HOME=$(/usr/libexec/java_home -v 21)   # macOS；Linux 指向 JDK 21 目录
 # 2) 生成 wrapper（需要一次本机 gradle；brew install gradle 即可）
 cd extensions/jetbrains
-gradle wrapper --gradle-version 8.14
+gradle wrapper --gradle-version 9.9.4
 # 3) 跑起来（首次下载 IDE 平台 1GB+，之后走缓存）
 ./gradlew runIde
 ```
@@ -159,11 +162,14 @@ pnpm run probe dist/core/vibecoding-core-darwin-arm64
 
 ## 已知缺口（都记录在案，不是遗漏）
 
-1. **JetBrains 打包/运行未在本机跑通**：缺 JDK 21 + Gradle wrapper + 1GB 平台下载。
-   代码本身已经验证能编过（`scripts/check-kotlin.sh`），但「能否被平台加载、面板能否显示」
-   必须等真机 `./gradlew runIde` 才有结论。
-   注意网上的 IntelliJ 插件教程大多是 Gradle 插件 **1.x**，照抄会失败：
-   插件 id 已改为 `org.jetbrains.intellij.platform`，依赖用 `intellijPlatform { create(...) }`。
+1. **JetBrains 打包/运行未在本机跑完**：卡在 1.6GB 平台包下载，完整 `buildPlugin` 交给 CI。
+   已经验证的部分：依赖解析（`idea:idea:2026.1` 可解析）、插件应用成功、
+   `buildPlugin` / `runIde` / `verifyPlugin` 任务均已注册、Kotlin 源码能编过
+   （`scripts/check-kotlin.sh`）。未验证的是「能否被平台加载、面板能否显示」。
+   注意网上的 IntelliJ 插件教程大多是 Gradle 插件 **1.x**，照抄必失败：
+   插件 id 已是 `org.jetbrains.intellij.platform`（2.20.1）、需要 Gradle 9.0+、
+   依赖写法是 `intellijPlatform { intellijIdea(version) }`——2025.3 起 JetBrains
+   不再单独发布 Community(IC) 包，`create("IC", ...)` 会报 "no longer published"。
 2. **Windows / Linux 只验证了交叉编译，没验证运行**。
    本机无虚拟机，`bun build --compile` 成功 ≠ 目标机能跑。
    发布前必须在真机或 CI 矩阵里跑一次 `--version` 与握手冒烟。
