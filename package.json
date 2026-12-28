@@ -14,6 +14,8 @@
     "core:pack": "pnpm --filter @vibecoding/core run pack",
     "plain:check": "pnpm --filter @vibecoding/core run plain:check",
     "smoke": "node extensions/vscode/test/smoke.mjs",
-    "verify": "pnpm run typecheck && pnpm run build && pnpm run plain:check && pnpm -r --if-present run test && pnpm run smoke"
+    "verify": "pnpm run typecheck && pnpm run build && pnpm run plain:check && pnpm -r --if-present run test && pnpm run smoke",
+    "probe": "node scripts/probe-binary.mjs",
+    "core:pack:host": "node scripts/pack-host.mjs"
   }
 }

@@ -1,0 +1,174 @@
+name: CI
+
+# 这个工作流的存在理由很具体：M0 里有两件事在本机验证不了——
+#  1) Windows / Linux 上 Core 二进制能不能真的跑起来（交叉编译成功 ≠ 能运行）
+#  2) JetBrains 插件能不能被平台加载（本机缺 JDK 21 和 Gradle wrapper）
+# 这两件事只能靠多平台 runner 解决，所以 CI 不是形式，是补验证。
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION: '22' # 与 engines.node >=20 对齐，取偶数 LTS 更稳
+  BUN_VERSION: '1.5.0'
+
+jobs:
+  verify:
+    name: verify (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false # 三个平台都要看到结果，别因为一个红了就藏起另外两个
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.31.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      - run: pnpm install --frozen-lockfile
+
+      # plain:check 单独提前跑：它 5 秒就能否掉一次「偷偷引入原生模块」的改动，
+      # 没必要等完整构建
+      - name: Guardrail - core stays plain JS
+        run: pnpm run plain:check
+
+      - name: Build
+        run: pnpm run build
+
+      - name: Test
+        run: pnpm -r --if-present run test
+
+      # 冒烟测试会去找属于本平台的二进制，所以先按宿主机编一个
+      # （不全量编四个平台：那要下载四份运行时，在三个 runner 上重复四次纯浪费）
+      - name: Build host binary
+        run: pnpm run core:pack:host
+
+      - name: Shell smoke test (real process, headless)
+        run: pnpm run smoke
+
+      - name: Probe host binary (version + handshake)
+        shell: bash
+        run: |
+          BIN="dist/core/$(ls dist/core | head -1)"
+          "$BIN" --version
+          node scripts/probe-binary.mjs "$BIN"
+
+  binaries:
+    name: compile binaries (4 targets)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.31.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Cross-compile all platform binaries
+        run: pnpm run core:pack
+
+      # 关键一步：本机只能证明 darwin-arm64 跑得起来，
+      # 这里至少证明每个产物都是非空的可执行文件
+      - name: Sanity check artifacts
+        run: |
+          ls -lh dist/core/
+          for f in dist/core/*; do
+            size=$(stat -c%s "$f")
+            echo "$f -> $size bytes"
+            if [ "$size" -lt 50000000 ]; then
+              echo "::error::$f 体积异常（$size bytes），编译可能失败"
+              exit 1
+            fi
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: core-binaries
+          path: dist/core/*
+          retention-days: 7
+
+  # Windows / Linux 上「能编译」和「能运行」是两件事，所以单独跑一次真实执行
+  smoke-binary:
+    name: run binary (${{ matrix.os }})
+    needs: binaries
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            file: vibecoding-core-linux-x64
+          - os: windows-latest
+            file: vibecoding-core-windows-x64.exe
+          - os: macos-latest
+            file: vibecoding-core-darwin-arm64
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: core-binaries
+          path: dist/core
+
+      - name: Version + handshake probe
+        shell: bash
+        run: |
+          chmod +x "dist/core/${{ matrix.file }}" || true
+          ./dist/core/${{ matrix.file }} --version
+          node scripts/probe-binary.mjs "dist/core/${{ matrix.file }}"
+
+  jetbrains:
+    name: jetbrains build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      # 仓库还没有 gradle wrapper，用 action 提供的 gradle
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14'
+          cache-read-only: false
+
+      - name: Build plugin
+        working-directory: extensions/jetbrains
+        run: gradle buildPlugin --no-daemon --stacktrace
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: jetbrains-plugin
+          path: extensions/jetbrains/build/distributions/*.zip
+          retention-days: 7
+          if-no-files-found: warn

@@ -118,6 +118,25 @@ gradle wrapper --gradle-version 8.14
 ./scripts/check-kotlin.sh    # 用本机 IDEA 的 jar 直接编译，5 秒出结果
 ```
 
+## 自动验证（GitHub Actions）
+
+`.github/workflows/ci.yml` 四个 job，不是为了好看，是补本机做不到的验证：
+
+| job | 在哪些平台 | 证明什么 |
+|---|---|---|
+| `verify` | ubuntu / windows / macos | 三个平台上构建、测试、编译二进制、跑真实壳冒烟 |
+| `binaries` | ubuntu | 四个（+linux-arm64 共五个）交叉编译产物都非空且体积正常 |
+| `smoke-binary` | ubuntu / windows / macos | 下载产物后**真的启动并握手**——交叉编译成功 ≠ 目标机能运行 |
+| `jetbrains` | ubuntu + JDK 21 | Gradle 打包 JetBrains 插件（本机缺 JDK 21，只能靠 CI） |
+
+本地等价复跑：
+
+```bash
+pnpm run plain:check && pnpm run build && pnpm -r --if-present run test
+pnpm run core:pack:host && pnpm run smoke
+pnpm run probe dist/core/vibecoding-core-darwin-arm64
+```
+
 ## M0 已验证到什么程度
 
 | 项目 | 状态 | 证据 |
@@ -127,9 +146,9 @@ gradle wrapper --gradle-version 8.14
 | Core 二进制自检 | ✅ `--version` 正常，Mach-O arm64，133MB | `dist/core/vibecoding-core-darwin-arm64` |
 | VS Code 壳全链路 | ✅ 无头冒烟通过，退出码 0，无孤儿进程 | `extensions/vscode/test/smoke.mjs` |
 | Core 零原生模块护栏 | ✅ 通过 | `pnpm plain:check` |
-| 四平台交叉编译 | ✅ 产物均能生成（133–155MB/个） | `pnpm core:pack` |
-| JetBrains 壳 | ⚠️ **编译已验证**，打包/运行未验证（缺 JDK 21 + wrapper） | `./scripts/check-kotlin.sh` → 5 个 class 通过 |
-| Windows / Linux 运行 | ⚠️ 只验证了「能编译」，未验证「能运行」 | 见下方「已知缺口」 |
+| 五平台交叉编译 | ✅ 产物均能生成（含 linux-arm64，133–155MB/个） | `pnpm core:pack` |
+| JetBrains 壳 | ⚠️ **编译已验证**，打包交给 CI 的 `jetbrains` job | `./scripts/check-kotlin.sh` → 5 个 class 通过 |
+| Windows / Linux 运行 | ⏳ 本机无法验证，已交给 CI 的 `smoke-binary` job | 首次 push 后看 Actions 结果 |
 
 ## 已知缺口（都记录在案，不是遗漏）
 

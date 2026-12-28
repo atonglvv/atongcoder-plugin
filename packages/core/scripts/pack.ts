@@ -56,6 +56,15 @@ const TARGETS: Target[] = [
     runnableHere: false,
   },
   {
+    // 协议里允许 linux-arm64（壳在 ARM Linux 上会探测到这个值，如 Graviton、Apple 容器、部分 CI），
+    // 早先没有这个 target 会导致壳找不到二进制——补齐，避免"协议允许但发布缺失"。
+    bun: 'bun-linux-arm64',
+    platform: 'linux-arm64',
+    file: 'vibecoding-core-linux-arm64',
+    exe: false,
+    runnableHere: false,
+  },
+  {
     bun: 'bun-windows-x64',
     platform: 'win32-x64',
     file: 'vibecoding-core-win32-x64.exe',
