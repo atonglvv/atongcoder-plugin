@@ -131,11 +131,11 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
-            file: vibecoding-core-linux-x64
+            target: linux-x64
           - os: windows-latest
-            file: vibecoding-core-windows-x64.exe
+            target: win32-x64
           - os: macos-latest
-            file: vibecoding-core-darwin-arm64
+            target: darwin-arm64
     steps:
       # 必须先 checkout：下面的探测脚本 scripts/probe-binary.mjs 在仓库里，
       # download-artifact 只把二进制放到 runner，不带源码（漏这步会 MODULE_NOT_FOUND）
@@ -149,10 +149,25 @@ jobs:
       - name: Version + handshake probe
         shell: bash
         run: |
-          chmod +x "dist/core/${{ matrix.file }}" || true
-          ./dist/core/${{ matrix.file }} --version
-          node scripts/probe-binary.mjs "dist/core/${{ matrix.file }}"
+          echo "dist/core 实际内容："; ls -l dist/core
 
+          # 按平台前缀匹配，不硬编码文件名。产物名由 pack.ts 单方面决定，
+          # 此前就是因为 CI 写 windows-x64、产物叫 win32-x64 而挂掉。
+          bin=$(ls dist/core | grep -E "^vibecoding-core-${{ matrix.target }}" | head -1)
+          if [ -z "$bin" ]; then
+            echo "::error::dist/core 中没有匹配 vibecoding-core-${{ matrix.target }} 的产物"
+            exit 1
+          fi
+          path="dist/core/$bin"
+          echo "探测目标: $path"
+
+          chmod +x "$path" || true
+          # 1) 直接启动：证明产物在该平台是可执行文件（不只是能 spawn）
+          "./$path" --version
+
+          # 2) 真实握手：证明它在该平台能起协议、应答 initialize
+          #    Windows 上传给 node 的路径用反斜杠，避免 spawn 前处理差异
+          node scripts/probe-binary.mjs "$(cygpath -w "$path" 2>/dev/null || echo "$path")"
   jetbrains:
     name: jetbrains build
     runs-on: ubuntu-latest
