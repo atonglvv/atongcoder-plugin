@@ -1,0 +1,22 @@
+<idea-plugin>
+    <id>dev.vibecoding</id>
+    <name>Vibecoding</name>
+    <vendor>vibecoding</vendor>
+
+    <description><![CDATA[
+        代码 vibecoding 助手（JetBrains 壳）。
+        <br/>
+        M0 骨架：与 Core 建立双向 JSON-RPC 通道，验证两端协议一致。
+    ]]></description>
+
+    <!-- 只依赖平台模块，不依赖 Ultimate 专有能力，保证 Community 版可用 -->
+    <depends>com.intellij.modules.platform</depends>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <toolWindow
+                id="Vibecoding"
+                anchor="right"
+                icon="AllIcons.Toolwindows.ToolWindowMessages"
+                factoryClass="dev.vibecoding.jetbrains.VibecodingToolWindowFactory"/>
+    </extensions>
+</idea-plugin>

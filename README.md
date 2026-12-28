@@ -1,0 +1,162 @@
+# Vibecoding
+
+代码 vibecoding 助手的 IDE 插件，同时支持 **IDEA** 与 **VS Code**，覆盖 Windows / macOS / Linux。
+
+当前状态：**M0 骨架完成**（协议 + Core + 两个壳的最小可运行版本，模型尚未接入）。
+
+---
+
+## 为什么是这个结构
+
+核心决策只有一条：**一个 Core，两套壳**。
+
+```
+┌─────────────────┐         ┌─────────────────┐
+│  VS Code 扩展    │         │  JetBrains 插件  │   ← 壳：只负责 UI 与 IDE 能力
+│  (TypeScript)    │         │  (Kotlin/JVM)    │
+└────────┬────────┘         └────────┬────────┘
+         │   stdio JSON-RPC v0.1      │
+         └───────────┬────────────────┘
+                     ▼
+          ┌────────────────────┐
+          │  Core（纯 JS 单二进制）│        ← 大脑：Agent 循环、模型调用、工具编排
+          │  Bun 交叉编译四平台    │
+          └────────────────────┘
+```
+
+三条不可协商的约束，写完骨架就已经用测试和脚本锁住了：
+
+1. **Core 里不出现原生模块**（无 tree-sitter / sqlite / keyring）。
+   一旦引入，macOS 公证、Windows 签名、Linux glibc 三线同时爆炸。
+   → `packages/core/scripts/check-plain.ts` 在 CI 里强制这条。
+
+2. **Core 不直接碰 fs 和终端**。读写文件、跑命令一律通过壳的 `request/editor`。
+   因为只有壳知道：用户有未保存的 buffer、写入要进 undo 栈、终端要用户看得见能中断。
+   → `packages/core/test/e2e.test.ts` 里有专门的断言：Core 必须反向调用壳去 stat 文件。
+
+3. **协议只加字段不改语义**。改语义就换方法名并 bump 主版本。
+   两端各自手写编解码（TS / Kotlin），靠同一份帧格式和契约测试防漂移。
+
+## 目录
+
+```
+packages/protocol/    协议：zod schema + Content-Length 帧格式（两端唯一契约）
+packages/core/        Core：stdio JSON-RPC 服务端 + 会话 + 工具编排
+extensions/vscode/    VS Code 壳：Webview 面板 + Core 客户端 + editor 能力实现
+extensions/jetbrains/ JetBrains 壳：JCEF 面板 + Kotlin 版 Core 客户端
+dist/core/            Core 编译产物（每平台 133–155MB，不进 git）
+```
+
+## 跑起来
+
+前置：Node ≥ 20、pnpm、Bun。JetBrains 侧另需 **JDK 21**（IDEA 2024.2+ 的编译目标就是 21，17 会直接编译失败）。
+
+```bash
+pnpm install
+pnpm verify          # 全量：类型检查 + 构建 + 护栏 + 测试 + 冒烟
+```
+
+分步：
+
+```bash
+pnpm build                    # protocol → core → vscode 扩展
+pnpm test                     # 先构建再跑测试（Core 是子进程测试，需要 dist）
+pnpm plain:check              # 确认 Core 仍然是纯 JS、零副作用
+pnpm core:pack                # 交叉编译四平台二进制到 dist/core/
+pnpm smoke                    # 无头驱动 VS Code 扩展跑完整链路
+```
+
+### 在 VS Code 里手测
+
+```bash
+pnpm build && pnpm core:pack darwin-arm64
+# 用 VS Code 打开本仓库，F5 启动扩展开发宿主（需要 .vscode/launch.json，见下）
+```
+
+或在扩展开发宿主里打开命令面板 → `Vibecoding: 打开 Vibecoding 面板`，输入任意文字发送。
+预期看到：工具调用 `editor.fsStat(...)`，以及 Core 返回的
+「✅ 反向调用链路可用」——那说明壳 → Core → 壳 → Core 整条链通了。
+
+`.vscode/launch.json` 最小配置：
+
+```json
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Run Extension",
+      "type": "extensionHost",
+      "request": "launch",
+      "args": ["--extensionDevelopmentPath=${workspaceFolder}/extensions/vscode"],
+      "outFiles": ["${workspaceFolder}/extensions/vscode/out/**/*.cjs"]
+    }
+  ]
+}
+```
+
+### 在 IDEA 里手测
+
+**注意：本仓库还没有生成 Gradle wrapper**，所以下面的 `./gradlew` 需要先生成一次。
+完整构建需要 JDK 21（IDEA 2024.2+ 的字节码目标就是 21）。
+
+```bash
+# 1) 装 JDK 21（没有 Homebrew bottle，用 Temurin 官方 pkg 最省事）
+#    https://adoptium.net/temurin/releases/?version=21
+# 2) 生成 wrapper（需要一次本机 gradle；brew install gradle 即可）
+cd extensions/jetbrains
+gradle wrapper --gradle-version 8.14
+# 3) 跑起来（首次下载 IDE 平台 1GB+，之后走缓存）
+./gradlew runIde
+```
+
+启动后右侧工具栏出现 **Vibecoding** 窗口。Core 路径解析顺序：
+`-Dvibecoding.corePath` 系统属性 → `VIBECODING_CORE_PATH` 环境变量 → 插件内 `bin/` → monorepo `dist/core/`。
+
+不想下载平台、只想知道「改完的 Kotlin 还能不能编过」：
+
+```bash
+./scripts/check-kotlin.sh    # 用本机 IDEA 的 jar 直接编译，5 秒出结果
+```
+
+## M0 已验证到什么程度
+
+| 项目 | 状态 | 证据 |
+|---|---|---|
+| 帧格式（含逐字节半包、多字节字符、超长帧防护） | ✅ 7 项测试通过 | `packages/protocol/src/framing.test.ts` |
+| Core 端到端（握手 / 会话 / 反向调用 / 错误路径 / 退出） | ✅ 12 项测试通过 | `packages/core/test/e2e.test.ts` |
+| Core 二进制自检 | ✅ `--version` 正常，Mach-O arm64，133MB | `dist/core/vibecoding-core-darwin-arm64` |
+| VS Code 壳全链路 | ✅ 无头冒烟通过，退出码 0，无孤儿进程 | `extensions/vscode/test/smoke.mjs` |
+| Core 零原生模块护栏 | ✅ 通过 | `pnpm plain:check` |
+| 四平台交叉编译 | ✅ 产物均能生成（133–155MB/个） | `pnpm core:pack` |
+| JetBrains 壳 | ⚠️ **编译已验证**，打包/运行未验证（缺 JDK 21 + wrapper） | `./scripts/check-kotlin.sh` → 5 个 class 通过 |
+| Windows / Linux 运行 | ⚠️ 只验证了「能编译」，未验证「能运行」 | 见下方「已知缺口」 |
+
+## 已知缺口（都记录在案，不是遗漏）
+
+1. **JetBrains 打包/运行未在本机跑通**：缺 JDK 21 + Gradle wrapper + 1GB 平台下载。
+   代码本身已经验证能编过（`scripts/check-kotlin.sh`），但「能否被平台加载、面板能否显示」
+   必须等真机 `./gradlew runIde` 才有结论。
+   注意网上的 IntelliJ 插件教程大多是 Gradle 插件 **1.x**，照抄会失败：
+   插件 id 已改为 `org.jetbrains.intellij.platform`，依赖用 `intellijPlatform { create(...) }`。
+2. **Windows / Linux 只验证了交叉编译，没验证运行**。
+   本机无虚拟机，`bun build --compile` 成功 ≠ 目标机能跑。
+   发布前必须在真机或 CI 矩阵里跑一次 `--version` 与握手冒烟。
+3. **JetBrains 侧 `fs/write` 故意未实现**。M0 只做只读操作是有意的：
+   JetBrains 的写入必须走 PSI + `WriteCommandAction` 才能进 undo 栈，
+   偷偷落盘会毁掉用户的撤销历史。宁可明确拒绝（返回 `-32001`）。
+4. **`terminal/run` 两端都未实现**（M1）。当前会明确返回“未实现”，不会假装成功。
+5. **VS Code 端 `fs/write` 已实现但未被调用**（M0 无写入路径），逻辑含乐观锁与冲突返回，
+   等 M1 接上工具层时一起测。
+
+## 下一步（M1）
+
+1. Core 接入第一个模型供应商（流式 + tool calling），先 OpenAI 兼容协议，能覆盖 DeepSeek / Ollama / LM Studio。
+2. 工具层：`read_file` / `write_file` / `list_dir` / `run_command`，全部经 `request/editor`。
+3. 权限审批 UI 两端落地（`ALWAYS_ASK` 已在协议层硬编码，`destructive` 任何模式都必须问）。
+4. Checkpoint：shadow git dir（`GIT_DIR` + `GIT_WORKSPACE`），恢复时冲突必须交回用户决定。
+
+## 与其他文档的关系
+
+架构取舍、路线图、风险清单属于内部规划文档（`01-架构设计.md`、`02-路线图.md`、`03-风险清单.md`），
+目前不在本仓库内，需要时另行同步。
+本 README 只讲**已经落地的东西**，不重复规划内容。

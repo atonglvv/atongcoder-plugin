@@ -1,0 +1,26 @@
+node_modules/
+dist/
+out/
+build/
+.gradle/
+.buncache/
+*.vsix
+*.log
+.DS_Store
+.idea/
+*.tsbuildinfo
+.turbo/
+coverage/
+# 本地工具缓存（kotlinc 等），不进 git
+.cache/
+
+# 凭据与本地配置：任何情况下都不进仓库
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.jks
+.npmrc
+.yarnrc

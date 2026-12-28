@@ -1,0 +1,127 @@
+// 交叉编译 Core 为四平台单文件二进制。
+//
+// 为什么用 Bun 而不是 Node SEA：SEA 基本只能在目标平台构建，且 Windows 要 postject
+// 注入再重签名、macOS 要补 entitlement。Bun 的 --target 可在一台 mac 上产出四个平台。
+//
+// 已知代价（实测 2026-12，Bun 1.5.0）：每个产物约 133–155MB，内含整份运行时。
+// 因此发布时必须按平台分包，不能把四个二进制塞进一个 vsix。
+
+import { execFileSync } from 'node:child_process'
+import { existsSync, mkdirSync, statSync } from 'node:fs'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const HERE = fileURLToPath(new URL('.', import.meta.url))
+const CORE_ROOT = join(HERE, '..')
+const REPO_ROOT = join(CORE_ROOT, '..', '..')
+const OUT_DIR = join(REPO_ROOT, 'dist', 'core')
+const ENTRY = join(CORE_ROOT, 'src', 'main.ts')
+
+/** 本地交叉编译运行时缓存：避免 Bun 内置下载器偶发断连导致构建失败 */
+const LOCAL_CACHE = join(REPO_ROOT, '.buncache')
+
+interface Target {
+  /** Bun 的 --target 值 */
+  bun: string
+  /** 协议里的 Platform，同时决定壳侧的二进制文件名 */
+  platform: string
+  /** 产物文件名 */
+  file: string
+  /** 是否需要 .exe */
+  exe: boolean
+  /** 是否可在当前机器上直接跑冒烟测试 */
+  runnableHere: boolean
+}
+
+const TARGETS: Target[] = [
+  {
+    bun: 'bun-darwin-arm64',
+    platform: 'darwin-arm64',
+    file: 'vibecoding-core-darwin-arm64',
+    exe: false,
+    runnableHere: true,
+  },
+  {
+    bun: 'bun-darwin-x64',
+    platform: 'darwin-x64',
+    file: 'vibecoding-core-darwin-x64',
+    exe: false,
+    runnableHere: true, // Rosetta 可执行，可用于冒烟
+  },
+  {
+    bun: 'bun-linux-x64',
+    platform: 'linux-x64',
+    file: 'vibecoding-core-linux-x64',
+    exe: false,
+    runnableHere: false,
+  },
+  {
+    bun: 'bun-windows-x64',
+    platform: 'win32-x64',
+    file: 'vibecoding-core-win32-x64.exe',
+    exe: true,
+    runnableHere: false,
+  },
+]
+
+function mb(bytes: number): string {
+  return `${(bytes / 1024 / 1024).toFixed(0)}MB`
+}
+
+function main(): void {
+  const only = process.argv.slice(2).filter((a) => !a.startsWith('-'))
+  const selected = only.length
+    ? TARGETS.filter((t) => only.includes(t.platform) || only.includes(t.bun))
+    : TARGETS
+
+  if (selected.length === 0) {
+    process.stderr.write(`未匹配到目标。可选: ${TARGETS.map((t) => t.platform).join(', ')}\n`)
+    process.exit(1)
+  }
+
+  mkdirSync(OUT_DIR, { recursive: true })
+
+  const env: NodeJS.ProcessEnv = { ...process.env }
+  if (existsSync(LOCAL_CACHE)) {
+    env['BUN_INSTALL_CACHE_DIR'] = LOCAL_CACHE
+    process.stdout.write(`使用本地运行时缓存: ${LOCAL_CACHE}\n`)
+  } else {
+    process.stdout.write('⚠️  未找到 .buncache，将依赖 Bun 在线下载（可能因网络中断失败）\n')
+  }
+
+  process.stdout.write(`输出目录: ${OUT_DIR}\n\n`)
+
+  let failed = 0
+  for (const t of selected) {
+    const outfile = join(OUT_DIR, t.file)
+    const started = Date.now()
+    process.stdout.write(`── ${t.platform} ──\n`)
+    try {
+      execFileSync(
+        'bun',
+        ['build', '--compile', `--target=${t.bun}`, '--minify', ENTRY, '--outfile', outfile],
+        { stdio: ['ignore', 'pipe', 'pipe'], env },
+      )
+      const size = statSync(outfile).size
+      const secs = ((Date.now() - started) / 1000).toFixed(1)
+      process.stdout.write(`   ✅ ${t.file}  ${mb(size)}  ${secs}s\n`)
+    } catch (err) {
+      failed++
+      const e = err as { stderr?: Buffer; message: string }
+      process.stdout.write(`   ❌ 失败: ${e.stderr?.toString() ?? e.message}\n`)
+    }
+  }
+
+  process.stdout.write('\n')
+  if (failed > 0) {
+    process.stderr.write(`❌ ${failed} 个目标失败\n`)
+    process.exit(1)
+  }
+  process.stdout.write('✅ 全部目标编译完成\n')
+  process.stdout.write(
+    '注意：交叉编译只证明「产物能生成」，不证明「能运行」。' +
+      '运行验证必须真机或 CI（Windows/Linux）。\n',
+  )
+}
+
+main()

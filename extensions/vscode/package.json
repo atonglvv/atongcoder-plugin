@@ -1,0 +1,67 @@
+{
+  "name": "vibecoding-vscode",
+  "displayName": "Vibecoding Agent",
+  "description": "代码 vibecoding 助手（VS Code 壳）：Agent 自主改代码",
+  "version": "0.0.1",
+  "publisher": "vibecoding",
+  "license": "UNLICENSED",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": ["AI", "Programming Languages"],
+  "main": "./out/extension.cjs",
+  "activationEvents": [],
+  "extensionKind": ["workspace"],
+  "contributes": {
+    "commands": [
+      {
+        "command": "vibecoding.open",
+        "title": "打开 Vibecoding 面板",
+        "category": "Vibecoding"
+      },
+      {
+        "command": "vibecoding.showCoreLog",
+        "title": "显示 Core 日志",
+        "category": "Vibecoding"
+      }
+    ],
+    "configuration": {
+      "title": "Vibecoding",
+      "properties": {
+        "vibecoding.corePath": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Core 可执行文件的绝对路径。留空则自动查找扩展目录下的 `bin/vibecoding-core-<platform>`。"
+        },
+        "vibecoding.coreArgs": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": ["--stdio"],
+          "description": "传给 Core 的参数。"
+        },
+        "vibecoding.logCoreStderr": {
+          "type": "boolean",
+          "default": true,
+          "description": "把 Core 的 stderr 输出到「Vibecoding Core」输出面板，便于排查。"
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "node esbuild.mjs",
+    "watch": "node esbuild.mjs --watch",
+    "typecheck": "tsc --noEmit",
+    "package": "pnpm run build && vsce package --no-dependencies --target darwin-arm64"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "@types/vscode": "^1.90.0",
+    "esbuild": "^0.28.2",
+    "typescript": "^5.9.3"
+  },
+  "dependencies": {
+    "@vibecoding/protocol": "workspace:*"
+  }
+}

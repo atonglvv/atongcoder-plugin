@@ -1,0 +1,8 @@
+# VS Code 扩展打包时排除开发用文件，只发编译产物与二进制
+src/**
+node_modules/**
+*.ts
+*.mjs
+tsconfig.json
+*.vsix
+.buncache/**

@@ -1,0 +1,9 @@
+packages:
+  - "packages/*"
+  - "extensions/*"
+
+# pnpm 默认拦截依赖的安装脚本（安全策略）。
+# esbuild 的 postinstall 负责落地平台二进制，必须放行，否则 @vscode/vsce 与
+# 扩展打包会静默失败。只放行明确需要的包，不要用 allow-all。
+allowBuilds:
+  esbuild: true

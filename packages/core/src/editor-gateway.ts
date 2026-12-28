@@ -1,0 +1,71 @@
+// Core → 壳 的编辑器出口封装。
+//
+// 硬性规则（架构第 2 条不可协商项）：Core 不直接读文件、不直接起进程。
+// 所有 fs / terminal 访问都必须经过壳，理由：
+//   ① 未保存的 buffer 只存在于 IDE 里，磁盘上是旧内容
+//   ② 写入必须进入 IDE 的 undo 栈，否则用户一次 Ctrl+Z 就丢失全部改动
+//   ③ 终端命令必须在 IDE 的可视终端里跑，用户才能看见、才能中断
+// 因此 Core 里禁止出现 `import fs` / `child_process` —— 由 plain:check 强制。
+
+import {
+  Methods,
+  RpcErrorCodes,
+  type EditorOp,
+  type FsReadResult,
+  type FsStatResult,
+  type FsWriteResult,
+  type TerminalResult,
+} from '@vibecoding/protocol'
+
+import { RpcError, type Peer } from './rpc.js'
+
+export class EditorGateway {
+  constructor(private readonly peer: Peer) {}
+
+  async fsStat(path: string): Promise<FsStatResult> {
+    return (await this.invoke({ op: 'fs/stat', path })) as FsStatResult
+  }
+
+  async fsRead(path: string, prefer: 'buffer' | 'disk' = 'buffer'): Promise<FsReadResult> {
+    return (await this.invoke({ op: 'fs/read', path, prefer })) as FsReadResult
+  }
+
+  async fsWrite(input: {
+    path: string
+    content: string
+    baseVersion: string
+    eol: '\n' | '\r\n'
+  }): Promise<FsWriteResult> {
+    return (await this.invoke({ op: 'fs/write', ...input })) as FsWriteResult
+  }
+
+  async terminalRun(input: {
+    command: string
+    cwd: string
+    timeoutMs?: number
+  }): Promise<TerminalResult> {
+    return (await this.invoke({
+      op: 'terminal/run',
+      command: input.command,
+      cwd: input.cwd,
+      timeoutMs: input.timeoutMs ?? 120_000,
+      maxOutputBytes: 65_536,
+    })) as TerminalResult
+  }
+
+  private async invoke(op: EditorOp): Promise<unknown> {
+    try {
+      return await this.peer.call(Methods.requestEditor, op)
+    } catch (err) {
+      if (err instanceof RpcError) {
+        // 壳明确拒绝（例如能力不支持）时，不要重试，直接把错误上抛给调用方决定
+        throw new RpcError(
+          RpcErrorCodes.unsupportedOp,
+          `壳拒绝了编辑器操作 ${op.op}: ${err.message}`,
+          err.data,
+        )
+      }
+      throw err
+    }
+  }
+}

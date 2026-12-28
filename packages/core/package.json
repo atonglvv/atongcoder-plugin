@@ -1,0 +1,28 @@
+{
+  "name": "@vibecoding/core",
+  "version": "0.0.1",
+  "private": true,
+  "description": "vibecoding agent 内核：stdio JSON-RPC 服务端，不含任何原生模块",
+  "type": "module",
+  "main": "./dist/main.js",
+  "bin": {
+    "vibecoding-core": "./dist/main.js"
+  },
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc -b",
+    "dev": "tsx src/main.ts --stdio",
+    "plain:check": "tsx scripts/check-plain.ts",
+    "pack": "tsx scripts/pack.ts",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@vibecoding/protocol": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "typescript": "^5.9.3",
+    "tsx": "^4.19.2",
+    "vitest": "^3.2.4"
+  }
+}

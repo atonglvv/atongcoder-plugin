@@ -1,0 +1,238 @@
+package dev.vibecoding.jetbrains
+
+import com.fasterxml.jackson.databind.ObjectMapper
+import com.intellij.openapi.Disposable
+import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.diagnostic.Logger
+import com.intellij.openapi.project.Project
+import com.intellij.openapi.util.Disposer
+import com.intellij.openapi.wm.ToolWindow
+import com.intellij.openapi.wm.ToolWindowFactory
+import com.intellij.ui.content.ContentFactory
+import com.intellij.ui.jcef.JBCefApp
+import com.intellij.ui.jcef.JBCefBrowser
+import com.intellij.ui.jcef.JBCefBrowserBase
+import com.intellij.ui.jcef.JBCefJSQuery
+import javax.swing.JLabel
+import javax.swing.JPanel
+import java.awt.BorderLayout
+
+/**
+ * 工具窗口入口。
+ *
+ * JetBrains 侧的 UI 用 JCEF（内嵌 Chromium）承载同一份 Web 前端，
+ * 而不是 Swing 重写一遍——理由：两端 UI 逻辑一致，改一处即可同步，
+ * 且富文本/流式渲染用 HTML 远比 Swing 省事。
+ */
+class VibecodingToolWindowFactory : ToolWindowFactory {
+    override fun createToolWindowContent(project: Project, toolWindow: ToolWindow) {
+        val panel = ChatPanelView(project)
+        val content = ContentFactory.getInstance().createContent(panel.component, "", false)
+        content.isCloseable = false
+        toolWindow.contentManager.addContent(content)
+        Disposer.register(project, panel)
+    }
+
+    override fun shouldBeAvailable(project: Project): Boolean = true
+}
+
+class ChatPanelView(private val project: Project) : Disposable {
+    private val log = Logger.getInstance(ChatPanelView::class.java)
+    private val mapper = ObjectMapper()
+
+    val component: JPanel = JPanel(BorderLayout())
+    private var browser: JBCefBrowser? = null
+    private val connection: CoreConnection
+
+    @Volatile private var sessionId: String? = null
+
+    init {
+        if (!JBCefApp.isSupported()) {
+            // 宁可明确告知，也不要给出一个空白窗口让用户以为插件坏了
+            component.add(
+                JLabel("当前 IDE 未启用 JCEF，Vibecoding 面板无法显示。请在 IDE 设置中开启 JCEF。"),
+                BorderLayout.NORTH,
+            )
+        }
+
+        connection = CoreConnection(
+            onEvent = { evt -> pushEvent(evt) },
+            onLog = { line -> log.info(line) },
+        )
+
+        if (JBCefApp.isSupported()) {
+            mountBrowser()
+        }
+    }
+
+    private fun mountBrowser() {
+        val b = JBCefBrowser()
+        browser = b
+
+        val query = JBCefJSQuery.create(b as JBCefBrowserBase)
+        query.addHandler { raw ->
+            onJsMessage(raw)
+            null // 不需要回传结果给 JS
+        }
+
+        Disposer.register(this) { query.dispose() }
+
+        b.loadHTML(html(query))
+        component.add(b.component, BorderLayout.CENTER)
+    }
+
+    /** JS → Kotlin：目前只处理 prompt */
+    private fun onJsMessage(raw: String) {
+        val node = try {
+            mapper.readTree(raw)
+        } catch (e: Exception) {
+            log.warn("无法解析来自面板的消息", e)
+            return
+        }
+
+        when (node.path("type").asText()) {
+            "ready" -> pushStatus("ready", "M0 骨架：协议已通，模型尚未接入")
+            "prompt" -> {
+                val text = node.path("text").asText("").trim()
+                if (text.isEmpty()) return
+                ApplicationManager.getApplication().executeOnPooledThread {
+                    handlePrompt(text)
+                }
+            }
+        }
+    }
+
+    private fun handlePrompt(text: String) {
+        try {
+            if (sessionId == null) {
+                val roots = project.basePath?.let { listOf(it) } ?: emptyList()
+                if (roots.isEmpty()) {
+                    pushStatus("error", "请先打开一个项目")
+                    return
+                }
+                val platform = CoreConnection.detectPlatform()
+                val err = connection.start(roots, platform)
+                if (err != null) {
+                    pushStatus("error", err)
+                    return
+                }
+                val created = connection.request(
+                    "session/create",
+                    mapper.createObjectNode().put("mode", "act"),
+                )
+                sessionId = created.path("sessionId").asText()
+            }
+
+            val params = mapper.createObjectNode().apply {
+                put("sessionId", sessionId)
+                put("text", text)
+                putArray("context")
+            }
+            connection.request("session/prompt", params)
+        } catch (e: Exception) {
+            pushStatus("error", e.message ?: "调用 Core 失败")
+        }
+    }
+
+    /** Core 事件 → Webview。JSON 本身就是合法 JS 字面量，直接内联即可。 */
+    private fun pushEvent(evt: com.fasterxml.jackson.databind.JsonNode) {
+        val js = "window.__vibecodingEvent(${evt.toString()});"
+        execute(js)
+    }
+
+    private fun pushStatus(status: String, detail: String) {
+        val payload = mapper.createObjectNode().apply {
+            put("status", status)
+            put("detail", detail)
+        }
+        execute("window.__vibecodingStatus(${payload.toString()});")
+    }
+
+    private fun execute(js: String) {
+        val b = browser ?: return
+        try {
+            b.cefBrowser.executeJavaScript(js, b.cefBrowser.url, 0)
+        } catch (e: Exception) {
+            log.warn("执行 JS 失败", e)
+        }
+    }
+
+    override fun dispose() {
+        try {
+            connection.stop()
+        } catch (e: Exception) {
+            log.warn("停止 Core 失败", e)
+        }
+        browser?.dispose()
+        browser = null
+    }
+
+    private fun html(query: JBCefJSQuery): String = """
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<style>
+  body { font-family: -apple-system, "Segoe UI", "PingFang SC", sans-serif; font-size: 13px;
+         margin: 0; height: 100vh; display: flex; flex-direction: column; background: var(--bg, #1e1f22); color: #dfe1e5; }
+  #log { flex: 1; overflow-y: auto; padding: 10px 12px; white-space: pre-wrap; line-height: 1.6; }
+  .status { font-size: 11px; opacity: .7; }
+  .status.error { color: #ff6b68; }
+  .tool { font-family: Menlo, Consolas, monospace; font-size: 12px; opacity: .9; }
+  #composer { border-top: 1px solid #393b40; padding: 8px; display: flex; gap: 6px; }
+  textarea { flex: 1; resize: none; min-height: 52px; background: #2b2d30; color: #dfe1e5;
+             border: 1px solid #393b40; border-radius: 4px; padding: 6px; font-family: inherit; font-size: inherit; }
+  button { padding: 6px 12px; background: #3574f0; color: #fff; border: none; border-radius: 4px; cursor: pointer; }
+</style>
+</head>
+<body>
+  <div id="log"><div class="status">M0 骨架：协议已通，模型尚未接入。</div></div>
+  <div id="composer">
+    <textarea id="input" placeholder="描述你想让 Agent 做的事（M0 只验证链路）"></textarea>
+    <button id="send">发送</button>
+  </div>
+<script>
+  const log = document.getElementById('log');
+  const input = document.getElementById('input');
+
+  function line(text, cls) {
+    const d = document.createElement('div');
+    if (cls) d.className = cls;
+    d.textContent = text;
+    log.appendChild(d);
+    log.scrollTop = log.scrollHeight;
+  }
+
+  window.__vibecodingEvent = function (evt) {
+    if (evt.type === 'text') line(evt.part);
+    else if (evt.type === 'toolCall') line(evt.tool + '(' + evt.argsPreview + ') ' + evt.status, 'tool');
+    else if (evt.type === 'error') line('错误 [' + evt.code + '] ' + evt.detail, 'status error');
+    else if (evt.type === 'turnEnd') line('— 本轮结束（' + evt.stopReason + '）—', 'status');
+    else if (evt.type === 'indexStatus' && evt.message) line('索引：' + evt.message, 'status');
+  };
+
+  window.__vibecodingStatus = function (s) {
+    line(s.detail ? s.status + '：' + s.detail : s.status,
+         s.status === 'error' || s.status === 'failed' ? 'status error' : 'status');
+  };
+
+  function post(msg) { ${query.inject("msg")} }
+
+  function send() {
+    const text = input.value.trim();
+    if (!text) return;
+    line('▸ 你：' + text);
+    input.value = '';
+    post(JSON.stringify({ type: 'prompt', text: text }));
+  }
+
+  document.getElementById('send').addEventListener('click', send);
+  input.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
+  });
+
+  post(JSON.stringify({ type: 'ready' }));
+</script>
+</body>
+</html>"""
+}
