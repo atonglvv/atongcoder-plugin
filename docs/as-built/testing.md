@@ -90,8 +90,9 @@ pnpm verify          # = typecheck + build + plain:check + 所有测试 + VS Cod
 | JetBrains 插件能否被真实 IDEA 加载 | ✅ 能。IDEA 2026.1.4 (IU-261.26222.65) 上用 `Install Plugin from Disk` 装上，**无需重启**即出现工具窗口（新装插件 + 只有 toolWindow 扩展点，2026 支持动态加载） | 手工安装 CI 同款 `buildPlugin` 产物 |
 | JCEF 面板能否渲染 | ✅ 能。深色主题、消息气泡、输入框、发送按钮正常 | 真机截图 |
 | 壳 → Core → 壳 的双向链路是否真成立 | ✅ 成立。发 prompt → Core 收下 → Core 反向 `request/editor` 调 `fs/stat` → 壳返回 → Core 发 `turnEnd` | 面板显示 "M0 骨架打通：壳 → Core → 壳 → Core" |
+| 发布形态能否「装完即用」（Core 随插件分发） | ✅ 能。插件 0.0.3 装进 `plugins/vibecoding-jetbrains/`，Core 从**插件自己的 `bin/`** 拉起，**无需任何 VM 选项** | `idea.vmoptions` 已无 vibecoding 配置；`idea.log` 记录 `启动 Core: .../plugins/vibecoding-jetbrains/bin/vibecoding-core-darwin-arm64` |
 
-**注意**：这三条仍然**不在 CI 覆盖范围内**——CI 只证明"能打出 zip"。
+**注意**：以上四条仍然**不在 CI 覆盖范围内**——CI 只证明"能打出 zip"。
 上面是人工验证结论，改壳代码后必须重新手测，别把它当成回归保护。
 
 ### 5.2 仍未覆盖

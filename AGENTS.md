@@ -143,12 +143,15 @@ export PATH="$HOME/.local/bin:/opt/homebrew/bin:$HOME/.bun/bin:$PATH"
 ## 10. 已知高价值待办
 
 1. ~~JetBrains 插件在真机 IDEA 里跑通~~ ✅ 2026-12-29 已完成（加载 + JCEF 渲染 +
-   双向链路全部真机验证，见 `docs/as-built/testing.md` §5.1）。**剩余**：`buildPlugin`
-   产物不含 Core 二进制，装完仍需 `-Dvibecoding.corePath`；要在打包时按当前平台把
-   Core 复制进 `bin/`（发布前必须）
+   双向链路全部真机验证，见 `docs/as-built/testing.md` §5.1）。
+   ~~打包时把 Core 复制进 `bin/`~~ ✅ 0.0.3 起 `buildPlugin` 自动带上，装完即用，
+   无需 `-Dvibecoding.corePath`（日志可证 Core 从插件内 `bin/` 拉起）。
+   **剩余**：只打**构建主机**平台，Windows/Linux 包要按 target 各打一次
 2. 建 TS ↔ Kotlin 协议 fixture 双向校验（防两端漂移）
-3. 修 VS Code `package` 脚本写死 `--target darwin-arm64`
-4. 二进制签名 / SHA256 校验 / VSIX 打包（发布前必须）
-5. M1：provider 接入 → 工具层 → 权限审批 → checkpoint
+3. ~~修 VS Code `package` 脚本写死 `--target darwin-arm64`~~ ✅ 已去掉（但仍需
+   在打包前把对应平台 Core 复制进 `extensions/vscode/bin/`，当前靠手工）
+4. 二进制签名 / SHA256 校验（发布前必须）
+5. VS Code 真机窗口验证（唯一一条从未真机跑过的链路）
+6. M1：provider 接入 → 工具层 → 权限审批 → checkpoint
 
 细化现状见 [`docs/vibecoding-plan/02-路线图.md`](docs/vibecoding-plan/02-路线图.md) 的「实际进度」表。
