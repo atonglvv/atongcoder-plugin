@@ -27,6 +27,7 @@
 - [ ] `main` 上 CI 四个 job 全绿
 - [ ] `pnpm verify` 本地全绿
 - [ ] 5 平台二进制全部产出且 `probe-binary.mjs` 在**每个目标平台**通过
+      （交叉编译只能证明产物生成，运行验证必须在目标系统上做）
 - [ ] JetBrains zip 在真 IDEA 里装一次，确认面板能显示、能握手
 - [ ] VSIX 在干净 VS Code 里装一次（`code --install-extension xxx.vsix`）
 - [ ] `CHANGELOG.md` 已更新，说明不兼容变更
@@ -38,26 +39,38 @@
 ### 3.1 VS Code 扩展（`.vsix`）
 
 ```bash
-cd extensions/vscode
-pnpm run build
-pnpm exec vsce package --no-dependencies
-# 产物：vibecoding-vscode-<version>.vsix
+pnpm vscode:package                 # 当前宿主机的平台
+pnpm vscode:package linux-x64       # 指定平台
+pnpm vscode:package --all           # 五个平台全打
+# 产物：extensions/vscode/vibecoding-vscode-<version>-<平台>.vsix
 ```
 
-⚠️ 现有 `package` 脚本写死了 `--target darwin-arm64`，这是**已知待修问题**：
-发布前必须去掉或按平台参数化，否则只会产出一个平台的包。
+脚本（`scripts/package-vscode.mjs`）做三件手工容易漏的事：
+
+1. 确认 `dist/core/` 里有对应平台的二进制，缺了自动 `pnpm core:pack <平台>` 交叉编译；
+2. 把它复制进 `extension/bin/`，**并清掉其它平台的二进制**（否则 vsix 里会塞进多份 130MB 运行时）；
+3. 用 `vsce package --target <平台>` 打包，产物名带平台后缀。结束后删除中间目录 `bin/`。
+
+这样 Windows/Linux 用户装到的是**带对应二进制**的包，不会出现"装上了但跑不起来"。
 
 发布到 Marketplace 需要：Azure DevOps PAT、publisher 账号、`vsce publish`。
-**尚未做过，首次发布前需验证一遍权限与包体积限制**（内含 Core 二进制会很大）。
+**尚未做过，首次发布前需验证一遍权限与包体积限制**（单包 68–80MB，接近部分渠道的上限）。
 
 ### 3.2 IDEA 插件（`.zip`）
 
 ```bash
-cd extensions/jetbrains
-./gradlew buildPlugin        # 产物在 build/distributions/
+pnpm jetbrains:package                # 当前宿主机的平台
+pnpm jetbrains:package win32-x64      # 指定平台
+pnpm jetbrains:package --all          # 五个平台全打
+# 产物：extensions/jetbrains/build/distributions/vibecoding-jetbrains-<version>-<平台>.zip
 ```
 
-CI 的 `jetbrains` job 会产出并上传 artifact（保留 7 天），可先手动下载试用。
+`-PcorePlatform=<平台>` 决定 zip 里放哪个平台的 Core，所以**一台 mac 能出五个平台的包**
+（Core 侧靠 Bun 交叉编译）。产物名必须带平台后缀：否则五个包同名，后打的会静默覆盖前一个，
+看起来"打了五个"其实只剩一个。
+
+Gradle 选取顺序（脚本内置）：`$GRADLE_CMD` → PATH 里的 `gradle` → `./gradlew`。
+CI 的 `jetbrains` job 目前仍只打**宿主平台**，可先手动下载 artifact 试用。
 
 发布到 JetBrains Marketplace：需要账号 + 插件签名（`signPlugin` 任务，需证书与私钥）。
 **尚未做**。注意：带原生二进制的插件必须声明 `com.intellij.modules.platform` 之外的依赖要谨慎，
@@ -119,11 +132,13 @@ Tag 之后由 CI 构建产物（**当前还没配置 tag 触发的发布 job，�
 
 ## 6. 现在缺什么（诚实清单）
 
-- ❌ 没有 tag 触发自动发布
+- ❌ 没有 tag 触发自动发布（CI 里还没有给两个壳打包的 job，目前靠本地脚本）
 - ❌ 没有二进制签名/公证
 - ❌ 没有 `SHA256SUMS` 与安装期校验
 - ❌ 没有自动更新通道
-- ❌ VSIX 打包脚本只支持单平台
+- ~~❌ VSIX 打包脚本只支持单平台~~ ✅ 两个壳都按平台出包（`scripts/package-*`），实测
+  darwin-arm64 与 win32-x64 两个平台各有产物
+- ❌ Windows/Linux 的包**没在真机装过**——能不能跑仍是未知，别当成已支持
 - ❌ 没有真正发布过（首次发布的所有账号/权限问题都未验证）
 
 这些不影响 M0 的验证（用 artifact 手动装即可），但**上线前必须逐条关闭**。

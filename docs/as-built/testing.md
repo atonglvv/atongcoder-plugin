@@ -101,9 +101,21 @@ pnpm verify          # = typecheck + build + plain:check + 所有测试 + VS Cod
 | 缺口 | 影响 | 补法 |
 |---|---|---|
 | Kotlin 与 TS 的帧实现是否对等 | 协议漂移会在运行时才暴露 | 建 fixture 目录，两端各跑同一组报文（**待补，M1 前**） |
-| VS Code 扩展在真实窗口里的交互 | 冒烟只覆盖进程链路 | `F5` 手动测，见 README「在 VS Code 里手测」 |
-| Windows/macOS 上壳的 GUI 行为 | CI 只测 Core 二进制 | 真机手测 |
+| Windows / Linux 包能否真机安装运行 | 包已能打出（见 §5.3），但**只在 macOS 上真机验证过**；Windows/Linux 的壳与 Core 都没在真机跑过 | 真机手测，或 CI 里加装壳的 smoke |
 | 权限审批与回滚 | 尚无实现 | M1（见 [ADR-0003](../adr/0003-permission-and-rollback-are-m1-gate.md)） |
+
+### 5.3 多平台打包：能产出，不等于能运行（2026-12-29）
+
+两个壳现在都支持按平台出包，且**产出了什么已经实测**（不是"应该能"）：
+
+| 产物 | 命令 | 实测 |
+|---|---|---|
+| `vibecoding-jetbrains-<ver>-<平台>.zip` | `node scripts/package-jetbrains.mjs <平台>` | darwin-arm64（66MB）、win32-x64（78MB）已打出并解包核对：`bin/` 里是对应平台的二进制 |
+| `vibecoding-vscode-<ver>-<平台>.vsix` | `node scripts/package-vscode.mjs <平台>` | darwin-arm64（68MB）、win32-x64（79MB）已打出，包内 `extension/bin/` 只含该平台一份二进制 |
+
+**这件事证明了什么**：打包流水线按平台分开，产物名不再互相覆盖，二进制不会漏放。
+**没证明什么**：Windows/Linux 的包能不能真的装起来、跑起来——那需要在那些系统上跑。
+交叉编译只保证"产物生成了"，Bun 自己也这么提示。
 
 ## 6. 加测试的规矩
 

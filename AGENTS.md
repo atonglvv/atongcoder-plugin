@@ -146,14 +146,17 @@ export PATH="$HOME/.local/bin:/opt/homebrew/bin:$HOME/.bun/bin:$PATH"
    双向链路全部真机验证，见 `docs/as-built/testing.md` §5.1）。
    ~~打包时把 Core 复制进 `bin/`~~ ✅ 0.0.3 起 `buildPlugin` 自动带上，装完即用，
    无需 `-Dvibecoding.corePath`（日志可证 Core 从插件内 `bin/` 拉起）。
-   **剩余**：只打**构建主机**平台，Windows/Linux 包要按 target 各打一次
+   ~~只打构建主机平台~~ ✅ 2026-12-29 起 `pnpm jetbrains:package <平台>|--all` 按平台出包
+   （产物名带平台后缀），已实测 darwin-arm64 / win32-x64 两个平台
 2. 建 TS ↔ Kotlin 协议 fixture 双向校验（防两端漂移）
-3. ~~修 VS Code `package` 脚本写死 `--target darwin-arm64`~~ ✅ 已去掉（但仍需
-   在打包前把对应平台 Core 复制进 `extensions/vscode/bin/`，当前靠手工）
+3. ~~VS Code 打包只支持单平台、Core 靠手工复制~~ ✅ 2026-12-29 起由
+   `scripts/package-vscode.mjs` 全自动：选平台 → 放对应二进制 → 清掉其它 → `vsce --target`，
+   产物名带平台后缀，中间目录 `bin/` 用完即删
 4. 二进制签名 / SHA256 校验（发布前必须）
 5. ~~VS Code 真机窗口验证~~ ✅ 2026-12-29 已完成（vsix 真机安装 + 面板 + 双向链路）
-   **剩余**：vsix 里的 Core 仍靠手工复制到 `extensions/vscode/bin/`，要并进构建脚本；
-   空窗口时的提示「请先打开一个工作区文件夹」缺少操作指引（用户按不到具体动作）
-6. M1：provider 接入 → 工具层 → 权限审批 → checkpoint
+   **剩余**：空窗口时的提示「请先打开一个工作区文件夹」缺少操作指引（用户按不到具体动作）
+6. Windows / Linux 的包**没在真机装过**：多平台产物能打出来，但能否装、能否跑未知。
+   别在文档或对外的说法里把它当"已支持"
+7. M1：provider 接入 → 工具层 → 权限审批 → checkpoint
 
 细化现状见 [`docs/vibecoding-plan/02-路线图.md`](docs/vibecoding-plan/02-路线图.md) 的「实际进度」表。

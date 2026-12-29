@@ -98,8 +98,8 @@ tasks {
 // 用户装完必然看到「找不到 Core 可执行文件」，只能手配 -Dvibecoding.corePath
 // ——那不是可发布形态。
 //
-// 只打**当前构建主机**的平台（zip 大小也从 ~25KB 涨到约 100MB 量级）。
-// 要出多平台分发包，得按 target 各打一次并在产物名里区分，M1 之后再处理。
+// 一个 zip 只装**一个平台**的 Core（内含整份运行时，体积 130MB+，塞不下第二份）。
+// 默认跟构建主机一致；发布时用 -PcorePlatform=<平台> 各打一次，产物名自带平台后缀。
 val hostCorePlatform = run {
     val os = System.getProperty("os.name").lowercase()
     val arch = System.getProperty("os.arch").lowercase()
@@ -111,18 +111,38 @@ val hostCorePlatform = run {
         else -> "linux-x64"
     }
 }
-val coreBinaryName = "vibecoding-core-$hostCorePlatform" +
-    if (hostCorePlatform.startsWith("win32")) ".exe" else ""
+
+/**
+ * 要在 zip 里放哪个平台的 Core。
+ *
+ * 默认跟构建主机一致（本机自测无需任何参数）；发布时按平台显式传入，一台 mac 就能
+ * 产出五个平台的包（Core 侧 `pack.ts` 用 Bun 交叉编译，不依赖目标平台）：
+ *
+ *   ./gradlew buildPlugin -PcorePlatform=win32-x64
+ */
+val corePlatform: String = providers.gradleProperty("corePlatform").getOrElse(hostCorePlatform)
+
+val coreBinaryName = "vibecoding-core-$corePlatform" +
+    if (corePlatform.startsWith("win32")) ".exe" else ""
 val coreBinary = layout.projectDirectory.dir("../../dist/core").file(coreBinaryName)
 
 tasks.named<Zip>("buildPlugin") {
     if (!coreBinary.asFile.isFile) {
-        // 显式失败，别打出一个"能装但用不了"的 zip
+        val available = layout.projectDirectory.dir("../../dist/core").asFile
+            .listFiles()
+            ?.filter { it.isFile && it.name.startsWith("vibecoding-core-") }
+            ?.map { it.name }
+            ?: emptyList()
         throw GradleException(
-            "缺少 Core 二进制：${coreBinary.asFile.absolutePath}。" +
-                "先跑 `pnpm core:pack:host`（或全平台 `pnpm core:pack`）再打包。"
+            "缺少 Core 二进制：${coreBinary.asFile.absolutePath}\n" +
+                "  先编译该平台：pnpm core:pack $corePlatform\n" +
+                "  （或全平台：pnpm core:pack）\n" +
+                "  dist/core 里现有：${if (available.isEmpty()) "（空）" else available.joinToString(", ")}"
         )
     }
+    // 让文件名带上平台：否则五个平台的包都叫 vibecoding-jetbrains-<ver>.zip，
+    // 后打的会静默覆盖前一个，看起来"打了五个"实际只剩一个。
+    archiveFileName.set("vibecoding-jetbrains-${project.version}-$corePlatform.zip")
     from(coreBinary) {
         // buildPlugin 的 zip 根目录**已经**是插件目录（jar 就在 xxx/lib/），
         // 所以这里只写 bin/；写成 "${'$'}{project.name}/bin" 会套成 xxx/xxx/bin。

@@ -10,10 +10,15 @@
   "engines": {
     "vscode": "^1.90.0"
   },
-  "categories": ["AI", "Programming Languages"],
+  "categories": [
+    "AI",
+    "Programming Languages"
+  ],
   "main": "./out/extension.cjs",
   "activationEvents": [],
-  "extensionKind": ["workspace"],
+  "extensionKind": [
+    "workspace"
+  ],
   "contributes": {
     "commands": [
       {
@@ -37,8 +42,12 @@
         },
         "vibecoding.coreArgs": {
           "type": "array",
-          "items": { "type": "string" },
-          "default": ["--stdio"],
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "--stdio"
+          ],
           "description": "传给 Core 的参数。"
         },
         "vibecoding.logCoreStderr": {
@@ -53,7 +62,7 @@
     "build": "node esbuild.mjs",
     "watch": "node esbuild.mjs --watch",
     "typecheck": "tsc --noEmit",
-    "package": "pnpm run build && vsce package --no-dependencies"
+    "package": "node ../../scripts/package-vscode.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",

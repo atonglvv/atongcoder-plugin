@@ -17,6 +17,8 @@
     "smoke": "node extensions/vscode/test/smoke.mjs",
     "verify": "pnpm run typecheck && pnpm run build && pnpm run plain:check && pnpm -r --if-present run test && pnpm run smoke",
     "probe": "node scripts/probe-binary.mjs",
-    "core:pack:host": "node scripts/pack-host.mjs"
+    "core:pack:host": "node scripts/pack-host.mjs",
+    "vscode:package": "node scripts/package-vscode.mjs",
+    "jetbrains:package": "node scripts/package-jetbrains.mjs"
   }
 }
