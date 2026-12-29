@@ -43,6 +43,7 @@ pnpm smoke              # VS Code 无头冒烟（真实起进程）
 pnpm core:pack:host     # 只编译当前平台二进制（快）
 pnpm probe dist/core/vibecoding-core-darwin-arm64   # 真实握手探测
 pnpm fixtures:check    # Kotlin 侧帧契约（需 kotlinc；TS 侧已在 pnpm test 里）
+pnpm release:manifest && pnpm release:verify   # 发布前：产物清单 + 校验和自验
 ```
 
 Gradle 跑不动时（沙箱/网络受限）：`scripts/check-kotlin.sh` 用 IDEA 自带 jars 直接编译 Kotlin，
@@ -138,6 +139,7 @@ export PATH="$HOME/.local/bin:/opt/homebrew/bin:$HOME/.bun/bin:$PATH"
 | `docs/as-built/testing.md` | 测试分层、CI 结构、**未覆盖的缺口** |
 | `docs/handbook/` | 新人上手、术语表 |
 | `docs/process/` | 协作流程、发布流程、DoD、**踩坑记录** |
+| `docs/process/signing.md` | 签名与完整性：哪条已验证、哪条没跑过、证书怎么给 |
 | `docs/vibecoding-plan/` | 设计意图与路线图（历史文档，非当前事实） |
 | `docs/adr/` | 已定型的架构决策 |
 
@@ -157,7 +159,16 @@ export PATH="$HOME/.local/bin:/opt/homebrew/bin:$HOME/.bun/bin:$PATH"
 3. ~~VS Code 打包只支持单平台、Core 靠手工复制~~ ✅ 2026-12-29 起由
    `scripts/package-vscode.mjs` 全自动：选平台 → 放对应二进制 → 清掉其它 → `vsce --target`，
    产物名带平台后缀，中间目录 `bin/` 用完即删
-4. 二进制签名 / SHA256 校验（发布前必须）
+4. ~~二进制签名 / SHA256 校验~~ 🟡 2026-12-29：**骨架已通，真证书没配**
+   - 完整性：`pnpm release:manifest` 出 `SHA256SUMS` + `release-manifest.json`，
+     `pnpm release:verify` 复算比对（含 SHA256SUMS 自身），`shasum -a 256 -c` 可直接用
+   - macOS：`scripts/sign-artifacts.mjs` 走 codesign（硬运行时 + JIT entitlements）
+     + 签名后跑 `--version` 证明没签坏；公证挂 `--notarize`
+   - Windows：Authenticode（osslsigncode）路径写了，本机无工具、无证书，**没跑过**
+   - IDEA 插件：`signPlugin` 已接线（证书只读环境变量），用自签证书实测签出并
+     被官方 signer CLI 验签通过；篡改后验签失败
+   - **仍缺**：三张真证书、公证账号、Windows 签名工具链。没配证书的产物在
+     manifest 里会明确写成 adhoc/未签，不要当已签发布
 5. ~~VS Code 真机窗口验证~~ ✅ 2026-12-29 已完成（vsix 真机安装 + 面板 + 双向链路）
    **剩余**：空窗口时的提示「请先打开一个工作区文件夹」缺少操作指引（用户按不到具体动作）
 6. Windows / Linux 的包**没在真机装过**：多平台产物能打出来，但能否装、能否跑未知。

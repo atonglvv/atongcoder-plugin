@@ -20,6 +20,9 @@
     "probe": "node scripts/probe-binary.mjs",
     "core:pack:host": "node scripts/pack-host.mjs",
     "vscode:package": "node scripts/package-vscode.mjs",
-    "jetbrains:package": "node scripts/package-jetbrains.mjs"
+    "jetbrains:package": "node scripts/package-jetbrains.mjs",
+    "release:manifest": "node scripts/release-manifest.mjs",
+    "release:verify": "node scripts/verify-release.mjs",
+    "sign:artifacts": "node scripts/sign-artifacts.mjs"
   }
 }

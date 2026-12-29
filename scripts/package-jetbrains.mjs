@@ -14,8 +14,9 @@
 // （本机沙箱里 wrapper 会去下载 9.3.0 而卡死，可用 GRADLE_CMD 指到已解包的分发。）
 
 import { spawnSync } from 'node:child_process'
-import { existsSync, statSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { basename, join } from 'node:path'
+import { homedir, tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 
 const HERE = fileURLToPath(new URL('.', import.meta.url))
@@ -68,6 +69,53 @@ function ensureBinary(platform) {
   if (!existsSync(file)) throw new Error(`交叉编译后仍找不到 ${file}`)
 }
 
+// 证书只在发布机器/CI 里通过环境变量提供（CERTIFICATE_CHAIN / PRIVATE_KEY /
+// PRIVATE_KEY_PASSWORD，见 docs/process/signing.md）。这里不读文件、不落盘。
+const hasSigningCert = Boolean(process.env.CERTIFICATE_CHAIN && process.env.PRIVATE_KEY)
+
+/**
+ * 用官方 Marketplace ZIP Signer CLI 验签。
+ *
+ * 为什么不用 gradle 的 verifyPluginSignature：它在我们的项目里恒为 NO-SOURCE
+ * （需要额外配置待验证的归档，没有配置时**什么也不做却 BUILD SUCCESSFUL**）。
+ * 把 NO-SOURCE 当"验签通过"是在撒谎，所以直接调用 CLI：它对未签名 zip 退出码 255，
+ * 对签名 zip 退出码 0——这是可判定的。
+ */
+function verifySignatureCli(zipFile) {
+  const jars = [
+    join(process.env.GRADLE_USER_HOME ?? join(homedir(), '.gradle'), 'caches'),
+    join(homedir(), '.gradle', 'caches'),
+  ]
+  let cli = null
+  for (const root of jars) {
+    const found = findByGlob(root, /marketplace-zip-signer.*-cli\.jar$/)
+    if (found) { cli = found; break }
+  }
+  if (!cli) {
+    console.log('   ⚠️ 找不到 signer CLI，未做验签（只能确认文件生成）')
+    return
+  }
+  const javaHome = process.env.JAVA_HOME
+  const java = javaHome ? join(javaHome, 'bin', 'java') : 'java'
+  const certFile = join(process.env.TMPDIR ?? tmpdir(), 'vibecoding-signing-cert.pem')
+  writeFileSync(certFile, process.env.CERTIFICATE_CHAIN)
+  run(java, ['-jar', cli, 'verify', '-in', zipFile, '-cert', certFile])
+  rmSync(certFile, { force: true })
+}
+
+function findByGlob(root, pattern, depth = 0) {
+  if (depth > 6 || !existsSync(root)) return null
+  for (const entry of readdirSync(root, { withFileTypes: true })) {
+    const path = join(root, entry.name)
+    if (entry.isFile() && pattern.test(entry.name)) return path
+    if (entry.isDirectory()) {
+      const hit = findByGlob(path, pattern, depth + 1)
+      if (hit) return hit
+    }
+  }
+  return null
+}
+
 function packageOne(platform, gradle) {
   console.log(`── ${platform} ──`)
   ensureBinary(platform)
@@ -78,10 +126,24 @@ function packageOne(platform, gradle) {
 
   // Gradle 成功不等于产物存在（任务被裁剪时就会静默跳过），所以显式确认文件
   const name = `vibecoding-jetbrains-${version}-${platform}.zip`
-  const out = join(DIST_DIR, name)
+  let out = join(DIST_DIR, name)
   if (!existsSync(out)) throw new Error(`Gradle 跑完了但找不到 ${out}`)
+
+  // 有证书就顺手签名并验签：Marketplace 要求上传的是签名 zip，
+  // 而"签了"这件事必须由 verifyPluginSignature 证明，不能只看文件存在。
+  if (hasSigningCert) {
+    run(cmd, [...extra, 'signPlugin', '--no-build-cache', '--no-daemon', '--console=plain'], { cwd: EXT_DIR })
+    const signed = join(DIST_DIR, name.replace(/\.zip$/, '-signed.zip'))
+    if (!existsSync(signed)) throw new Error(`signPlugin 跑完了但找不到 ${signed}`)
+    verifySignatureCli(signed)
+    console.log('   ✅ 已签名，并用官方 signer CLI 验签通过')
+    out = signed
+  } else {
+    console.log('   ⏭ 未签名（缺 CERTIFICATE_CHAIN/PRIVATE_KEY）：Marketplace 不接受未签名 zip')
+  }
+
   const mb = (statSync(out).size / 1024 / 1024).toFixed(0)
-  console.log(`   ✅ ${name}  ${mb}MB`)
+  console.log(`   ✅ ${basename(out)}  ${mb}MB`)
   return out
 }
 

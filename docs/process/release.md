@@ -88,11 +88,26 @@ vibecoding-core-linux-arm64
 vibecoding-core-win32-x64.exe
 ```
 
-每个约 133–155MB。发布前必须解决的三件事（都还没做）：
+每个约 133–155MB。发布前必须解决的三件事：
 
-1. **签名**：macOS 公证（notarization）、Windows Authenticode。未签名的二进制会被 Gatekeeper/SmartScreen 拦
-2. **完整性**：生成 `SHA256SUMS` 并在插件侧校验（防止 CDN 篡改/截断）
-3. **下载与更新**：谁来下载、下载到哪、失败怎么重试、怎么增量更新
+1. **签名**：macOS 公证（notarization）、Windows Authenticode。未签名的二进制会被
+   Gatekeeper/SmartScreen 拦。🟡 **骨架已通、真证书没配**，见
+   [`signing.md`](signing.md)
+2. **完整性**：`pnpm release:manifest` 出 `SHA256SUMS` + 清单，`pnpm release:verify`
+   复算比对；用户侧 `shasum -a 256 -c`。✅ 已实现并实测
+3. **下载与更新**：谁来下载、下载到哪、失败怎么重试、怎么增量更新 ❌ 未做
+
+### 3.4 完整性清单（每次发布必做）
+
+```bash
+pnpm release:manifest      # 登记所有产物 → dist/release/{SHA256SUMS,release-manifest.json}
+pnpm release:verify        # 复算比对；任何不一致退出码 1
+pnpm sign:artifacts -- --require-signature   # 有证书时签名（无证书会直接失败）
+```
+
+清单里每个原生二进制都带签名状态（`signed` / `signed-by-other` / `adhoc` / `unsigned`）。
+**发布前必须没有 `adhoc` 和 `unsigned`**——尤其注意 Bun 交叉编译出来的
+darwin-x64 自带 Bun 作者团队的签名，manifest 会把它标成 `signed-by-other`（不是我们签的）。
 
 ## 4. 发布步骤（人工，暂不自动化）
 
@@ -135,8 +150,10 @@ Tag 之后由 CI 构建产物（**当前还没配置 tag 触发的发布 job，�
 - ❌ 没有 tag 触发自动发布
 - ⚠️ CI 有 `jetbrains` / `vscode-package` 两个打包 job，但**只打 linux-x64**；
   Windows/macOS 的包仍需本地打或扩展 matrix（未做）
-- ❌ 没有二进制签名/公证
-- ❌ 没有 `SHA256SUMS` 与安装期校验
+- 🟡 签名/公证：链路已通并做过真实验证（自签证书 + adhoc），**但没有真实证书**，
+  见 [`signing.md`](signing.md)；Windows 签名路径一次都没跑过
+- ✅ 有 `SHA256SUMS` + `release-manifest.json`（`pnpm release:manifest` / `release:verify`）；
+  ❌ **安装期的自动校验还没做**（现在是用户手动 `shasum -c`，插件不验）
 - ❌ 没有自动更新通道
 - ~~❌ VSIX 打包脚本只支持单平台~~ ✅ 两个壳都按平台出包（`scripts/package-*`），实测
   darwin-arm64 与 win32-x64 两个平台各有产物

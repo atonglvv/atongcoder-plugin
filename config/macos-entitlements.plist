@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  macOS 硬运行时（hardened runtime）下，Bun 编译产物需要的两项豁免。
+
+  为什么非要豁免：Core 是用 Bun 打出来的单二进制，内部带 JavaScriptCore。
+  JSC 会在运行时生成并执行机器码（JIT）。开启 hardened runtime 后默认禁止，
+  不豁免就会出现「签名成功、公证可能也过，但一启动就崩」。
+  这类故障只在**签名之后**才出现，本地跑得好好的——所以这两个 key 不能省。
+
+  disable-library-validation：Core 若加载同目录动态库，需要它才能通过校验。
+-->
+<plist version="1.0">
+<dict>
+    <key>com.apple.security.cs.allow-jit</key>
+    <true/>
+    <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+    <true/>
+    <key>com.apple.security.cs.disable-library-validation</key>
+    <true/>
+</dict>
+</plist>

@@ -299,3 +299,24 @@ md5 -q "$HOME/Library/Application Support/JetBrains/IntelliJIdea2026.1/plugins/v
 
 附带一个 Kotlin 小坑：字符串里写中文引号 `"零用例通过"` 会被 kotlinc 当成嵌套字面量报
 `unresolved reference`，用 `「」` 或转义。
+
+## 2.16 签名验证的三次"看起来成功"
+
+给 IDEA 插件接签名时，连续遇到三个都能骗过人的"成功"：
+
+1. **`verifyPluginSignature` 恒为 `NO-SOURCE`**。它需要额外配置待验证的归档，没配时
+   **什么也不做，却 `BUILD SUCCESSFUL`**。如果把它当验收标准，等于永远通过。
+   改用官方 signer CLI：未签名 zip 退出码 255，签名 zip 0，**篡改一个字节后
+   "Signature of zip archive is invalid" 也是 255**——这才可判定。
+2. **签名不在 `.sig` 文件里**。Marketplace ZIP Signer 0.1.45 把签名写成追加在
+   "最后文件数据之后、中央目录之前"的存储块，`unzip -l` 里看不到任何 `.sig` 条目。
+   按 `.sig` 检测会把签名成功的包判成未签名，差点得出"签名没生效"的错误结论。
+   现在按中央目录偏移 − 条目总长判断，并对长度头做校验，结构不符就报 `unknown`
+   而不是武断说 `unsigned`。
+3. **Gradle 构建缓存会让签名任务"从缓存恢复"**。第二次跑 `signPlugin` 直接
+   `FROM-CACHE`，输出是上一次的（未签名）结果，看起来"跑过了"。验证签名链路时必须
+   `--no-build-cache --rerun-tasks`，否则在验证一个根本没执行的任务。
+
+另外一个反直觉事实：`bun build --compile` 的 macOS 产物**自带 Bun 作者团队的
+Developer ID 签名**（x64），arm64 则是 linker 的 adhoc 签名。所以"文件有签名"
+不等于"这是我们签的"——检测时必须把 `signed-by-other` 和 `signed` 分开报。

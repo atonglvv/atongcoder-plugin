@@ -59,6 +59,16 @@ intellijPlatform {
         }
     }
 
+    // 插件签名：Marketplace 从 2021 起要求上传的 zip 带签名。
+    // 证书链与私钥**只从环境变量读**，任何情况下都不落仓库（私钥进 git 等于公开）。
+    // 未配置时这里只是注册空值，`buildPlugin` 照常产出未签名 zip（本地开发不受影响）；
+    // 发布机器上配好后跑 `gradle signPlugin` 产出带 .sig 的 zip。
+    signing {
+        certificateChain = providers.environmentVariable("CERTIFICATE_CHAIN")
+        privateKey = providers.environmentVariable("PRIVATE_KEY")
+        password = providers.environmentVariable("PRIVATE_KEY_PASSWORD")
+    }
+
     buildSearchableOptions = false   // 会启动 IDE，CI 上很慢，按需开启
     instrumentCode = false           // M0 不需要 java 字节码插桩，关掉省时间
 }
