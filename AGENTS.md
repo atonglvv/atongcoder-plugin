@@ -107,6 +107,9 @@ Gradle 跑不动时（沙箱/网络受限）：`scripts/check-kotlin.sh` 用 IDE
 - 产物名**唯一来源**是 `pack.ts` 的 `TARGETS`（形如 `vibecoding-core-win32-x64.exe`）
 - 只用 artifact 的 job **也必须 `actions/checkout`**（探测脚本在仓库里）
 - `gradle.properties` 不能有空值属性（会让 Gradle 在解析阶段崩）
+- `concurrency.cancel-in-progress` 只在 PR 上为 true：`main` 上连推两次如果取消旧 run，
+  前一个提交就**永远没有完整结论**（`08a96bd` 的 macOS verify 就这样丢了）。
+  `main` 的 run 是串行排队的，等一会儿是正常现象，别手动取消
 
 ## 7. 不要做的事
 

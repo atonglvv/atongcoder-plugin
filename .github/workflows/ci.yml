@@ -18,7 +18,13 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # 只在 PR 上取消旧运行；main 上**不取消**。
+  #
+  # 起因很具体：main 上一连推了两个提交，前一个 run 里 macOS 的 verify 还在排队，
+  # 就被后一个推送按 cancel-in-progress 取消（conclusion=cancelled）。于是那个提交
+  # 永远没有完整结论——如果它本来只在 macOS 上红，就会永远没人知道。
+  # 代价是 main 上的 run 会串行排队（每个约 5–10 分钟），换来的是"每个提交都有结论"。
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   NODE_VERSION: '22' # 与 engines.node >=20 对齐，取偶数 LTS 更稳

@@ -403,3 +403,23 @@ CI 红了也可能没人看，而本地一次 `node scripts/probe-binary.mjs dis
 - `pnpm ci:status` = 用公开 REST API 查**当前 HEAD** 的真实结论（无需 `gh`、无需 token）
 - 推送后跑一次 `pnpm ci:status`。它退出码 2 表示"还在跑"，**不能当成通过**；
   这个脚本刻意把 queued 和 success 分开，就是为了不让"看起来绿"混过去
+
+## 2.23 `cancel-in-progress: true` 会让前一个提交永远没有结论
+
+原先 CI 的 `concurrency` 是无条件 `cancel-in-progress: true`。效果看着很合理
+（推得快就取消旧的、省 runner），但它有个代价：`main` 上一连推两个提交时，
+前一个 run 会被取消，**conclusion = cancelled**。那个提交就没有完整结论了——
+如果它本来只在 macOS 上红（macOS runner 排队最慢），这条信息会被永久吞掉。
+
+实例：`08a96bd` 的 `verify (macos-latest)` 还在排队时被 `32333ee` 取消。
+
+改法：只在 PR 上取消，`main` 上不取消：
+
+```yaml
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+```
+
+代价是 `main` 上的 run 会串行排队（每个约 5–10 分钟）。换来的是"每个提交都有结论"，
+这对一个**把 CI 当唯一多平台证据**的项目是划算的：结论不全，等于没测。

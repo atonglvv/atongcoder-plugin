@@ -53,6 +53,8 @@
 
 ### 修复
 
+- CI `concurrency` 无条件取消旧运行，`main` 上连推两次会让前一个提交的结论变成
+  `cancelled`（`08a96bd` 的 macOS verify 就这样丢了）；改为只在 PR 上取消
 - 本地 `pnpm verify` 缺少「探测宿主机二进制」这一步（CI 有），导致平台名回归在本地是绿的；
   新增 `pnpm preflight` 对齐覆盖面，`pnpm ci:status` 直接查当前 HEAD 的 CI 真实结论
 - 探测脚本 `probe-binary.mjs` 把「文件名」当成平台名（`vibecoding-core-darwin-arm64`），
