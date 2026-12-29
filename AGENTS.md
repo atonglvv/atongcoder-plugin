@@ -151,7 +151,9 @@ export PATH="$HOME/.local/bin:/opt/homebrew/bin:$HOME/.bun/bin:$PATH"
 3. ~~修 VS Code `package` 脚本写死 `--target darwin-arm64`~~ ✅ 已去掉（但仍需
    在打包前把对应平台 Core 复制进 `extensions/vscode/bin/`，当前靠手工）
 4. 二进制签名 / SHA256 校验（发布前必须）
-5. VS Code 真机窗口验证（唯一一条从未真机跑过的链路）
+5. ~~VS Code 真机窗口验证~~ ✅ 2026-12-29 已完成（vsix 真机安装 + 面板 + 双向链路）
+   **剩余**：vsix 里的 Core 仍靠手工复制到 `extensions/vscode/bin/`，要并进构建脚本；
+   空窗口时的提示「请先打开一个工作区文件夹」缺少操作指引（用户按不到具体动作）
 6. M1：provider 接入 → 工具层 → 权限审批 → checkpoint
 
 细化现状见 [`docs/vibecoding-plan/02-路线图.md`](docs/vibecoding-plan/02-路线图.md) 的「实际进度」表。
