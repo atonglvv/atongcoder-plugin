@@ -175,6 +175,24 @@ Line 115: tasks.named<Zip>("buildPlugin") {
 `distributionUrl` 改成团队约定的版本并保证有人能下到。
 注意 `/tmp` 会被系统清空，长期方案仍是把 wrapper 提交进仓库并缓存发行包。
 
+### 2.13 升级插件后 IDEA 只是「热加载」，旧面板还在跑旧代码
+
+装新版 zip 后 idea.log 里是：
+
+```
+INFO - #c.i.i.p.DynamicPlugins - Plugin dev.vibecoding loaded without restart in 25 ms
+```
+
+**这不等于升级生效**。Tool Window 里已经创建好的面板对象挂在旧 classloader 上，
+用户点「发送」仍走旧代码，于是看到的还是升级前那条报错——而且面板里
+**上一次的对话内容还在**，这就是判断依据：新创建的 Tool Window 应该是空白。
+
+判断办法：
+1. 面板里是否还留着升级前的消息 → 是，就是旧实例；
+2. `idea.log` 里有没有本次启动的 `启动 Core: …` 日志 → 没有，说明新代码根本没跑。
+
+**结论：验证升级必须 `Cmd+Q` 完全退出再开，不能依赖热加载。**
+
 ## 3. CI
 
 ### 3.1 `smoke-binary` 报 `Cannot find module '.../scripts/probe-binary.mjs'`

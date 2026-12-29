@@ -34,8 +34,12 @@ class CoreConnection(
     /** 启动 Core 并完成握手。返回 null 表示成功，否则返回给用户看的错误文案。 */
     fun start(workspaceRoots: List<String>, platform: String): String? {
         val binary = resolveBinary(platform)
-            ?: return "找不到 Core 可执行文件。请在 Help > Edit Custom Properties 中设置 " +
-                "-Dvibecoding.corePath=/绝对路径/vibecoding-core-$platform"
+            ?: return buildString {
+                append("找不到 Core 可执行文件。已查找：\n")
+                explainBinaryLookup(platform).forEach { append("  · ").append(it).append('\n') }
+                append("可在 Help > Edit Custom Properties 中设置 ")
+                append("-Dvibecoding.corePath=/绝对路径/vibecoding-core-$platform")
+            }
 
         onLog("启动 Core: ${binary.absolutePath}")
         val proc = try {
@@ -331,6 +335,37 @@ class CoreConnection(
             }
 
             return null
+        }
+
+        /**
+         * 把 [resolveBinary] 的查找过程逐条摊开，用于失败提示。
+         *
+         * 为什么要这个：安装形态下用户看不到任何日志，一句「找不到 Core」无法区分
+         * 是「插件根本不知道自己装在哪」「bin/ 没被打进包」还是「平台名不匹配」。
+         * 直接列出每个候选路径和存在与否，用户复制回来就能定位。
+         */
+        fun explainBinaryLookup(platform: String): List<String> {
+            val exe = if (platform.startsWith("win32")) ".exe" else ""
+            val name = "vibecoding-core-$platform$exe"
+            val out = mutableListOf<String>()
+
+            fun mark(f: File) = "${f.absolutePath}（${if (f.isFile) "存在" else "不存在"}）"
+
+            val prop = System.getProperty("vibecoding.corePath")
+            out += if (prop.isNullOrBlank()) "-Dvibecoding.corePath 未设置" else "corePath = ${mark(File(prop))}"
+            val env = System.getenv("VIBECODING_CORE_PATH")
+            out += if (env.isNullOrBlank()) "VIBECODING_CORE_PATH 未设置" else "env = ${mark(File(env))}"
+
+            val root = pluginRoot()
+            if (root == null) {
+                out += "未能确定插件根目录（jar 位置反推与 PathManager 兜底都失败）"
+            } else {
+                out += "插件根目录 = ${root.absolutePath}"
+                out += "  bin/ = ${mark(File(root, "bin/$name"))}"
+                out += "  仓库 = ${mark(File(root, "../../../dist/core/$name").canonicalFile)}"
+            }
+            out += "当前平台标识 = $platform（期望文件名 $name）"
+            return out
         }
 
         /**
