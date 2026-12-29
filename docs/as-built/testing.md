@@ -1,0 +1,108 @@
+# as-built · 构建与测试策略
+
+> 状态：现行 · 最后更新 2026-12-29
+>
+> 这份文档回答两个问题：**怎么证明代码是对的**，以及**哪些地方目前证明不了**。
+
+## 1. 一条命令跑完全部检查
+
+```bash
+pnpm install
+pnpm verify          # = typecheck + build + plain:check + 所有测试 + VS Code 冒烟
+```
+
+`verify` 的组成（顺序有意义，前一步失败就停）：
+
+| 步骤 | 命令 | 作用 |
+|---|---|---|
+| 1 | `pnpm typecheck` | 全仓 `tsc --noEmit`，严格模式 |
+| 2 | `pnpm build` | protocol → core → vscode 依次构建（**顺序不能反**） |
+| 3 | `pnpm plain:check` | Core 零原生模块护栏 |
+| 4 | `pnpm -r test` | protocol 7 项 + core 12 项 |
+| 5 | `pnpm smoke` | VS Code 无头冒烟（真实起进程） |
+
+> 第 2 步的顺序是踩过的坑：`core` 依赖 `protocol/dist`，
+> 先构建 core 会报 "Cannot find module '@vibecoding/protocol'"。
+
+## 2. 测试分层（五层，各管一段）
+
+| 层 | 位置 | 数量 | 证明什么 |
+|---|---|---|---|
+| 单元：帧格式 | `packages/protocol/src/framing.test.ts` | 7 | 编解码状态机正确（半包/多帧/多字节/超长/坏头） |
+| 集成：Core 端到端 | `packages/core/test/e2e.test.ts` | 12 | 真实 spawn 子进程后的完整协议行为 |
+| 契约：零原生模块 | `packages/core/scripts/check-plain.ts` | 规则集 | Core 里没有 fs/child_process/IDE API 依赖 |
+| 冒烟：壳链路 | `extensions/vscode/test/smoke.mjs` | 1 条链路 | 扩展能起 Core、握手、正常退出、无孤儿进程 |
+| 分发：真实二进制 | `scripts/probe-binary.mjs` | 每平台 1 次 | 编译产物**在目标平台**能启动并应答 |
+
+第 5 层是关键：`bun build --compile` 成功 ≠ 目标机能跑。交叉编译只保证产物生成，
+不保证能执行（动态库、签名、终端差异都会咬人）。
+
+### Core e2e 覆盖的 12 条路径
+
+1. `--version` 只输出一行（壳靠它探测二进制）
+2. 握手成功且**未实现的能力如实为 false**
+3. 握手后 Core 能主动推通知（证明反向通道可用）
+4. 协议版本不匹配 → `compatible=false` + 人话，不静默降级
+5. 未 `initialize` 就调 `session/create` 被拒绝
+6. 未知方法 → `methodNotFound`，不假装成功
+7. 非法参数 → `invalidParams`
+8. 一轮完整往返：壳 → Core → 壳(`fs/stat`) → Core → 事件流
+9. 壳拒绝反向调用 → 该轮以 `error` 事件收场，不挂死
+10. stdout 只有协议帧，日志全在 stderr
+11. `shutdown` 后进程正常退出（退出码 0）
+12. 壳断开 stdin → Core 自行退出（关 IDE 不留后台进程）
+
+## 3. CI 结构（4 个 job）
+
+| job | 平台 | 做什么 |
+|---|---|---|
+| `verify` | ubuntu / windows / macos 矩阵 | `pnpm verify` 全量 |
+| `binaries` | ubuntu | `pnpm core:pack` 交叉编译 5 平台，上传 artifact |
+| `smoke-binary` | ubuntu / windows / macos 矩阵 | 下载 artifact，按平台前缀匹配产物，跑 `--version` + 握手 |
+| `jetbrains` | ubuntu | JDK 21 + Gradle 9.9.4 → `gradle buildPlugin`，上传 zip |
+
+注意事项（都是实际踩过的）：
+
+- **`smoke-binary` 必须先 `actions/checkout`**：探测脚本在仓库里，只下 artifact 会 `MODULE_NOT_FOUND`
+- **不要硬编码二进制文件名**：产物名由 `pack.ts` 决定，CI 曾写 `windows-x64` 而产物叫 `win32-x64`
+- **`jetbrains` 需要 Gradle ≥ 9.0**：IntelliJ Platform Gradle Plugin 2.20.1 硬性要求
+- **`gradle.properties` 不能有空值属性**：会让 Gradle 在解析阶段就崩，且报错不指向本文件，所以 CI 有 preflight 检查
+
+## 4. 本地工具链的特殊情况
+
+| 场景 | 做法 |
+|---|---|
+| 只验 Core 能否编译 | `pnpm core:pack:host`（只编当前平台，快） |
+| 验证某平台二进制 | `pnpm probe dist/core/vibecoding-core-<platform>` |
+| Gradle 跑不动（沙箱/网络受限） | `scripts/check-kotlin.sh`：用 IDEA 自带 jars 直接 `kotlinc` 编译 Kotlin 源码 |
+| Gradle 在本机崩溃 | `GRADLE_USER_HOME=<repo>/.cache/gradle-home`、`TMPDIR=<repo>/.cache/tmp`、`JAVA_HOME=<jdk21>` |
+
+`check-kotlin.sh` 的价值：它能在 10 秒内回答"我的 Kotlin 改动有没有语法/类型错误"，
+不用等 1.6GB 平台包下载。它**不能**替代 Gradle——它不校验 `plugin.xml` 装配、
+不校验平台 API 的运行时行为。
+
+## 5. 目前证明不了的地方（诚实清单）
+
+| 缺口 | 影响 | 补法 |
+|---|---|---|
+| JetBrains 插件在真 IDEA 里能否加载、JCEF 面板能否渲染 | 用户装上后可能空白 | 真机 `./gradlew runIde` 或把 CI 的 zip 拖进 IDEA |
+| Kotlin 与 TS 的帧实现是否对等 | 协议漂移会在运行时才暴露 | 建 fixture 目录，两端各跑同一组报文（**待补，M1 前**） |
+| VS Code 扩展在真实窗口里的交互 | 冒烟只覆盖进程链路 | `F5` 手动测，见 README「在 VS Code 里手测」 |
+| Windows/macOS 上壳的 GUI 行为 | CI 只测 Core 二进制 | 真机手测 |
+| 权限审批与回滚 | 尚无实现 | M1（见 [ADR-0003](../adr/0003-permission-and-rollback-are-m1-gate.md)） |
+
+## 6. 加测试的规矩
+
+1. **改协议 → 必须有测试**：新增字段要有一条断言证明旧报文仍可解析
+2. **修 bug → 先写能复现的失败测试**，再修（否则下次同款 bug 会回来）
+3. **涉及进程生命周期 → 用 e2e 那套真实 spawn**，不要 mock（mock 会掩盖孤儿进程）
+4. **涉及平台差异 → 写进 CI 矩阵**，本地跑通不算数
+5. 测试名用中文描述行为（如"壳断开 stdin 时 Core 自行退出"），失败时日志本身就是说明
+
+## 7. 覆盖率的立场
+
+暂时不追覆盖率数字。当前的标准更严格也更实用：**每一条协议路径都必须有测试**。
+对 Agent 类产品，随机崩溃、静默失败、数据损坏才是致命的，
+而它们在覆盖率上往往只体现为几个百分点。
+
+等 M1 接入模型后再补覆盖率统计——那时才有稳定的、值得统计的分支结构。

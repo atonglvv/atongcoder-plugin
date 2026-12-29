@@ -1,0 +1,199 @@
+# as-built · 协议参考（vibe-agent v0.1）
+
+> 状态：现行 · 最后更新 2026-12-29 · 事实来源：`packages/protocol/src/index.ts`（523 行）
+>
+> 本文是**代码的说明书**，两者冲突时以代码为准并修正本文。协议为何这么设计见
+> [`../vibecoding-plan/01-架构设计.md`](../vibecoding-plan/01-架构设计.md) §3。
+> ⚠️ [`../vibecoding-plan/protocol-draft.ts`](../vibecoding-plan/protocol-draft.ts) 是早期草案，已作废。
+
+## 1. 帧格式
+
+```
+Content-Length: <字节数>\r\n
+\r\n
+<UTF-8 JSON body>
+```
+
+| 常量 | 值 | 说明 |
+|---|---|---|
+| `FRAME_HEADER_NAME` | `Content-Length` | 大小写敏感匹配 |
+| `FRAME_HEADER_SEPARATOR` | `\r\n\r\n` | 头与 body 的分界 |
+| `MAX_FRAME_BYTES` | 64 MiB | 超过即 `tooLarge`，**不预分配内存** |
+
+长度按**字节**算，不是字符数——中文与 emoji 会让两者差很多，这是最常写错的地方。
+解码器是增量状态机：可以逐字节喂入，也可以一次喂多帧（`FrameDecoder`）。
+
+## 2. 信封与方法表
+
+```jsonc
+// 请求
+{ "jsonrpc": "2.0", "id": 1, "method": "session/create", "params": {...} }
+// 成功响应
+{ "jsonrpc": "2.0", "id": 1, "result": {...} }
+// 错误响应
+{ "jsonrpc": "2.0", "id": 1, "error": { "code": -32602, "message": "…", "data": {...} } }
+// 通知（无 id，不需应答）
+{ "jsonrpc": "2.0", "method": "event", "params": {...} }
+```
+
+| 方法 | 方向 | M0 状态 |
+|---|---|---|
+| `initialize` | 壳 → Core | ✅ 已实现 |
+| `shutdown` | 壳 → Core | ✅ 已实现 |
+| `session/create` | 壳 → Core | ✅ 已实现 |
+| `session/prompt` | 壳 → Core | ✅ 已实现（一次往返演示，非真实 Agent 循环） |
+| `session/cancel` | 壳 → Core | ⚠️ 已注册但直接返回 `{ok:true}`，无真实中断语义 |
+| `session/load` | 壳 → Core | ❌ 未注册 → `methodNotFound` |
+| `permission/respond` | 壳 → Core | ❌ 未注册 |
+| `provider/list` `provider/probe` | 壳 → Core | ❌ 未注册（无模型接入） |
+| `index/build` `index/status` | 壳 → Core | ❌ 未注册 |
+| `checkpoint/list` `checkpoint/restore` | 壳 → Core | ❌ 未注册 |
+| `event` | Core → 壳（通知） | ✅ 已实现 |
+| `request/editor` | Core → 壳（反向请求） | ✅ 已实现 |
+| `request/permission` | Core → 壳（反向请求） | ⚠️ 协议已定义；M0 无调用方 |
+
+**未注册的方法一律返回 `methodNotFound`，绝不"假装成功"**——这条在测试里守着。
+虚报成功比报错危险得多：错误会立刻暴露，假成功能让用户以为操作生效了。
+
+## 3. `initialize`
+
+请求字段（用户可见的约束都在这里）：
+
+```ts
+InitializeParams {
+  protocolVersion: string
+  client: {
+    name: 'vscode' | 'jetbrains'   // 严格枚举，不接受其他值
+    ideVersion: string
+    clientVersion: string
+    platform: Platform              // Remote-SSH 下必须是"远端"平台
+    workspaceRoots: string[]        // 至少 1 个
+  }
+  capabilities: { diffPreview, terminal, diagnostics, psiAwareEdit? }
+}
+```
+
+响应：
+
+```ts
+InitializeResult {
+  protocolVersion, coreVersion
+  capabilities: { streaming, checkpoint, mcpServer, semanticIndex? }  // M0 全 false
+  compatible: boolean
+  message?: string   // compatible=false 时必须给出人话原因，UI 原样展示
+}
+```
+
+`platform` 枚举固定 5 值：`win32-x64` `darwin-arm64` `darwin-x64` `linux-x64` `linux-arm64`。
+二进制产物名与它同名（见 `packages/core/scripts/pack.ts` 的 `TARGETS`）。
+
+## 4. 会话
+
+```ts
+SessionCreateParams { mode: 'plan' | 'act' | 'yolo' }     // 默认 act
+SessionCreateResult { sessionId, mode }
+
+PromptParams { sessionId, ... }
+PromptResult { turnId }        // 正文走 event 流，不走 result
+
+CancelParams { sessionId, turnId? }
+```
+
+注意 `PromptResult` 只回一个 `turnId`：正文全部通过 `event` 通知流回来。
+原因是大模型输出是持续流，等整轮结束再返回会让用户盯着空屏十几秒。
+
+## 4.5 风险与模式
+
+| 风险等级 | 含义 | M0 行为 |
+|---|---|---|
+| `read` | 只读 | 自动放行 |
+| `write` | 改文件 | 按模式 |
+| `execute` | 跑命令 | 按模式 |
+| `network` | 外发请求 | 按模式 |
+| `destructive` | 不可逆/删数据 | **永远询问**（`ALWAYS_ASK`） |
+
+`mustAlwaysAsk(risk)` 是代码里的函数，`ALWAYS_ASK = ['destructive']` 被 `Object.freeze`。
+模式 `plan`（只出计划）/ `act`（逐步确认）/ `yolo`（全自动）**都不能绕过 `ALWAYS_ASK`**。
+审批请求里带 `forceAskReason`，让 UI 能解释"为什么 yolo 模式下还要问你"。
+
+## 5. `request/editor`（Core → 壳，唯一副作用出口）
+
+| op | 参数要点 | 结果 |
+|---|---|---|
+| `fs/read` | `path`, `prefer: 'buffer' \| 'disk'` | `FsReadResult{text, version, eol, fromBuffer, truncated}` |
+| `fs/write` | `path`, `content`, `baseVersion`, `eol` | `FsWriteResult{ok, newVersion, appliedVia, conflict?}` |
+| `fs/stat` | `path` | `FsStatResult{exists, isFile, isDirectory, size?, version?}` |
+| `fs/previewDiff` | `diff` | 只预览不落盘 |
+| `terminal/run` | `command`, `cwd`, `timeoutMs=120000`, `maxOutputBytes=65536` | `TerminalResult{exitCode, stdout, stderr, truncated, timedOut, interactiveDetected}` |
+| `diagnostics/get` | `paths[]` | 诊断列表 |
+| `open/show` | `path`, `line?` | 打开某文件某行 |
+
+**乐观锁**：`fs/write` 必须带 `baseVersion`（来自 `fs/read`）。不匹配即 `TOOL_WRITE_CONFLICT`，
+不能覆盖——用户可能在 Agent 思考期间手动改了同一个文件。
+
+### 壳侧实现矩阵（重要：不要假设两端一样）
+
+| op | VS Code | JetBrains |
+|---|---|---|
+| `fs/read` | ✅ 优先未保存 buffer | ✅ 已实现 |
+| `fs/stat` | ✅ | ✅ |
+| `fs/write` | ✅ 有实现（未接调用方） | ❌ 返回 `-32001`（需 PSI 才能进 undo 栈） |
+| `fs/previewDiff` | ✅ | ❌ |
+| `open/show` | ✅ | ❌ |
+| `terminal/run` | ❌ | ❌ |
+| `diagnostics/get` | ❌ | ❌ |
+
+写能力的差异是刻意保留的：JetBrains 上一旦实现错误的写入方式（直接落盘），
+会破坏用户的 undo 历史，代价远大于"这个功能暂时没有"。
+
+## 6. `event` 通知（Core → 壳）
+
+| type | 关键字段 | 用途 |
+|---|---|---|
+| `text` | `turnId`, `partId`, `part` | 流式正文增量 |
+| `reasoning` | 同上 | 推理过程增量（与正文分开渲染） |
+| `toolCall` | `callId`, `tool`, `argsPreview`, `risk`, `status`, `durationMs?` | 工具调用状态机 |
+| `plan` | `steps[{id,title,status}]` | 计划清单 |
+| `tokenUsage` | `input/output/cacheRead/cacheWrite`, `costUsd?` | 用量与成本 |
+| `checkpoint` | `filesChanged, added, removed` | 改动摘要（M0 无产出方） |
+| `indexStatus` | `phase, done, total` | 索引进度（M0 无产出方） |
+| `error` | `code`, `retryable`, `detail`, `hint?` | 错误（**带可重试性**） |
+| `turnEnd` | `stopReason` | `endTurn`/`cancelled`/`budgetExceeded`/`loopDetected`/`maxSteps`/`error` |
+
+`toolCall.status` 取值：`pending` `awaitingApproval` `approved` `running` `done` `failed` `denied`。
+UI 应当能把这 7 个状态都渲染出来，否则用户看不懂"卡住"是怎么回事。
+
+## 7. 错误码
+
+| code | 含义 | 谁产生 |
+|---|---|---|
+| `PROTOCOL_INCOMPATIBLE` | 版本不匹配 | Core |
+| `PROVIDER_AUTH` / `PROVIDER_RATE_LIMIT` / `PROVIDER_UNAVAILABLE` / `PROVIDER_CONTEXT_OVERFLOW` | 模型侧问题 | Core（M1 起） |
+| `TOOL_DENIED_BY_USER` | 用户否决 | Core |
+| `TOOL_PATH_ESCAPED` | 越出工作区 | Core |
+| `TOOL_WRITE_CONFLICT` | `baseVersion` 不匹配 | 壳回报 → Core 转事件 |
+| `TOOL_TIMEOUT` | 工具超时 | Core |
+| `LOOP_DETECTED` / `BUDGET_EXCEEDED` | 循环/预算熔断 | Core（M1 起） |
+| `CANCELLED` | 用户取消 | Core |
+| `CORE_CRASHED` | 子进程异常退出 | 壳侧判定 |
+| `INTERNAL` | 兜底 | 任一端 |
+
+JSON-RPC 层标准码另有一套：`-32700` 解析错误、`-32600` 非法请求、`-32601` 方法不存在、
+`-32602` 参数非法、`-32603` 内部错误。JetBrains 侧未实现的操作走 `-32001`。
+
+## 8. 改协议的规则（硬约束）
+
+1. **只加字段，不改语义**；改语义必须换方法名并 bump 主版本
+2. `PROTOCOL_VERSION` 与 `SUPPORTED_PROTOCOL_VERSIONS` 必须同时更新
+3. 新旧版本共存期：`initialize` 里返回 `compatible=false` + `message`，由 UI 决定提示
+4. 改协议必须同时更新：本文件、`packages/protocol/src/index.ts`、两端壳的解析代码
+5. 协议变更 PR 必须包含一条 fixture 或断言，证明旧报文的解释没变
+
+## 9. 待补（M1 前必须给答案）
+
+代码里 `index.ts` 末尾已列 4 个未决问题，抄录于此以免丢：
+
+1. 多窗口同仓库：索引属主与文件锁归谁？
+2. Core 崩溃后的会话恢复语义（进行中的 turn 丢弃还是续跑？）
+3. Remote-SSH：二进制分发与平台判定细节（`platform` 必须是远端）
+4. `baseVersion` 冲突的完整交互（目前只定义了错误码与 `conflicts` 字段）

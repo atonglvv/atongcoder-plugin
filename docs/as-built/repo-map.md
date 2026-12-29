@@ -1,0 +1,114 @@
+# as-built · 仓库地图（新人 tour）
+
+> 状态：现行 · 最后更新 2026-12-29 · 全仓源码约 4000 行
+>
+> 用途：知道"想改某件事该动哪个文件"。**先读本文再读代码，能省半天。**
+
+## 1. 一览
+
+```
+vibecoding/
+├── packages/
+│   ├── protocol/          ← 协议包（唯一事实来源）：帧编解码 + zod schema
+│   └── core/              ← Core：JSON-RPC 服务端 + 分发 + 编辑器网关 + 打包
+├── extensions/
+│   ├── vscode/            ← VS Code 扩展（TypeScript，esbuild 打包）
+│   └── jetbrains/         ← IDEA 插件（Kotlin + Gradle + JCEF）
+├── scripts/               ← 跨仓工具：二进制探测、本机打包、Kotlin 编译校验
+├── docs/                  ← 文档（本目录）
+└── .github/workflows/ci.yml
+```
+
+## 2. 逐文件说明
+
+### packages/protocol（523 + 124 行）
+
+| 文件 | 行数 | 干什么 |
+|---|---|---|
+| `src/index.ts` | 523 | **协议唯一事实来源**：所有 zod schema、枚举（`Platform`/`Risk`/`Mode`/`ErrorCode`）、`Methods` 常量表、`ALWAYS_ASK`、`mustAlwaysAsk()` |
+| `src/framing.ts` | 124 | `encodeFrame()` / `FrameDecoder`：`Content-Length` 帧的增量编解码状态机 |
+| `src/framing.test.ts` | — | 7 项帧格式测试（半包、多帧、多字节字符、超长、坏头） |
+| `package.json` | — | `@vibecoding/protocol`，build = `tsc`（产出 dist 供另两个包消费） |
+
+### packages/core（约 950 行）
+
+| 文件 | 行数 | 干什么 |
+|---|---|---|
+| `src/main.ts` | 87 | 入口：`--stdio` / `--version` 参数、stdout 纪律、进程生命周期 |
+| `src/server.ts` | 261 | 方法分发（switch）、`initialize` 校验与能力声明、会话记账、`shutdown` |
+| `src/rpc.ts` | 227 | `Peer` 类：帧读写、id 分配、超时、反向调用 `call()`、错误信封 |
+| `src/editor-gateway.ts` | 70 | `EditorGateway`：把 `fsRead/fswrite/terminalRun` 变成 `request/editor` 往返 |
+| `src/version.ts` | 1 | 版本号单一来源（`--version` 与握手都用它） |
+| `scripts/pack.ts` | 191 | `TARGETS` 表（5 平台）→ `bun build --compile`，先确保 protocol 已构建 |
+| `scripts/check-plain.ts` | 154 | `plain:check`：扫 Core 源码禁止出现 fs/child_process/vscode/com.intellij 等符号 |
+| `test/e2e.test.ts` | — | 12 项端到端测试（真实 spawn 子进程） |
+
+### extensions/vscode（约 930 行）
+
+| 文件 | 行数 | 干什么 |
+|---|---|---|
+| `src/extension.ts` | 49 | 激活入口：注册 `vibecoding.open`、`vibecoding.showCoreLog` 命令 |
+| `src/coreClient.ts` | 467 | 起子进程、握手、请求/响应配对、**实现 `request/editor` 的 `fs/*` 与 `open/show`**、`fs/write` 乐观锁 |
+| `src/chatPanel.ts` | 217 | Webview 面板：渲染事件流、CSP、主题颜色变量 |
+| `test/smoke.mjs` | 195 | 无头冒烟：不开编辑器窗口，直接跑 Core 链路，验退出与孤儿进程 |
+| `esbuild.mjs` | — | 打包成单文件 `out/extension.js` |
+| `package.json` | — | 配置项 `corePath` / `coreArgs` / `logCoreStderr`、命令、菜单 |
+
+### extensions/jetbrains（约 670 行 Kotlin）
+
+| 文件 | 行数 | 干什么 |
+|---|---|---|
+| `src/main/kotlin/.../Framing.kt` | 85 | Kotlin 侧帧编解码（与 TS 版本对等实现，**这就是需要 fixture 校验的地方**） |
+| `.../CoreConnection.kt` | 346 | 起进程、握手、请求配对、`fs/stat` 与 `fs/read` 实现、其余 op 返回 `-32001` |
+| `.../ChatPanel.kt` | 237 | `VibecodingToolWindowFactory` + JCEF 面板 + 输入输出 |
+| `src/main/resources/META-INF/plugin.xml` | — | 插件 id `dev.vibecoding`、toolWindow 注册、只依赖 `com.intellij.modules.platform`（保证 Community 可用） |
+| `build.gradle.kts` | — | IntelliJ Platform Gradle Plugin **2.20.1**、`intellijIdea(platformVersion)`、JDK 21 |
+| `settings.gradle.kts` | — | 仅依赖仓库声明。**不要在这里声明 `intellij.platform.settings`**（会把插件塞进 classpath 且版本未知） |
+
+### scripts/
+
+| 文件 | 干什么 |
+|---|---|
+| `probe-binary.mjs` | 对任意平台二进制做真实握手：`--version` + `initialize`，CI 的 `smoke-binary` 用它 |
+| `pack-host.mjs` | 只编译"当前主机平台"的 Core，本地快验用 |
+| `check-kotlin.sh` | 用 IDEA 自带 jars 直接 `kotlinc` 编译 JetBrains 源码（`-Xskip-metadata-version-check`）。**Gradle 跑不动时的快速替代** |
+
+### 顶层与配置
+
+| 文件 | 说明 |
+|---|---|
+| `package.json` | 工作区脚本入口：`verify`（全部检查）、`core:pack`、`probe` 等 |
+| `tsconfig.base.json` | 严格模式、`module: nodenext`、目标 ES2022 |
+| `.vscode/launch.json` / `tasks.json` | 本地调试扩展与任务 |
+| `.github/workflows/ci.yml` | 4 个 job，见 [testing.md](testing.md) |
+
+## 3. "我想改 X，该动哪里"
+
+| 想做的事 | 动这里 | 注意 |
+|---|---|---|
+| 加一个协议字段/方法 | `packages/protocol/src/index.ts` → 两壳解析 → `docs/as-built/protocol-reference.md` | 必须同步三处；只加不改语义 |
+| 改 Core 对请求的处理 | `packages/core/src/server.ts` 的 `handle()` switch | 未注册方法要落到 `methodNotFound` |
+| 让 Core 能读写文件 | 不直接写 fs，扩 `EditorGateway` + 协议 op | 见 [ADR-0002](../adr/0002-no-native-modules-in-core.md) |
+| 改 VS Code 面板 UI | `extensions/vscode/src/chatPanel.ts` | 别把 Agent 逻辑塞进壳 |
+| 改 IDEA 面板 | `ChatPanel.kt` | JCEF 里是 HTML 字符串 |
+| 实现 JetBrains 写入 | 必须走 PSI + `WriteCommandAction` | 直接落盘会毁 undo 栈 |
+| 加平台产物 | `packages/core/scripts/pack.ts` 的 `TARGETS` + 协议 `Platform` 枚举 + CI 矩阵 | 三处命名必须一致 |
+| 改 CI | `.github/workflows/ci.yml` | 见 [testing.md](testing.md) 的坑 |
+| 调依赖版本 | 各 `package.json` / `gradle.properties` | JetBrains 插件要 Gradle 9.0+ |
+
+## 4. 读代码建议顺序（约 1 小时）
+
+1. `packages/protocol/src/framing.ts`（124 行，最短，理解帧）
+2. `packages/protocol/src/index.ts` 只看 §0 通用 + §1 握手 + §4/§5 反向调用
+3. `packages/core/src/main.ts`（87 行，看进程怎么起）
+4. `packages/core/src/server.ts` 的 `handle()` 与 `initialize()`
+5. `extensions/vscode/src/coreClient.ts` 的握手与 `request/editor` 分发
+6. `packages/core/test/e2e.test.ts` —— **这是最快的整体理解方式**，它把每条路径都演示了一遍
+
+## 5. 不要做的事（踩过的）
+
+- 不要往 stdout 打日志（会污染协议流）——有测试守着
+- 不要在 Core 里 `import fs` / `child_process`——`plain:check` 会失败
+- 不要改 `docs/vibecoding-plan/protocol-draft.ts`（已作废）
+- 不要在 `extensions/jetbrains/settings.gradle.kts` 声明 `intellij.platform.settings`
+- 不要在 CI 里硬编码二进制文件名（`pack.ts` 才是命名来源）

@@ -1,0 +1,141 @@
+# 已踩过的坑与解法（实战记录）
+
+> 状态：现行，持续追加 · 最后更新 2026-12-29
+>
+> 与 [`../vibecoding-plan/03-风险清单.md`](../vibecoding-plan/03-风险清单.md) 的分工：
+> 那份写**将来可能咬你**的风险；这份写**已经咬过我们**的具体故障、症状与解法。
+> 遇到新坑请追加到这里，别只留在聊天记录里。
+
+## 1. 构建与依赖
+
+### 1.1 `Cannot find module '@vibecoding/protocol'`
+
+**症状**：CI 的 `verify` job 在 ubuntu 上红，本地却正常。
+**原因**：构建顺序。`core` 消费 `protocol/dist`，但根脚本没有先构建 protocol。
+**解法**：根 `build` 脚本显式串行：`protocol → core → vscode`。
+**教训**：monorepo 里"能并行"不等于"可以并行"，先确认依赖方向。
+
+### 1.2 `corepack` 找不到
+
+**症状**：Node 26 上 `corepack enable` 报 command not found。
+**原因**：Node 26 起官方不再捆绑 corepack。
+**解法**：`npm install -g pnpm`。
+**教训**：别照抄旧教程里的 corepack 流程。
+
+### 1.3 npm 装了包但命令不可用
+
+**症状**：`npm i -g xxx` 成功，`xxx` 却不存在。
+**原因**：npm 11 默认拦截安装脚本（新的安全策略），软链没生成。
+**解法**：`npm i -g xxx --allow-scripts=xxx`。
+**教训**：npm 的默认行为在变，遇到"装好了但用不了"先怀疑安装脚本被拦。
+
+## 2. JetBrains / Gradle（最容易陷进去的一块）
+
+### 2.1 `Error resolving plugin [id: 'org.jetbrains.intellij.platform', version: '2.1.0']` / "the plugin is already on the classpath with an unknown version"
+
+**症状**：Gradle 连构建脚本都进不去。
+**原因**：`settings.gradle.kts` 里用 `plugins { id("org.jetbrains.intellij.platform.settings") version "2.1.0" }`
+声明了 settings 插件——它把插件塞进 classpath，但没声明版本，于是构建脚本里的 `id(...) version "..."` 冲突。
+**解法**：删掉该声明，只用 `pluginManagement { repositories { ... } }`。
+**教训**：`**.settings` 系列的 Gradle 插件与普通 `plugins {}` 用法不同，别混着写。
+
+### 2.2 `Could not find idea:ideaIC:2026.1`
+
+**症状**：依赖解析失败，且 group 变成了 `idea`。
+**原因**：IntelliJ Platform Gradle Plugin 版本太老（2.1.0，2024 年的），不认识新坐标。
+**解法**：升到 **2.20.1**。
+
+### 2.3 `IntelliJ Platform Gradle Plugin requires Gradle 9.0.0 and higher`
+
+**症状**：插件应用后立刻报版本不足。
+**原因**：插件 2.20.1 的硬性要求；仓库当时用 Gradle 8.14。
+**解法**：Gradle **9.9.4**（CI 的 `gradle-version` 与本地 wrapper 都要改）。
+
+### 2.4 `IntelliJ IDEA Community (IC) is no longer published since 2025.3 (253)`
+
+**症状**：`create("IC", ...)` 或 `IntelliJPlatformType.IntellijIdeaCommunity` 解析失败。
+**原因**：2025.3 起 JetBrains 不再单独发布 IC 包。
+**解法**：改用统一的 `intellijIdea(providers.gradleProperty("platformVersion").get())`，
+实际解析为 `idea:idea:2026.1`。
+**教训**：网上 90% 的 IntelliJ 插件教程（含官方模板的旧分支）都是 `create(...)` 写法，直接抄会失败。
+
+### 2.5 空值 `gradle.properties` 让 Gradle 直接崩
+
+**症状**：报错信息与配置文件无关，看起来像环境问题。
+**原因**：类似 `org.gradle.java.home=` 这样的空值属性会让 Gradle 在解析参数阶段就崩。
+**解法**：删掉空值属性，改由 `JAVA_HOME` 提供 JDK。CI 里加了 preflight 检查（正则扫空值行）。
+**教训**：Gradle 的早期失败往往报错不指向真凶，preflight 检查值得写。
+
+### 2.6 `Failed to load native library 'libnative-platform.dylib'`
+
+**症状**：本地 Gradle 起不来。
+**原因**：沙箱环境禁止写 `~`，Gradle 无法初始化 native services。
+**解法**：`GRADLE_USER_HOME=<repo>/.cache/gradle-home`、`TMPDIR=<repo>/.cache/tmp`。
+**教训**：受限环境跑 Gradle，先把可写目录指到仓库内。
+
+### 2.7 Gradle 不接受 IDEA 自带的 JDK 25
+
+**症状**：用 JBR 25 跑 Gradle 8.14 失败。
+**解法**：显式 `JAVA_HOME` 指向 JDK 17（解析阶段可用），真正编译需要 JDK 21 工具链。
+
+### 2.8 `brew install gradle` 静默什么都没装
+
+**症状**：命令退出码 0，`brew list` 里没有。
+**解法**：从 services.gradle.org 下 zip 解包。
+**教训**：在判断"装没装上"时别只看退出码，要验证 `which`/`list`。
+
+## 3. CI
+
+### 3.1 `smoke-binary` 报 `Cannot find module '.../scripts/probe-binary.mjs'`
+
+**症状**：二进制能跑（`--version` 输出正常），但探测脚本找不到。
+**原因**：该 job **漏了 `actions/checkout`**，runner 上只有 artifact，没有源码。
+**解法**：加 `actions/checkout@v4`。
+**教训**：只下载 artifact 的 job 也需要 checkout——脚本、配置都在仓库里。
+
+### 3.2 Windows job：`chmod: cannot access 'dist/core/vibecoding-core-windows-x64.exe'`
+
+**症状**：`exit 127`，看起来像 Windows 特有问题。
+**原因**：产物名是 `vibecoding-core-win32-x64.exe`（与 `Platform` 枚举同名），CI 写的是 `windows-x64`。
+**解法**：不再硬编码文件名，改成按平台前缀匹配：`ls dist/core | grep -E "^vibecoding-core-${{ matrix.target }}"`。
+**教训**：同一份命名在两处维护必然漂移。**命名的唯一来源必须是代码**（`pack.ts` 的 `TARGETS`）。
+
+## 4. 运行时与协议
+
+### 4.1 界面"点了没反应"，日志一切正常
+
+**原因**：某处往 stdout 打了日志，污染了协议流，帧解析失败后静默丢弃。
+**解法**：所有日志走 stderr；`main.ts` 里只有 `--version` 允许写 stdout。测试专门守这条。
+**教训**：自定义 stdio 协议的第一条纪律就是 stdout 纪律。
+
+### 4.2 关掉 IDE 后后台还留着 Core 进程
+
+**原因**：壳没有在 `deactivate` 时断开 stdin / 发 `shutdown`。
+**解法**：两条路都做——壳主动 `shutdown`，Core 读 stdin EOF 也自行退出。
+**验证**：e2e 测试「shutdown 后进程正常退出」「壳断开 stdin 时 Core 自行退出」。
+
+### 4.3 JetBrains 侧操作报 `-32001`
+
+**这不是 bug**，是设计：JetBrains 的写入必须走 PSI + `WriteCommandAction` 才能进 undo 栈，
+直接落盘会毁掉用户的撤销历史。未实现的操作明确拒绝，比偷偷做到一半安全。
+
+## 5. 本机环境（macOS arm64 实测）
+
+- Homebrew 上 `node` / `node@24` / `node@22` 的 bottle 为空 → 会走源码编译（数小时），改用官方 arm64 包
+- `/etc/paths` 里 `/usr/local/bin` 排第一，会命中旧的 x86 Node → PATH 必须前置 `~/.local/bin`
+- `ps` 命令在沙箱里被拒；`timeout` 命令在 macOS 上不存在（用 `gtimeout` 或自己写）
+
+详见 [`../env/local-setup.md`](../env/local-setup.md)。
+
+## 6. 记录新坑的格式
+
+追加时请写清四段，否则半年后没人看得懂：
+
+```
+### 编号 一句话症状
+
+**症状**：用户/CI 看到什么
+**原因**：真正的根因（不是表象）
+**解法**：改了什么
+**教训**：下次怎么提前避免（这一条最重要）
+```

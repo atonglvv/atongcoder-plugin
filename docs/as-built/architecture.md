@@ -1,0 +1,109 @@
+# as-built · 架构（已实现形态）
+
+> 状态：现行，随代码更新 · 最后更新 2026-12-29 · 对应代码版本 0.1.0（M0）
+>
+> **本文只描述代码里真实存在的东西。** 设计意图、为什么这么选、未来要怎么长，
+> 在 [`../vibecoding-plan/01-架构设计.md`](../vibecoding-plan/01-架构设计.md)。
+> 两者冲突时以本文（即代码）为准，并请顺手修正本文。
+
+## 1. 一个进程，两种角色
+
+```
+IDE 进程（VS Code 扩展宿主 / IDEA 的 JVM）
+  └── 壳（thin shell）
+        │  ① spawn 子进程
+        │  ② stdin/stdout 走 JSON-RPC 帧
+        ▼
+  Core 子进程（Node 开发态 / Bun 编译出的单文件二进制）
+```
+
+壳和 Core 是**两个进程**，没有共享内存、没有 RPC 框架依赖，只有一个 stdin/stdout 管道。
+这不是为了"解耦好看"，是因为：Core 要能用 Bun 交叉编译成 5 平台单文件二进制，
+一旦它依赖 IDE 的 API 或原生模块，这条路就断了（见 [ADR-0002](../adr/0002-no-native-modules-in-core.md)）。
+
+## 2. 启动时序（M0 真实行为）
+
+```
+壳启动
+  ├─ 读配置：Core 二进制路径（vibecoding.corePath）或开发态 tsx 命令
+  ├─ spawn Core，stdout/stderr 分开接（stderr 是日志，绝不能混进协议流）
+  ├─ 壳 → Core：initialize
+  │     ├─ 带 protocolVersion / client{name,ideVersion,platform,workspaceRoots} / capabilities
+  │     └─ Core 回 InitializeResult{compatible, coreVersion, capabilities, message?}
+  ├─ compatible=false → 界面原样显示 message 并停止，**不静默降级**
+  └─ 就绪：用户输入 → session/prompt → Core 推 event 流 → 壳渲染
+```
+
+版本不兼容时的行为是刻意设计的：`compatible=false` + 一句人话。宁可让用户看到
+"插件 0.3 与 Core 0.1 不匹配，请升级"，也不要带着半工作状态跑出奇怪的错误。
+
+## 3. 双向通道：为什么 Core 需要反向调用壳
+
+Core 里**没有 fs、没有 child_process**（`plain:check` 强制）。它要读文件、写文件、
+弹审批框，只能反过来请求壳：
+
+| 方向 | 方法 | 用途 |
+|---|---|---|
+| 壳 → Core | `initialize` `shutdown` `session/create` `session/prompt` `session/cancel` | 已实现 |
+| 壳 → Core | `session/load` `permission/respond` `provider/*` `index/*` `checkpoint/*` | 协议已定义，Core 未注册（调用会得到 `methodNotFound`） |
+| Core → 壳 | `request/editor` | 读写文件、跑终端、取诊断（唯一副作用出口） |
+| Core → 壳 | `request/permission` | 审批（`destructive` 硬编码必问） |
+| Core → 壳 | `event`（通知，无 id，不需应答） | 流式文本、工具调用状态、错误、turn 结束 |
+
+`request/editor` 的设计要点：Core 发的是**语义操作**（`fs/read`、`fs/write`、`terminal/run`），
+不是"给我一个 fs 模块"。这样壳才能用 IDE 自己的能力实现——VS Code 用 `workspace.fs`
+（含未保存的 buffer），JetBrains 将来用 PSI + `WriteCommandAction`（进 undo 栈）。
+
+## 4. 能力协商：说不到的不许假装做到
+
+`initialize` 双向交换能力位，**每一端都必须如实声明**：
+
+| 侧 | 字段 | M0 真实值 |
+|---|---|---|
+| Core → 壳 | `streaming` / `checkpoint` / `mcpServer` / `semanticIndex` | 全部 `false`（M0 没有 provider、没有 checkpoint） |
+| 壳 → Core | `diffPreview` / `terminal` / `diagnostics` / `psiAwareEdit?` | VS Code：前三个 `true`；JetBrains：仅平台模块 |
+
+为什么较真：能力位一旦说谎，上层就会去调用不存在的功能，最后表现为"某个按钮偶尔没反应"。
+测试里专门有一条断言"未实现的能力必须如实为 false"（`packages/core/test/e2e.test.ts`）。
+
+## 5. 各组件当前职责边界
+
+| 组件 | 有 | 明确没有 |
+|---|---|---|
+| `packages/protocol` | 帧编解码、zod schema、枚举、方法名、错误码 | 任何 I/O、任何业务逻辑（纯数据） |
+| `packages/core` | 帧收发、方法分发、会话记账、能力声明、编辑器网关 | 模型调用、工具执行、索引、checkpoint |
+| `extensions/vscode` | 启动 Core、握手、`fs/*` 与 `open/show` 实现、Webview 面板、冒烟测试 | Agent 逻辑（不放在壳里） |
+| `extensions/jetbrains` | JCEF 面板、启动 Core、握手、`fs/stat`、`fs/read` | `fs/write`（返回 `-32001`）、`terminal/run`（同上） |
+
+JetBrains 侧故意不实现写入：写入必须走 PSI + `WriteCommandAction` 才能进 undo 栈，
+偷偷落盘会毁掉用户的撤销历史。宁可明确报错，也不做半吊子实现。
+
+## 6. 生命周期与"不留孤儿进程"
+
+这是插件类产品最容易犯的错，M0 就把四件事做进了测试：
+
+| 场景 | 期望行为 | 覆盖测试 |
+|---|---|---|
+| 用户关 IDE | 壳断开 stdin → Core 读到 EOF 自行退出 | `壳断开 stdin 时 Core 自行退出` |
+| 用户点关闭会话 | `shutdown` → Core 正常退出码 0 | `shutdown 后进程正常退出` |
+| Core 崩溃 | 壳侧收到退出码，本轮以 error 收场，不挂死 | `壳拒绝反向调用时…以 error 事件收场` |
+| 壳拒答反向调用 | Core 不无限等，转成错误带上原文 | 同上 |
+
+## 7. 日志与 stdout 的纪律
+
+**stdout 只能出现协议帧。** 所有日志走 stderr（壳可以开关 `vibecoding.logCoreStderr`）。
+这条有专门测试守着（`stdout 只承载协议帧，日志必须全在 stderr`），
+因为它是自定义协议最常见、也最难查的 bug：一行 `console.log` 就能让整条流解析失败。
+
+`--version` 是唯一允许直接写 stdout 的例外，壳用它探测二进制是否可执行。
+
+## 8. 当前不存在的部分（避免误以为有）
+
+- **没有模型调用**：`provider/*` 只有协议定义，Core 未注册
+- **没有 Agent 循环**：`session/prompt` 目前只完成一次往返演示，不是真实的 tool-calling 循环
+- **没有工具层**：`read_file` / `write_file` / `run_command` 等工具尚未实现
+- **没有 checkpoint / 回滚**：协议里的 `checkpoint/*` 未注册
+- **没有索引**：`index/*` 未注册
+- **没有共享 UI**：两端各自写了最小面板，没有共用组件
+
+这份清单是有意维护的：新人和 AI agent 最容易的错误就是**假设某个能力已经存在**并据此写代码。

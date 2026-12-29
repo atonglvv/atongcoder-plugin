@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 安全漏洞（私密披露）
+    url: https://github.com/atonglvv/atongcoder-plugin/security/advisories/new
+    about: 不要用公开 issue 报告安全问题，见 SECURITY.md
+  - name: 新人上手文档
+    url: https://github.com/atonglvv/atongcoder-plugin/blob/main/docs/handbook/onboarding.md
+    about: 环境跑不起来、不知道怎么开始，先看这里

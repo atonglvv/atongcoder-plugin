@@ -1,0 +1,60 @@
+name: Bug 报告
+description: 行为与预期不符、崩溃、卡住
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        安全问题请**不要**在这里报告，见 SECURITY.md。
+  - type: dropdown
+    id: component
+    attributes:
+      label: 组件
+      options:
+        - Core（子进程 / 协议）
+        - VS Code 扩展
+        - JetBrains 插件
+        - 构建 / CI / 分发
+        - 文档
+        - 不确定
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: 环境
+      description: 操作系统 + IDE 版本 + 插件版本 + Core 版本（面板上能看到）
+      placeholder: macOS 15 arm64 / VS Code 1.96 / 插件 0.1.0 / Core 0.0.1
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 打开任意项目
+        2. 执行 "Vibecoding: Open"
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望行为
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际行为
+      description: 若有报错，贴上完整错误码与消息（协议错误码形如 TOOL_WRITE_CONFLICT）
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志
+      description: VS Code 可执行 "Vibecoding: Show Core Log"；日志在 stderr。请勿粘贴 API key。
+      render: shell
+    validations:
+      required: false

@@ -191,14 +191,39 @@ pnpm run probe dist/core/vibecoding-core-darwin-arm64
 
 ## 与其他文档的关系
 
-本 README 只讲**已经落地且能验证的东西**。设计和决策文档都在 [`docs/`](docs/README.md)：
+本 README 只讲**怎么跑起来**。其余按用途分流，总入口是 [`docs/README.md`](docs/README.md)。
+
+**先看代码现在长什么样**（从代码可验证的事实）：
+
+- [`docs/as-built/architecture.md`](docs/as-built/architecture.md) — 进程模型、启动时序、职责边界、当前**不存在**的部分
+- [`docs/as-built/protocol-reference.md`](docs/as-built/protocol-reference.md) — 协议完整参考，含两端实现矩阵
+- [`docs/as-built/repo-map.md`](docs/as-built/repo-map.md) — 逐文件说明 + 「想改 X 该动哪里」
+- [`docs/as-built/testing.md`](docs/as-built/testing.md) — 测试分层、CI 结构、**目前证明不了的缺口**
+
+**人和 agent 怎么上手**：
+
+- [`docs/handbook/onboarding.md`](docs/handbook/onboarding.md) — 新人第一天到第一周
+- [`docs/handbook/glossary.md`](docs/handbook/glossary.md) — 内部术语表
+- [`AGENTS.md`](AGENTS.md) — 交给 AI 编码代理的交接说明（约束、验证命令、禁区）
+- [`CONTRIBUTING.md`](CONTRIBUTING.md) — 提交前要求与硬约束
+
+**为什么这么设计**（历史意图，可能与代码不一致）：
 
 - [`docs/vibecoding-plan/01-架构设计.md`](docs/vibecoding-plan/01-架构设计.md) — 为什么是「一个 Core 两套壳」
-- [`docs/vibecoding-plan/02-路线图.md`](docs/vibecoding-plan/02-路线图.md) — M0–M4 与分工
+- [`docs/vibecoding-plan/02-路线图.md`](docs/vibecoding-plan/02-路线图.md) — M0–M4、分工与「实际进度」表
 - [`docs/vibecoding-plan/03-风险清单.md`](docs/vibecoding-plan/03-风险清单.md) — 会咬人的坑
 - [`docs/adr/`](docs/adr/) — 已定型的架构决策及其否决方案
 
-冲突时的事实来源顺序：**代码 > ADR > 设计稿 > 环境记录**。
+**团队怎么干活**：
+
+- [`docs/process/git-workflow.md`](docs/process/git-workflow.md) — 分支、提交、review 门槛、文档放哪
+- [`docs/process/definition-of-done.md`](docs/process/definition-of-done.md) — 什么才算做完
+- [`docs/process/release.md`](docs/process/release.md) — 版本号、打包、发布与回滚
+- [`docs/process/known-pitfalls.md`](docs/process/known-pitfalls.md) — 已踩过的坑与解法
+- [`SECURITY.md`](SECURITY.md) — 漏洞上报（别开公开 issue）与风险类别
+- [`CHANGELOG.md`](CHANGELOG.md) — 每个版本变了什么
+
+冲突时的事实来源顺序：**代码 > as-built > ADR > 设计稿 > 环境记录**。
 
 ## 许可证
 

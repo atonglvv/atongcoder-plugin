@@ -1,0 +1,23 @@
+# 编辑器统一配置：让不同 IDE 的人看到的缩进一致
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 2
+
+[*.md]
+# Markdown 里行尾空格有意义（强制换行）
+trim_trailing_whitespace = false
+
+[*.{kt,kts}]
+indent_size = 4
+
+[*.{yml,yaml}]
+indent_size = 2
+
+[*.gradle.kts]
+indent_size = 4

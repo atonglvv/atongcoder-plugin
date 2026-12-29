@@ -1,0 +1,14 @@
+# 代码所有者：这些路径的改动会自动请求对应负责人 review
+# 语法：<路径模式> <@用户或@团队>
+
+# 默认：仓库维护者
+*                       @atonglvv
+
+# 协议是两端契约，改动影响最大
+/packages/protocol/     @atonglvv
+
+# 构建与分发
+/.github/               @atonglvv
+
+# 文档
+/docs/                  @atonglvv

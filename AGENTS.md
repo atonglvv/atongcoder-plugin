@@ -1,0 +1,147 @@
+# AGENTS.md — 给 AI 编码代理的交接说明
+
+> 状态：现行 · 最后更新 2026-12-29 · 适用：任何接管本仓库的 AI agent / LLM
+>
+> 如果你是接手这个仓库的自动化代理，**先读完本文件再动手**。人类请从
+> [`docs/handbook/onboarding.md`](docs/handbook/onboarding.md) 开始。
+
+## 1. 项目一句话
+
+JetBrains IDEA 与 VS Code 的**自主改代码**插件（类 Cline / Devin 的架构）：
+共享 TypeScript Core（独立子进程、编译成单二进制）+ 两个薄壳，中间是一条自己定义的
+stdio JSON-RPC 协议。团队项目，目标是从骨架长成正式产品。
+
+**当前状态：M0 骨架完成，M1 未开始。** 没有模型接入，没有 Agent 循环，没有工具层。
+
+## 2. 三条不能破的约束（破了就白做）
+
+1. **stdout 只承载协议帧。** 日志一律走 stderr。`--version` 是唯一例外。
+   破坏它 = 整条链路静默失效，且极难排查。
+2. **Core 里不许出现 `fs` / `child_process` / `vscode` / IntelliJ API。**
+   想读写文件 → 扩 `EditorGateway` + 协议 op，让壳去做。
+   有护栏脚本 `pnpm plain:check`，CI 会拦。
+3. **不覆盖用户数据。** 写文件必须带 `baseVersion` 乐观锁；`destructive` 操作永远询问用户
+   （`ALWAYS_ASK` 被 `Object.freeze`，任何模式不能绕过）。
+
+这三条都有 ADR 支撑：`docs/adr/0001` `0002` `0003`。**推演它们之前先读 ADR。**
+
+## 3. 验证命令（改完必须跑）
+
+```bash
+export PATH="$HOME/.local/bin:$PATH"   # 本机需要（bun 在 ~/.bun/bin）
+pnpm verify     # typecheck + build + plain:check + protocol 7 测试 + core 12 测试 + 冒烟
+```
+
+分步诊断：
+
+```bash
+pnpm typecheck
+pnpm build              # 顺序：protocol → core → vscode，不能反
+pnpm plain:check
+pnpm -r test
+pnpm smoke              # VS Code 无头冒烟（真实起进程）
+pnpm core:pack:host     # 只编译当前平台二进制（快）
+pnpm probe dist/core/vibecoding-core-darwin-arm64   # 真实握手探测
+```
+
+Gradle 跑不动时（沙箱/网络受限）：`scripts/check-kotlin.sh` 用 IDEA 自带 jars 直接编译 Kotlin，
+10 秒内告诉你有没有语法/类型错误（**但不校验 plugin.xml 装配与运行时行为**）。
+
+## 4. 代码地图（快速定位）
+
+| 想改 | 文件 |
+|---|---|
+| 协议字段/方法/错误码/枚举 | `packages/protocol/src/index.ts`（523 行，**唯一事实来源**） |
+| 帧编解码 | `packages/protocol/src/framing.ts` |
+| 方法分发、握手、能力声明 | `packages/core/src/server.ts` 的 `handle()` |
+| RPC 内核（id 配对、超时、反向调用） | `packages/core/src/rpc.ts`（`Peer` 类） |
+| Core 请求壳做编辑器操作 | `packages/core/src/editor-gateway.ts` |
+| 进程入口、stdout 纪律 | `packages/core/src/main.ts`（87 行） |
+| 五平台交叉编译 | `packages/core/scripts/pack.ts` 的 `TARGETS` |
+| 零原生模块护栏 | `packages/core/scripts/check-plain.ts` |
+| VS Code 启动/握手/`fs/*` 实现 | `extensions/vscode/src/coreClient.ts` |
+| VS Code 面板 UI | `extensions/vscode/src/chatPanel.ts` |
+| Kotlin 帧实现 | `extensions/jetbrains/src/main/kotlin/dev/vibecoding/jetbrains/Framing.kt` |
+| Kotlin 连接与 `fs/*` | `.../CoreConnection.kt` |
+| IDEA 面板 + toolWindow 工厂 | `.../ChatPanel.kt`（含 `VibecodingToolWindowFactory`） |
+| CI | `.github/workflows/ci.yml` |
+
+完整逐文件说明见 [`docs/as-built/repo-map.md`](docs/as-built/repo-map.md)。
+
+## 5. 已实现 vs 未实现（不要假设）
+
+| 能力 | 状态 |
+|---|---|
+| `initialize` `shutdown` `session/create` `session/prompt` | ✅ 已实现 |
+| `session/cancel` | ⚠️ 已注册但只 `return {ok:true}`，无真实中断 |
+| `session/load` `permission/respond` `provider/*` `index/*` `checkpoint/*` | ❌ 未注册 → `methodNotFound` |
+| `request/editor`: VS Code `fs/read` `fs/write` `fs/stat` `fs/previewDiff` `open/show` | ✅ |
+| `request/editor`: JetBrains `fs/stat` `fs/read` | ✅ |
+| `request/editor`: JetBrains `fs/write` `terminal/run` | ❌ 返回 `-32001`（**刻意**：需 PSI 才能进 undo 栈） |
+| 模型调用 / Agent 循环 / 工具层 / checkpoint / 索引 | ❌ 完全没有 |
+
+**写代码前先确认真实状态**，别基于"应该有"的假设扩展。协议里定义了 ≠ Core 注册了。
+
+## 6. 常用工作流
+
+### 加一个协议字段
+1. 改 `packages/protocol/src/index.ts`（只加不改语义）
+2. 必要时 bump `PROTOCOL_VERSION` 与 `SUPPORTED_PROTOCOL_VERSIONS`
+3. 同步两端壳的解析
+4. 加断言证明旧报文仍可解析
+5. 更新 `docs/as-built/protocol-reference.md`
+
+### 加一个工具（M1 起）
+工具执行必须在 Core，但副作用必须经 `EditorGateway` → `request/editor` → 壳。
+工具调用要发 `toolCall` 事件，走 7 态状态机。
+
+### 改 CI
+- 产物名**唯一来源**是 `pack.ts` 的 `TARGETS`（形如 `vibecoding-core-win32-x64.exe`）
+- 只用 artifact 的 job **也必须 `actions/checkout`**（探测脚本在仓库里）
+- `gradle.properties` 不能有空值属性（会让 Gradle 在解析阶段崩）
+
+## 7. 不要做的事
+
+- 不要改 `docs/vibecoding-plan/protocol-draft.ts`（已作废的早期草案）
+- 不要在 `extensions/jetbrains/settings.gradle.kts` 声明 `intellij.platform.settings`
+- 不要用 `create("IC", ...)` 或 `IntelliJPlatformType.IntellijIdeaCommunity`（2025.3 起不再发布）
+- 不要在 Core 里加原生模块依赖（`better-sqlite3` 之类）
+- 不要把 Agent 逻辑写进壳
+- 不要在文档里写"已实现/已验证"而你并没有真的验证过——**这是本仓库最被看重的诚信底线**
+- 不要把真实 token/密钥写进任何文件、日志、示例
+
+## 8. 环境注意（本机 macOS arm64 实测）
+
+```bash
+export PATH="$HOME/.local/bin:/opt/homebrew/bin:$HOME/.bun/bin:$PATH"
+```
+
+- 只有 JDK 17 与 8，**没有 JDK 21**：Gradle 的 `jvmToolchain(21)` 会失败
+- Gradle 在沙箱里会因 `~` 不可写而崩：设 `GRADLE_USER_HOME=<repo>/.cache/gradle-home`、`TMPDIR=<repo>/.cache/tmp`
+- 没有 `gh` CLI，**无法查询 CI 状态**；需要用户粘贴日志
+- macOS 无 `timeout` 命令；`ps` 在沙箱被拒
+
+## 9. 文档地图（改代码时顺手维护）
+
+| 文档 | 内容 |
+|---|---|
+| `docs/as-built/architecture.md` | 现在代码长什么样（进程模型、时序、职责边界） |
+| `docs/as-built/protocol-reference.md` | 协议完整参考 + 两端实现矩阵 |
+| `docs/as-built/repo-map.md` | 逐文件说明 + "想改 X 动哪里" |
+| `docs/as-built/testing.md` | 测试分层、CI 结构、**未覆盖的缺口** |
+| `docs/handbook/` | 新人上手、术语表 |
+| `docs/process/` | 协作流程、发布流程、DoD、**踩坑记录** |
+| `docs/vibecoding-plan/` | 设计意图与路线图（历史文档，非当前事实） |
+| `docs/adr/` | 已定型的架构决策 |
+
+优先级：**代码 > as-built > ADR > 设计稿 > 环境记录**。发现文档与代码不一致时，改文档。
+
+## 10. 已知高价值待办
+
+1. JetBrains 插件在真机 IDEA 里跑通（`./gradlew runIde`），验证加载与 JCEF 渲染
+2. 建 TS ↔ Kotlin 协议 fixture 双向校验（防两端漂移）
+3. 修 VS Code `package` 脚本写死 `--target darwin-arm64`
+4. 二进制签名 / SHA256 校验 / VSIX 打包（发布前必须）
+5. M1：provider 接入 → 工具层 → 权限审批 → checkpoint
+
+细化现状见 [`docs/vibecoding-plan/02-路线图.md`](docs/vibecoding-plan/02-路线图.md) 的「实际进度」表。
