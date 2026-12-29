@@ -142,6 +142,27 @@ withType<InitializeIntelliJPlatformPluginTask>().configureEach {
 2. 安装形态下「monorepo 回退路径」**永远不可能命中**（插件在 `~/Library/.../plugins/`，
    仓库在别处）。发布形态必须是**二进制随插件打包进 `bin/`**，不能指望回退。
 
+### 2.10b 兜底路径「猜一个合理路径」比直接失败更糟
+
+`pluginRoot()` 原先最后一步是 `return File(pluginsDir, "vibecoding")`——按
+`pluginName` 猜目录名。当四条定位路线全失败时，它返回了一个**根本不存在的目录**，
+于是面板报出：
+
+```
+插件根目录 = .../plugins/vibecoding
+  bin/ = .../plugins/vibecoding/bin/vibecoding-core-darwin-arm64（不存在）
+```
+
+这看起来像"目录名不对"，实际是"一条定位路线都没走通"。用户为此多装了两轮插件。
+
+**规则：定位失败就返回 null，并在错误信息里列出每条路线各自的失败原因。**
+现在的实现是 `locatePluginRoot(): Pair<File?, List<String>>`，四条路线依次：
+系统属性 → `PluginManagerCore`（官方入口）→ 自身 jar 反推 → 扫 `<plugins>` 认自家包。
+
+还有一个容易忽略的点：这些反射都要用 `runCatching` 包住。
+`PluginManagerCore.getPlugin(PluginId)` 在新版本 IDE 里可能已移除，
+必须再退到 `getLoadedPlugins()` 按 id 过滤，否则整条路线静默失败。
+
 ### 2.11 `buildPlugin` 里加自定义文件的两种踩法
 
 **踩法一：`tasks.named<Zip>("buildPlugin")` 写在 `tasks { }` 块里编译不过。**

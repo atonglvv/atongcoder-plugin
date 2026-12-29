@@ -291,6 +291,9 @@ class CoreConnection(
     }
 
     companion object {
+        /** 插件 id，必须与 plugin.xml 里的 <id> 一致。 */
+        private const val PLUGIN_ID = "dev.vibecoding"
+
         const val PROTOCOL_VERSION = "0.1.0"
 
         /**
@@ -356,9 +359,10 @@ class CoreConnection(
             val env = System.getenv("VIBECODING_CORE_PATH")
             out += if (env.isNullOrBlank()) "VIBECODING_CORE_PATH 未设置" else "env = ${mark(File(env))}"
 
-            val root = pluginRoot()
+            val (root, trail) = locatePluginRoot()
             if (root == null) {
-                out += "未能确定插件根目录（jar 位置反推与 PathManager 兜底都失败）"
+                out += "未能确定插件根目录，定位路线："
+                trail.forEach { out += "    · $it" }
             } else {
                 out += "插件根目录 = ${root.absolutePath}"
                 out += "  bin/ = ${mark(File(root, "bin/$name"))}"
@@ -379,43 +383,133 @@ class CoreConnection(
          *
          * 可靠做法是从**自身 jar 的位置**反推：`<plugins>/<任意目录名>/lib/<x>.jar` → 上两级。
          */
-        private fun pluginRoot(): File? {
-            System.getProperty("vibecoding.pluginPath")?.takeIf { it.isNotBlank() }?.let {
-                val f = File(it)
-                if (f.isDirectory) return f
+        private fun pluginRoot(): File? = locatePluginRoot().first
+
+        /**
+         * 定位本插件的安装根目录，并**记录每条路线的结果**。
+         *
+         * 依次尝试四条路线，第一条命中即返回：
+         *  1. 系统属性 `vibecoding.pluginPath`（人工覆盖，用于排查）；
+         *  2. 问 IDE 自己（`PluginManagerCore`，官方入口，最可靠）；
+         *  3. 从自身 jar 位置反推（`<plugins>/<目录>/lib/<x>.jar` → 上两级）；
+         *  4. 扫 `<plugins>` 目录，找 lib/ 里有本插件 jar 或 bin/ 里有 Core 的那一层。
+         *
+         * 为什么不写死目录名：安装目录名来自**构建工件名**（`buildPlugin` 产物是
+         * `vibecoding-jetbrains/`，取自工程目录名），与 `pluginName` 无关；写死
+         * `<plugins>/vibecoding` 会让插件内 `bin/` 与 monorepo 回退两条路径同时落空。
+         *
+         * 更重要的是：**找不到就返回 null，绝不猜一个"看起来合理"的路径**。
+         * 之前的兜底直接返回 `File(pluginsDir, "vibecoding")`，于是错误提示里出现了
+         * 一个根本不存在的目录，把"四条路线全失败"伪装成"目录名不匹配"，
+         * 用户为此多跑了两轮安装。
+         */
+        private fun locatePluginRoot(): Pair<File?, List<String>> {
+            val trail = mutableListOf<String>()
+
+            // 1) 人工覆盖
+            val prop = System.getProperty("vibecoding.pluginPath")
+            if (prop.isNullOrBlank()) {
+                trail += "pluginPath 属性未设置"
+            } else {
+                val f = File(prop)
+                if (f.isDirectory) {
+                    trail += "pluginPath 属性 → ${f.absolutePath}"
+                    return f to trail
+                }
+                trail += "pluginPath 属性不是目录：$prop"
             }
 
-            // 从本类所在 jar 反推：…/lib/vibecoding-jetbrains-0.0.1.jar → …（插件根）
-            try {
-                val src = CoreConnection::class.java.protectionDomain?.codeSource?.location
-                if (src != null) {
-                    val jar = File(src.toURI())
-                    if (jar.isFile) {
-                        val libDir = jar.parentFile
-                        val root = libDir?.parentFile
-                        if (root != null && root.isDirectory) return root
-                    }
-                }
-            } catch (_: Throwable) {
-                // 落到下面的兜底
-            }
+            // 2) 问 IDE 要本插件的安装路径
+            idePluginPath()?.let {
+                trail += "IDE 插件描述符 → ${it.absolutePath}"
+                return it to trail
+            } ?: run { trail += "IDE 插件描述符查询失败（API 不可用或未找到 $PLUGIN_ID）" }
 
-            // 兜底：逐个目录找含本插件 jar 的那一层，再不行就用约定名
-            try {
-                val cls = Class.forName("com.intellij.openapi.application.PathManager")
-                val pluginsPath = cls.getMethod("getPluginsPath").invoke(null) as String
-                val pluginsDir = File(pluginsPath)
-                val marker = CoreConnection::class.java.protectionDomain?.codeSource?.location
-                if (marker != null) {
-                    val jarName = File(marker.toURI()).name
-                    pluginsDir.listFiles()?.forEach { dir ->
-                        if (File(dir, "lib/$jarName").isFile) return dir
+            // 3) 自身 jar 反推
+            classJar()?.let { jar ->
+                val root = jar.parentFile?.parentFile
+                if (root != null && root.isDirectory) {
+                    trail += "自身 jar 反推 → ${root.absolutePath}"
+                    return root to trail
+                }
+                trail += "自身 jar 反推失败（上两级不是目录）：${jar.absolutePath}"
+            } ?: run { trail += "取不到自身 jar 位置（protectionDomain 为空）" }
+
+            // 4) 扫 plugins 目录认自家包
+            pluginsDir()?.let { dir ->
+                dir.listFiles()?.sortedBy { it.name }?.forEach { child ->
+                    val hasJar = File(child, "lib").listFiles()
+                        ?.any { it.name.startsWith("vibecoding-jetbrains") && it.name.endsWith(".jar") } == true
+                    val hasBin = File(child, "bin").listFiles()
+                        ?.any { it.name.startsWith("vibecoding-core-") } == true
+                    if (hasJar || hasBin) {
+                        trail += "扫描 plugins 目录命中 → ${child.absolutePath}"
+                        return child to trail
                     }
                 }
-                return File(pluginsDir, "vibecoding")
-            } catch (_: Throwable) {
-                return null
-            }
+                trail += "扫描 ${dir.absolutePath} 未找到含 vibecoding 包的目录"
+            } ?: run { trail += "取不到 plugins 目录（PathManager 反射失败）" }
+
+            return null to trail
         }
+
+        private fun idePluginPath(): File? = try {
+            val core = Class.forName("com.intellij.ide.plugins.PluginManagerCore")
+            val pluginIdCls = Class.forName("com.intellij.openapi.extensions.PluginId")
+            var desc: Any? = null
+
+            // 老版本入口：PluginManagerCore.getPlugin(PluginId)
+            val id = pluginIdCls.getMethod("getId", String::class.java).invoke(null, PLUGIN_ID)
+            core.methods.firstOrNull { it.name == "getPlugin" && it.parameterCount == 1 }
+                ?.let { desc = runCatching { it.invoke(null, id) }.getOrNull() }
+
+            // 新版本可能没有 getPlugin，退到 getLoadedPlugins() 按 id 过滤
+            if (desc == null) {
+                core.methods.firstOrNull { it.name == "getLoadedPlugins" && it.parameterCount == 0 }
+                    ?.let { m ->
+                        (runCatching { m.invoke(null) }.getOrNull() as? List<*>)?.forEach { d ->
+                            if (d == null || desc != null) return@forEach
+                            val pid = runCatching {
+                                d.javaClass.methods.firstOrNull { it.name == "getPluginId" }?.invoke(d)
+                            }.getOrNull()
+                            val idStr = pid?.let {
+                                runCatching {
+                                    it.javaClass.methods.firstOrNull { mm -> mm.name == "getIdString" }?.invoke(it)
+                                }.getOrNull()?.toString() ?: it.toString()
+                            }
+                            if (idStr == PLUGIN_ID) desc = d
+                        }
+                    }
+            }
+
+            val path = desc?.let { d ->
+                runCatching {
+                    d.javaClass.methods.firstOrNull { it.name == "getPluginPath" && it.parameterCount == 0 }?.invoke(d)
+                }.getOrNull() as? File
+            }
+            path?.takeIf { it.isDirectory }
+        } catch (_: Throwable) {
+            null
+        }
+
+        /** 自身 class 文件的容器（安装形态下就是插件 jar）。 */
+        private fun classJar(): File? = try {
+            val src = CoreConnection::class.java.protectionDomain?.codeSource?.location
+            val f = src?.let { File(it.toURI()) }
+            if (f != null && f.isFile) f else null
+        } catch (_: Throwable) {
+            null
+        }
+
+        /** `<IDE 配置>/plugins`，只用来做最后一条扫描路线。 */
+        private fun pluginsDir(): File? = try {
+            val cls = Class.forName("com.intellij.openapi.application.PathManager")
+            val p = cls.getMethod("getPluginsPath").invoke(null) as? String
+            val f = p?.let { File(it) }
+            if (f != null && f.isDirectory) f else null
+        } catch (_: Throwable) {
+            null
+        }
+
     }
 }
