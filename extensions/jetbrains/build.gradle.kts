@@ -7,6 +7,7 @@
 //
 // 构建前置：JDK 21（本机若只有 17，需要先装 21）
 
+import org.gradle.api.tasks.bundling.Zip
 import org.jetbrains.intellij.platform.gradle.tasks.InitializeIntelliJPlatformPluginTask
 
 plugins {
@@ -84,5 +85,48 @@ tasks {
             // 显式声明，避免与 IDE 平台自带的 Kotlin stdlib 版本冲突
             freeCompilerArgs.add("-Xjvm-default=all")
         }
+    }
+}
+
+// ---- Core 二进制打包（必须放在 tasks{} 之外：TaskContainerScope 里的 named<T>
+//      解析不到 bundling.Zip，会报 receiver type mismatch）----
+// 把 Core 二进制塞进插件 zip 的 bin/。
+//
+// 为什么必须这么做：插件装到 <plugins>/<目录>/ 之后，`CoreConnection` 里那条
+// 「monorepo dist/core/ 回退」路径**永远不可能命中**（插件在
+// ~/Library/Application Support/JetBrains/…，仓库在别处）。不打包二进制，
+// 用户装完必然看到「找不到 Core 可执行文件」，只能手配 -Dvibecoding.corePath
+// ——那不是可发布形态。
+//
+// 只打**当前构建主机**的平台（zip 大小也从 ~25KB 涨到约 100MB 量级）。
+// 要出多平台分发包，得按 target 各打一次并在产物名里区分，M1 之后再处理。
+val hostCorePlatform = run {
+    val os = System.getProperty("os.name").lowercase()
+    val arch = System.getProperty("os.arch").lowercase()
+    when {
+        os.contains("mac") && arch.contains("aarch64") -> "darwin-arm64"
+        os.contains("mac") -> "darwin-x64"
+        os.contains("windows") -> "win32-x64"
+        arch.contains("aarch64") -> "linux-arm64"
+        else -> "linux-x64"
+    }
+}
+val coreBinaryName = "vibecoding-core-$hostCorePlatform" +
+    if (hostCorePlatform.startsWith("win32")) ".exe" else ""
+val coreBinary = layout.projectDirectory.dir("../../dist/core").file(coreBinaryName)
+
+tasks.named<Zip>("buildPlugin") {
+    if (!coreBinary.asFile.isFile) {
+        // 显式失败，别打出一个"能装但用不了"的 zip
+        throw GradleException(
+            "缺少 Core 二进制：${coreBinary.asFile.absolutePath}。" +
+                "先跑 `pnpm core:pack:host`（或全平台 `pnpm core:pack`）再打包。"
+        )
+    }
+    from(coreBinary) {
+        // buildPlugin 的 zip 根目录**已经**是插件目录（jar 就在 xxx/lib/），
+        // 所以这里只写 bin/；写成 "${'$'}{project.name}/bin" 会套成 xxx/xxx/bin。
+        into("bin")
+        filePermissions { unix("755") }
     }
 }

@@ -142,6 +142,39 @@ withType<InitializeIntelliJPlatformPluginTask>().configureEach {
 2. 安装形态下「monorepo 回退路径」**永远不可能命中**（插件在 `~/Library/.../plugins/`，
    仓库在别处）。发布形态必须是**二进制随插件打包进 `bin/`**，不能指望回退。
 
+### 2.11 `buildPlugin` 里加自定义文件的两种踩法
+
+**踩法一：`tasks.named<Zip>("buildPlugin")` 写在 `tasks { }` 块里编译不过。**
+
+```
+Line 115: tasks.named<Zip>("buildPlugin") {
+          ^ None of the following candidates is applicable: ...
+```
+
+`tasks { }` 的接收者是 `TaskContainerScope`，其中 `named` 的签名与
+`TaskContainer.named<T>` 不同，传 `Zip` 类型参数会撞上 receiver type mismatch。
+**把这段配置放到 `tasks { }` 块之外**（顶层 `tasks.named<Zip>(...)`）即可。
+
+**踩法二：`into("${project.name}/bin")` 会让 zip 里套两层目录。**
+
+`buildPlugin` 的 zip 根目录**已经**是插件目录（jar 就在 `<名字>/lib/`），
+再写一遍 `${project.name}` 会得到 `<名字>/<名字>/bin/`。
+**只写 `into("bin")`。**
+
+验证必须用 `unzip -l` 看真实层级，别只看 `BUILD SUCCESSFUL`——
+这两种错误都不影响构建通过，只会让插件装完找不到二进制。
+
+### 2.12 gradle wrapper 生成的是 IDEA 自带版本（9.3.0），会联网下载
+
+`gradle wrapper` 写的是当前 Gradle 版本对应的 `distributionUrl`，
+首次 `./gradlew` 会去 `services.gradle.org` 下载 **整个发行包**，
+弱网下直接 `Downloading ... failed: timeout (10000ms)`。
+
+**解法**：优先用本地已解压的 Gradle（本机 `/tmp/gradle-9.9.4/bin/gradle`），
+或用 `--gradle-user-home` 指到已有缓存的目录；确定要发 wrapper 时把
+`distributionUrl` 改成团队约定的版本并保证有人能下到。
+注意 `/tmp` 会被系统清空，长期方案仍是把 wrapper 提交进仓库并缓存发行包。
+
 ## 3. CI
 
 ### 3.1 `smoke-binary` 报 `Cannot find module '.../scripts/probe-binary.mjs'`

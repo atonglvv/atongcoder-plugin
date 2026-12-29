@@ -25,3 +25,6 @@ coverage/
 .npmrc
 .yarnrc
 .intellijPlatform/
+
+# vsix 打包时复制进来的 Core 二进制（构建产物，不入库）
+extensions/vscode/bin/

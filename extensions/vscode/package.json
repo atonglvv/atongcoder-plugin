@@ -53,7 +53,7 @@
     "build": "node esbuild.mjs",
     "watch": "node esbuild.mjs --watch",
     "typecheck": "tsc --noEmit",
-    "package": "pnpm run build && vsce package --no-dependencies --target darwin-arm64"
+    "package": "pnpm run build && vsce package --no-dependencies"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",
