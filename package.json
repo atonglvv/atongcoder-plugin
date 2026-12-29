@@ -23,6 +23,7 @@
     "jetbrains:package": "node scripts/package-jetbrains.mjs",
     "release:manifest": "node scripts/release-manifest.mjs",
     "release:verify": "node scripts/verify-release.mjs",
-    "sign:artifacts": "node scripts/sign-artifacts.mjs"
+    "sign:artifacts": "node scripts/sign-artifacts.mjs",
+    "provider:live": "node scripts/verify-live-provider.mjs"
   }
 }

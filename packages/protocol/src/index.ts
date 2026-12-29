@@ -42,6 +42,7 @@ export const ErrorCode = z.enum([
   'PROTOCOL_INCOMPATIBLE',
   'PROVIDER_AUTH',
   'PROVIDER_RATE_LIMIT',
+  'PROVIDER_QUOTA', // 余额/额度不足：重试无用，需要充值或换 key
   'PROVIDER_UNAVAILABLE',
   'PROVIDER_CONTEXT_OVERFLOW',
   'TOOL_DENIED_BY_USER',

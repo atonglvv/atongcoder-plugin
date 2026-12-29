@@ -39,6 +39,11 @@ pnpm verify          # = typecheck + build + plain:check + 所有测试 + VS Cod
 第 6 层是关键：`bun build --compile` 成功 ≠ 目标机能跑。交叉编译只保证产物生成，
 不保证能执行（动态库、签名、终端差异都会咬人）。
 
+**真端点层**：`scripts/verify-live-provider.mjs`（`pnpm provider:live`）用真 key 打真端点，
+断言握手 → 配置 → probe → 一次短对话 → usage 非 0。它不进 `pnpm verify`（要钱、要联网、结果不确定），
+人工按需跑。2026-12-29 首次运行结果：鉴权与请求构造被真端点接受，但余额为 0 得到 HTTP 402
+（已据此新增 `PROVIDER_QUOTA` 错误码与 402 映射），**补全与 usage 仍未在真端点上验证过**。
+
 `probe-binary.mjs` 现在做两段：握手 + **真模型往返**（脚本自己起本地假 SSE 端点，
 让二进制真的发 HTTP、解流、拿 usage）。第二段是为了在**编译后的运行时**里验证
 fetch/SSE，因为 Node 里绿不代表 Bun 产物里也绿。已知证据：darwin-arm64、darwin-x64

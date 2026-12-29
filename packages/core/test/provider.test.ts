@@ -201,6 +201,24 @@ describe('streamChat', () => {
     expect(err.hint).toContain('3s')
   })
 
+  it('402 → PROVIDER_QUOTA：是钱的问题，不可重试，提示充值而不是重试', async () => {
+    // 真机踩出来的：DeepSeek 余额为 0 时回 402 insufficient_balance。
+    // 若归成 PROVIDER_UNAVAILABLE，用户会以为是网络抖动而反复重试——重试一万次也没钱。
+    served = await serve((_req, res) => {
+      res.writeHead(402, { 'content-type': 'application/json' })
+      res.end(
+        JSON.stringify({
+          error: { message: 'Insufficient Balance', type: 'insufficient_balance_error' },
+        }),
+      )
+    })
+    const err = await collectError()
+    expect(err.code).toBe('PROVIDER_QUOTA')
+    expect(err.retryable).toBe(false)
+    expect(err.hint).toContain('充值')
+    expect(err.message).toContain('Insufficient Balance')
+  })
+
   it('500 → PROVIDER_UNAVAILABLE 可重试；400 带上下文关键词 → CONTEXT_OVERFLOW', async () => {
     served = await serve((_req, res) => {
       res.writeHead(400)

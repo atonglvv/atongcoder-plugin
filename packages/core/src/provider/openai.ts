@@ -210,6 +210,16 @@ async function httpError(res: Response): Promise<ProviderError> {
       retryAfter ? `服务端建议 ${retryAfter}s 后重试` : '稍后重试，或换更小的模型',
     )
   }
+  if (code === 'PROVIDER_QUOTA') {
+    // 402 是"钱的问题"，不是"服务挂了"。混进 UNAVAILABLE 会让人误以为是暂时故障、
+    // 反复重试——而重试一万次也不会变出余额。
+    return new ProviderError(
+      code,
+      false,
+      `额度不足（HTTP ${res.status}）：${detail}`,
+      '账户余额/配额用尽：到提供方控制台充值，或换一个 key 或端点。重试无用',
+    )
+  }
   if (code === 'PROVIDER_CONTEXT_OVERFLOW') {
     return new ProviderError(
       code,
@@ -228,6 +238,7 @@ async function httpError(res: Response): Promise<ProviderError> {
 function mapStatus(status: number, detail: string): ErrorCode {
   if (status === 401 || status === 403) return 'PROVIDER_AUTH'
   if (status === 429) return 'PROVIDER_RATE_LIMIT'
+  if (status === 402) return 'PROVIDER_QUOTA'
   if (status === 408 || status === 504 || status >= 500) return 'PROVIDER_UNAVAILABLE'
   if (status === 400 && /context|token|too long|maximum/i.test(detail)) {
     return 'PROVIDER_CONTEXT_OVERFLOW'

@@ -213,6 +213,7 @@ JSON-RPC 层标准码另有一套：`-32700` 解析错误、`-32600` 非法请�
 |---|---|---|
 | 401 / 403 | `PROVIDER_AUTH` | false |
 | 429 | `PROVIDER_RATE_LIMIT` | true（带 `retry-after` 时写进 hint） |
+| 402 | `PROVIDER_QUOTA` | false（余额/额度不足，重试无用，提示充值） |
 | 400 且错误体含 context/token/too long | `PROVIDER_CONTEXT_OVERFLOW` | false |
 | 5xx / 408 / 504 / 连不上 | `PROVIDER_UNAVAILABLE` | true |
 | 用户取消（abort） | `CANCELLED` | false |
@@ -220,6 +221,11 @@ JSON-RPC 层标准码另有一套：`-32700` 解析错误、`-32600` 非法请�
 
 最后一条值得强调：**被 max_tokens 截断不是"正常结束"**。只推 `turnEnd` 会让用户以为
 回答完整，实际上后面半句被砍了。
+
+`PROVIDER_QUOTA` 是 2026-12-29 用**真 DeepSeek key** 跑出来的教训：余额为 0 时它回
+HTTP 402 + `insufficient_balance_error`。一开始我们把 402 归进 `PROVIDER_UNAVAILABLE`，
+文案是"服务暂时不可用，可重试"——而用户重试一万次也不会变出余额。
+四类问题必须在码上分开：**鉴权（换 key）/ 限流（等）/ 额度（充钱）/ 故障（重试）**。
 
 ## 8. 改协议的规则（硬约束）
 
