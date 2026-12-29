@@ -216,7 +216,7 @@ INFO - #c.i.i.p.DynamicPlugins - Plugin dev.vibecoding loaded without restart in
 
 ### 2.14 同版本号的插件包会被 IDEA「静默跳过」安装
 
-重打包同一个 `0.0.1` 的 zip 去 Install Plugin from Disk，IDE 可能直接判定
+重打包同一个版本号的 zip 去 Install Plugin from Disk，IDE 可能直接判定
 "已安装同版本"，什么提示都没有，磁盘上的 jar **还是旧的**。用户以为装过了，
 于是反复看到一模一样的报错，白白怀疑代码。
 
@@ -381,3 +381,12 @@ HTTP **402** + `insufficient_balance_error`——这个码我们没写映射，�
 里的 service/configurable 声明与类是否真的在产物里），这两条是"没网也能做的部分验证"。
 但它们**不启动 IDE**，所以钥匙串读写、设置页渲染、配置是否真的下发到 Core，仍然是
 未验证状态——不要拿"BUILD SUCCESSFUL"当"插件能用"。
+
+## 2.21 平台名不能从文件名里"猜"
+
+`probe-binary.mjs` 一度写成 `file.split('/').pop()` 当 `client.platform`，
+于是协议收到的是 `vibecoding-core-darwin-arm64`，被枚举当场拒绝（`-32602`），
+三平台二进制探测全部失败。**这类脚本最容易出的错不是逻辑，而是"取了个看起来像的值"**：
+平台名是协议枚举，只能按已知后缀匹配（或由调用方显式传入），不能靠文件名凑。
+另外它还说明一件事：**改了脚本要在本地真跑一遍**，别指望"CI 会告诉我"——
+CI 红了也可能没人看，而本地一次 `node scripts/probe-binary.mjs dist/core/...` 只要 5 秒。

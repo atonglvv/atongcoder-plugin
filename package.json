@@ -1,6 +1,6 @@
 {
   "name": "vibecoding",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "private": true,
   "license": "Apache-2.0",
   "description": "Vibecoding agent - IDE 插件（VS Code + JetBrains），Core 与壳分离",
@@ -16,7 +16,7 @@
     "core:pack": "pnpm --filter @vibecoding/core run pack",
     "plain:check": "pnpm --filter @vibecoding/core run plain:check",
     "smoke": "node extensions/vscode/test/smoke.mjs",
-    "verify": "pnpm run typecheck && pnpm run build && pnpm run plain:check && pnpm -r --if-present run test && pnpm run smoke",
+    "verify": "pnpm run typecheck && pnpm run build && pnpm run plain:check && pnpm run check:version && pnpm -r --if-present run test && pnpm run smoke",
     "probe": "node scripts/probe-binary.mjs",
     "core:pack:host": "node scripts/pack-host.mjs",
     "vscode:package": "node scripts/package-vscode.mjs",
@@ -25,6 +25,7 @@
     "release:verify": "node scripts/verify-release.mjs",
     "sign:artifacts": "node scripts/sign-artifacts.mjs",
     "provider:live": "node scripts/verify-live-provider.mjs",
-    "check:jb": "bash scripts/check-kotlin.sh && bash scripts/check-provider-config.sh"
+    "check:jb": "bash scripts/check-kotlin.sh && bash scripts/check-provider-config.sh",
+    "check:version": "node scripts/check-version.mjs"
   }
 }

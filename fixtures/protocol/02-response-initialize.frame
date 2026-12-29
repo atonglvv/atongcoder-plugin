@@ -1,3 +1,3 @@
 Content-Length: 204
 
-{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"0.1.0","coreInfo":{"name":"vibecoding-core","version":"0.0.1","platform":"darwin-arm64"},"compatible":true,"capabilities":{"providers":[],"tools":[]}}}
+{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"0.1.0","coreInfo":{"name":"vibecoding-core","version":"0.1.0","platform":"darwin-arm64"},"compatible":true,"capabilities":{"providers":[],"tools":[]}}}

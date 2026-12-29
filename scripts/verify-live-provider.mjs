@@ -19,6 +19,9 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
+
+// 产品版本从根 package.json 读，别在脚本里手抄一份会漂的数字
+const PRODUCT_VERSION = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).version
 const HEADER_SEP = Buffer.from('\r\n\r\n')
 
 function readKey() {
@@ -136,7 +139,7 @@ try {
     client: {
       name: 'vscode',
       ideVersion: 'live-check',
-      clientVersion: '0.0.1',
+      clientVersion: PRODUCT_VERSION,
       platform,
       workspaceRoots: [ROOT],
     },

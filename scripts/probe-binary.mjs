@@ -15,6 +15,14 @@
 
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:http'
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+// 产品版本只从根 package.json 读一次：手抄字面量是上一轮版本漂移的成因之一
+const PRODUCT_VERSION = JSON.parse(
+  readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'package.json'), 'utf8'),
+).version
 
 const file = process.argv[2]
 if (!file) {
@@ -47,8 +55,13 @@ function drain(buf) {
   return [messages, buf]
 }
 
-// 用文件名标出被探测的目标（交叉编译产物可能不是宿主机架构）
-const platform = file.split('/').pop() ?? `${process.platform}-${process.arch}`
+// 用文件名标出被探测的目标（交叉编译产物可能不是宿主机架构）。
+//
+// 这里曾经写成「取文件 basename」——于是 client.platform 收到的是
+// `vibecoding-core-darwin-arm64`，被协议枚举当场拒绝（-32602）。
+// 平台名必须是协议枚举里的值，只能按已知后缀匹配，不能拿文件名凑。
+const PLATFORMS = ['win32-x64', 'darwin-arm64', 'darwin-x64', 'linux-x64', 'linux-arm64']
+const platform = PLATFORMS.find((p) => file.includes(p)) ?? `${process.platform}-${process.arch}`
 const child = spawn(file, ['--stdio'], { stdio: ['pipe', 'pipe', 'inherit'] })
 
 let buf = Buffer.alloc(0)
@@ -83,7 +96,7 @@ child.stdin.write(
       client: {
         name: 'vscode', // 协议枚举只允许 vscode|jetbrains；探测时借用 vscode 身份
         ideVersion: 'ci',
-        clientVersion: '0.0.1',
+        clientVersion: PRODUCT_VERSION,
         platform,
         workspaceRoots: [process.cwd()],
       },

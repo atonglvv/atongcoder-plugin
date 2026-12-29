@@ -116,7 +116,7 @@ Kotlin 侧没有单测框架（引入 JUnit + 平台测试框架的成本远高�
 | JCEF 面板能否渲染 | ✅ 能。深色主题、消息气泡、输入框、发送按钮正常 | 真机截图 |
 | 壳 → Core → 壳 的双向链路是否真成立 | ✅ 成立。发 prompt → Core 收下 → Core 反向 `request/editor` 调 `fs/stat` → 壳返回 → Core 发 `turnEnd` | 面板显示 "M0 骨架打通：壳 → Core → 壳 → Core" |
 | VS Code 壳能否在真窗口里跑通 | ✅ 能。安装 vsix（含 `extension/bin/` 里的 Core）→ `打开 Vibecoding 面板` → 发 prompt → 同一句 `M0 骨架打通：壳 → Core → 壳 → Core` | 用户真机安装 68MB vsix 后手动验证；空窗口下会先拦下并提示"请先打开一个工作区文件夹" |
-| 发布形态能否「装完即用」（Core 随插件分发） | ✅ 能。插件 0.0.3 装进 `plugins/vibecoding-jetbrains/`，Core 从**插件自己的 `bin/`** 拉起，**无需任何 VM 选项** | `idea.vmoptions` 已无 vibecoding 配置；`idea.log` 记录 `启动 Core: .../plugins/vibecoding-jetbrains/bin/vibecoding-core-darwin-arm64` |
+| 发布形态能否「装完即用」（Core 随插件分发） | ✅ 能。插件（当前 0.1.0）装进 `plugins/vibecoding-jetbrains/`，Core 从**插件自己的 `bin/`** 拉起，**无需任何 VM 选项** | `idea.vmoptions` 已无 vibecoding 配置；`idea.log` 记录 `启动 Core: .../plugins/vibecoding-jetbrains/bin/vibecoding-core-darwin-arm64` |
 
 **注意**：以上五条仍然**不在 CI 覆盖范围内**——CI 只证明"能打出 zip"。
 上面是人工验证结论，改壳代码后必须重新手测，别把它当成回归保护。

@@ -152,7 +152,7 @@ export PATH="$HOME/.local/bin:/opt/homebrew/bin:$HOME/.bun/bin:$PATH"
 
 1. ~~JetBrains 插件在真机 IDEA 里跑通~~ ✅ 2026-12-29 已完成（加载 + JCEF 渲染 +
    双向链路全部真机验证，见 `docs/as-built/testing.md` §5.1）。
-   ~~打包时把 Core 复制进 `bin/`~~ ✅ 0.0.3 起 `buildPlugin` 自动带上，装完即用，
+   ~~打包时把 Core 复制进 `bin/`~~ ✅ `buildPlugin` 自动带上（0.0.3 起就有，现在版本号已统一为 0.1.0），装完即用，
    无需 `-Dvibecoding.corePath`（日志可证 Core 从插件内 `bin/` 拉起）。
    ~~只打构建主机平台~~ ✅ 2026-12-29 起 `pnpm jetbrains:package <平台>|--all` 按平台出包
    （产物名带平台后缀），已实测 darwin-arm64 / win32-x64 两个平台

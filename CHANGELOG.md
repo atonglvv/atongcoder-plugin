@@ -9,14 +9,18 @@
 
 ### 计划中（M1）
 
-- Core 接入第一个模型 provider（OpenAI 兼容协议，覆盖 DeepSeek / Ollama / LM Studio）
 - 工具层：`read_file` / `write_file` / `list_dir` / `run_command`，全部经 `request/editor`
 - 权限审批 UI 两端落地（`destructive` 必问已在协议层硬编码）
 - Checkpoint 与回滚（shadow git dir）
 
-## [0.1.0] - 2026-12-29
+## [0.1.0] - 2026-12-29 **未发布**
 
-M0「骨架与地基」。这一版的交付物不是功能，而是**一条真实的、两端都能跑的链路**。
+第一个版本，包含 M0「骨架与地基」与 provider 接入。M0 的交付物不是功能，
+而是**一条真实的、两端都能跑的链路**；provider 接入让它从"链路能通"变成"能真的问模型"。
+
+> 尚未发布到任何渠道（无 git tag、无市场发布）。版本号此前在四处漂移
+> （根 `0.0.1`、JetBrains `0.0.3`、CHANGELOG `0.1.0`），本次统一为 **0.1.0**，
+> 并加了 `pnpm check:version` 自动校验，避免再靠人记。
 
 ### 新增
 
@@ -28,6 +32,16 @@ M0「骨架与地基」。这一版的交付物不是功能，而是**一条真�
   `fs/read` `fs/write` `fs/stat` `fs/previewDiff` `open/show` 实现（写入带乐观锁）
 - **JetBrains 插件**（`extensions/jetbrains`）：JCEF 面板、启动 Core、握手、
   `fs/stat` `fs/read` 实现；`fs/write`/`terminal/run` 明确返回 `-32001`
+- **模型接入**（provider 层）：OpenAI 兼容协议真流式调用，覆盖 DeepSeek / Ollama /
+  LM Studio / 自建网关；`provider/configure` `list` `probe`；SSE 增量解析器；
+  真取消（`session/cancel` 会中断网络流）；按"用户下一步该干什么"分类的错误码
+  （`PROVIDER_AUTH` / `RATE_LIMIT` / `QUOTA` / `CONTEXT_OVERFLOW` / `UNAVAILABLE` / `CANCELLED`）
+- **密钥纪律**：API Key 只经壳下发、只存在于 Core 内存，不落盘、不打日志；
+  VS Code 用 SecretStorage，JetBrains 用 PasswordSafe，两端都不写配置文件
+- **JetBrains 侧 provider 配置**：Settings > Tools > Vibecoding（端点/模型）+ 钥匙串
+  （API Key）+ 握手后下发；密钥框不回显已存值，留空表示不修改
+- **验证工具**：`pnpm provider:live` 打真端点（鉴权 → probe → prompt → 用量），
+  输出里的密钥一律打码
 - **分发**：Bun 交叉编译 5 平台单二进制（133–155MB/个）
 - **CI**：4 个 job（verify 三平台矩阵、binaries、smoke-binary 三平台矩阵、jetbrains）
 
@@ -39,6 +53,11 @@ M0「骨架与地基」。这一版的交付物不是功能，而是**一条真�
 
 ### 修复
 
+- 探测脚本 `probe-binary.mjs` 把「文件名」当成平台名（`vibecoding-core-darwin-arm64`），
+  被协议枚举拒绝（`-32602`）——真实的交叉编译产物探测因此全线失败；
+  改为按已知平台后缀匹配（这次是本地跑一遍才发现的，CI 上它一直红）
+- 402 余额不足原本被归为 `PROVIDER_UNAVAILABLE`（"服务挂了，重试"），
+  实际是"要充值，重试无用"；新增 `PROVIDER_QUOTA` 单列，并写出 hint
 - CI：构建顺序导致 `Cannot find module '@vibecoding/protocol'`
 - CI：`gradle.properties` 空值属性让 Gradle 在解析阶段崩溃
 - CI：`settings.gradle.kts` 误声明 `intellij.platform.settings` 导致插件类路径冲突
@@ -47,13 +66,23 @@ M0「骨架与地基」。这一版的交付物不是功能，而是**一条真�
 
 ### 已知限制
 
-- **没有任何模型接入**，`provider/*` 只有协议定义
+- 真端点验证**只到鉴权/配额这一步**：当前 key 余额不足（HTTP 402），
+  尚未看到真实模型回包；期间确认了 402 必须与 `PROVIDER_UNAVAILABLE` 分开
+- JetBrains 侧 provider 配置**未在真机 IDEA 上验证**：设置页渲染、钥匙串读写、
+  配置是否真的下发到 Core，都还只有编译与打包层面的证据
+- 模型能力的上下文/工具调用限制取自静态目录（`caps.source` 标明来源），
+  `provider/probe` 只做可用性探测，不测量能力上限
 - 没有 Agent 循环、没有工具层、没有 checkpoint/回滚、没有代码索引
-- JetBrains 插件尚未在真机 IDEA 中验证加载与渲染（CI 只证明能打包）
+- JetBrains 插件只在真机上验证过**加载与面板渲染**；provider 配置链路未验证（见上）
 - 协议尚未做 TS ↔ Kotlin 的 fixture 双向校验
 - 未做二进制签名、未发布到任何市场
 
 ### 验证
 
-- 协议帧格式测试 7 项、Core 端到端测试 12 项、VS Code 冒烟测试、
-  三平台二进制真实握手探测——全部通过
+- 协议帧格式测试 7 项、SSE 解析测试 7 项、provider 错误映射测试 17 项、
+  Core 端到端测试 13 项、协议 schema 测试 34 项
+- VS Code 冒烟测试（spawn → 握手 → 下发配置 → prompt → 真流式 SSE → 事件转 webview）
+- JetBrains：帧契约 fixture 校验、Kotlin 编译校验、provider 配置逻辑 14 项断言、
+  `buildPlugin` + `verifyPluginStructure`
+- 三平台二进制真实握手探测 —— 全部通过
+- **未通过**：真端点全链路（余额不足，只验证到 402），JetBrains provider 配置真机验证

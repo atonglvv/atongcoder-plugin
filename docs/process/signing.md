@@ -56,7 +56,7 @@ pnpm sign:artifacts -- --require-signature --notarize
 
 已验证（adhoc，即 `--adhoc` 用 `-` 身份）：
 - 签名后 `codesign -dv` 显示 `flags=0x10002(adhoc,runtime)`，entitlements 确实嵌进去了
-- 签名后二进制 `--version` 正常输出 `0.0.1`（说明 JIT 豁免够用，没被 hardened runtime 打死）
+- 签名后二进制 `--version` 正常输出（当时为 `0.0.1`）（说明 JIT 豁免够用，没被 hardened runtime 打死）
 - 未签名时脚本不会假装成功：没有 `VIBECODING_MACOS_IDENTITY` 就明确打印"跳过"
 
 未验证：**真实 Developer ID 签名**、**公证**（没有账号，`--notarize` 分支从未执行过）。

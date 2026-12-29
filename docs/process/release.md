@@ -12,7 +12,7 @@
 
 | 版本 | 位置 | 含义 |
 |---|---|---|
-| 产品版本 | 各 `package.json` 的 `version`、`packages/core/src/version.ts` | 用户看到的插件版本，SemVer |
+| 产品版本 | 各 `package.json` 的 `version`、`packages/core/src/version.ts`、`extensions/jetbrains/gradle.properties` 的 `pluginVersion`、`CHANGELOG.md` 的小节标题 | 用户看到的插件版本，SemVer；由 `pnpm check:version` 强制一致 |
 | 协议版本 | `packages/protocol/src/index.ts` 的 `PROTOCOL_VERSION` | 壳与 Core 的契约版本，**只在协议不兼容时 bump 主版本** |
 | 平台版本 | `extensions/jetbrains/gradle.properties` 的 `platformVersion` | 编译所用 IDEA 版本，跟产品发布无关 |
 
@@ -31,7 +31,9 @@
 - [ ] JetBrains zip 在真 IDEA 里装一次，确认面板能显示、能握手
 - [ ] VSIX 在干净 VS Code 里装一次（`code --install-extension xxx.vsix`）
 - [ ] `CHANGELOG.md` 已更新，说明不兼容变更
-- [ ] 版本号三处一致（根、各 package、`version.ts`）
+- [ ] `pnpm check:version` 通过（根、各 `package.json`、`version.ts`、JetBrains
+      `pluginVersion`、CHANGELOG 小节必须一致；协议版本独立校验）
+      —— 这条曾经只是清单里的一行字，于是真的漏过一次（0.0.1 / 0.0.3 / 0.1.0 三套并存）
 - [ ] 文档里所有"未实现"仍然属实（不能写着未实现其实已实现，反之更糟）
 
 ## 3. 三个分发渠道
