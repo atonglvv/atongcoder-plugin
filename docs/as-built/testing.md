@@ -93,6 +93,8 @@ Kotlin 侧没有单测框架（引入 JUnit + 平台测试框架的成本远高�
 - **不要硬编码二进制文件名**：产物名由 `pack.ts` 决定，CI 曾写 `windows-x64` 而产物叫 `win32-x64`
 - **`jetbrains` 需要 Gradle ≥ 9.0**：IntelliJ Platform Gradle Plugin 2.20.1 硬性要求
 - **`gradle.properties` 不能有空值属性**：会让 Gradle 在解析阶段就崩，且报错不指向本文件，所以 CI 有 preflight 检查
+- **`main` 上的 run 互不取消**（`cancel-in-progress` 只对 PR 生效）：同一分支连推两次不会
+  让前一个 run 变 `cancelled`，代价是串行排队。查结论用 `pnpm ci:status`，别手动取消
 
 ## 4. 本地工具链的特殊情况
 
