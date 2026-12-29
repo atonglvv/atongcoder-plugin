@@ -72,6 +72,7 @@ vibecoding/
 | `probe-binary.mjs` | 对任意平台二进制做真实握手：`--version` + `initialize`，CI 的 `smoke-binary` 用它 |
 | `pack-host.mjs` | 只编译"当前主机平台"的 Core，本地快验用 |
 | `package-vscode.mjs` | 按平台打 vsix：确认/交叉编译 Core → 放进 `extension/bin/` → 清掉其它平台 → `vsce --target`。**不再需要手工复制二进制** |
+| `check-protocol-fixtures.sh` | 用 kotlinc 编译 `Framing.kt` + 校验器，把 fixtures 喂给 Kotlin 侧。**不需要 IDEA**，CI 里也跑 |
 | `package-jetbrains.mjs` | 按平台打 zip：确认 Core 二进制 → `gradle buildPlugin -PcorePlatform=<平台>`。Gradle 取 `$GRADLE_CMD` → PATH → `./gradlew` |
 | `check-kotlin.sh` | 用 IDEA 自带 jars 直接 `kotlinc` 编译 JetBrains 源码（`-Xskip-metadata-version-check`）。**Gradle 跑不动时的快速替代** |
 

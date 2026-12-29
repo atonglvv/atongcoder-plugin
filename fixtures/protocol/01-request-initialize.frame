@@ -1,0 +1,3 @@
+Content-Length: 236
+
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"0.1.0","clientInfo":{"name":"jetbrains-shell","version":"0.0.3"},"workspaceRoots":["/Users/atonglv/work/demo"],"capabilities":{"fsWrite":true,"terminal":false}}}

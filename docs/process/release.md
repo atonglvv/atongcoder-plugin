@@ -132,7 +132,9 @@ Tag 之后由 CI 构建产物（**当前还没配置 tag 触发的发布 job，�
 
 ## 6. 现在缺什么（诚实清单）
 
-- ❌ 没有 tag 触发自动发布（CI 里还没有给两个壳打包的 job，目前靠本地脚本）
+- ❌ 没有 tag 触发自动发布
+- ⚠️ CI 有 `jetbrains` / `vscode-package` 两个打包 job，但**只打 linux-x64**；
+  Windows/macOS 的包仍需本地打或扩展 matrix（未做）
 - ❌ 没有二进制签名/公证
 - ❌ 没有 `SHA256SUMS` 与安装期校验
 - ❌ 没有自动更新通道

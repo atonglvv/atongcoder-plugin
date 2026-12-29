@@ -1,0 +1,3 @@
+Content-Length: 126
+
+{"jsonrpc":"2.0","id":7,"error":{"code":-32601,"message":"Method not found: session/load","data":{"code":"METHOD_NOT_FOUND"}}}

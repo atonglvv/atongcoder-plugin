@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":9,"method":"session/prompt","params":{"sessionId":"s-1","text":"帮我把这个方法改成异步的 ✅ —— 注意引号 \" 与反斜杠 \\ 与换行 \n","note":"内容长度按 UTF-8 字节算，不是字符数"}}

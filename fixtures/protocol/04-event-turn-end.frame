@@ -1,0 +1,3 @@
+Content-Length: 152
+
+{"jsonrpc":"2.0","method":"event/turnEnd","params":{"sessionId":"s-1","turnId":"t-1","reason":"complete","usage":{"inputTokens":128,"outputTokens":42}}}

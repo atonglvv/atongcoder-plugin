@@ -4,6 +4,11 @@ name: CI
 #  1) Windows / Linux 上 Core 二进制能不能真的跑起来（交叉编译成功 ≠ 能运行）
 #  2) JetBrains 插件能不能被平台加载（本机缺 JDK 21 和 Gradle wrapper）
 # 这两件事只能靠多平台 runner 解决，所以 CI 不是形式，是补验证。
+#
+# 2026-12-29 又补了三条本机验证不了的：
+#  3) 两个壳的打包脚本能不能在干净环境里跑通（本机靠手工装的环境）
+#  4) TS 与 Kotlin 的帧实现会不会漂移（fixture 契约，两端各跑一遍）
+#  5) vsix 里到底有没有 Core 二进制（以前靠人记得手工复制）
 
 on:
   push:
@@ -169,10 +174,30 @@ jobs:
           #    Windows 上传给 node 的路径用反斜杠，避免 spawn 前处理差异
           node scripts/probe-binary.mjs "$(cygpath -w "$path" 2>/dev/null || echo "$path")"
   jetbrains:
-    name: jetbrains build
+    name: jetbrains package (linux-x64)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.31.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      - run: pnpm install --frozen-lockfile
+
+      # buildPlugin 现在**硬要求**对应平台的 Core 二进制存在（以前缺了会静默打出
+      # 一个"装得上但跑不了"的包）。所以必须先编出来，否则这个 job 直接红。
+      - name: Build host binary
+        run: pnpm run core:pack:host
 
       - uses: actions/setup-java@v4
         with:
@@ -196,14 +221,87 @@ jobs:
             exit 1
           fi
 
-      - name: Build plugin
-        working-directory: extensions/jetbrains
-        run: gradle buildPlugin --no-daemon --stacktrace
+      - name: Package plugin
+        run: pnpm run jetbrains:package
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: jetbrains-plugin
+          name: jetbrains-plugin-linux-x64
           path: extensions/jetbrains/build/distributions/*.zip
           retention-days: 7
           if-no-files-found: warn
+
+  vscode-package:
+    name: vscode package (linux-x64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.31.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run build
+
+      # 更新时最容易出的事故是"忘了把 Core 放进 vsix"，装到用户机器上就是
+      # 一启动就报找不到可执行文件。脚本负责放二进制 + 清掉其它平台 + 校验产物。
+      - name: Package vsix
+        run: pnpm run vscode:package
+
+      - name: Assert binary is inside the vsix
+        run: |
+          VSIX=$(ls extensions/vscode/*.vsix | head -1)
+          echo "检查 $VSIX"
+          unzip -l "$VSIX" | grep -E 'extension/bin/vibecoding-core-'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vscode-vsix-linux-x64
+          path: extensions/vscode/*.vsix
+          retention-days: 7
+          if-no-files-found: error
+
+  protocol-fixtures:
+    name: protocol fixtures (TS ↔ Kotlin)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.31.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - run: pnpm install --frozen-lockfile
+
+      # TS 侧的契约测试在 verify job 里已经跑了（三个 OS 各一遍），这里补 Kotlin 侧。
+      # 两端吃同一批字节，才能证明"手写的两份帧实现没有漂移"。
+      - name: Download kotlinc
+        run: |
+          curl -fL https://github.com/JetBrains/kotlin/releases/download/v2.1.0/kotlin-compiler-2.1.0.zip -o /tmp/kt.zip
+          unzip -q /tmp/kt.zip -d "$RUNNER_TEMP/kt"
+
+      - name: Kotlin frame fixtures
+        env:
+          VIBECODING_KOTLINC: ${{ runner.temp }}/kt/kotlinc/bin/kotlinc
+        run: bash scripts/check-protocol-fixtures.sh

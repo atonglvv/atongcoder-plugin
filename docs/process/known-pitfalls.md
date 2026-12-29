@@ -286,3 +286,16 @@ md5 -q "$HOME/Library/Application Support/JetBrains/IntelliJIdea2026.1/plugins/v
 **解法**：改了什么
 **教训**：下次怎么提前避免（这一条最重要）
 ```
+
+## 2.15 契约测试必须自己先"红"一次，否则可能在空转
+
+写完 TS ↔ Kotlin 的帧 fixture，全绿。但"全绿"有两种可能：真一致，或者根本没在比较
+（路径写错、用例没读到、断言写成了恒真）。这次验证办法：把 `Framing.kt` 的
+`payload.size` 改成字符数 `body.length`，重跑——`06-unicode-and-escapes` 立刻报错，
+其余七条照旧通过。改回即恢复全绿。
+
+**规矩**：新增"两端一致性"类测试，必须做一次变异验证（故意破坏一端，确认只有该抓的
+用例失败）。另外 fixture 目录为空时要显式报错，否则路径写错 = 零用例通过 = 假绿。
+
+附带一个 Kotlin 小坑：字符串里写中文引号 `"零用例通过"` 会被 kotlinc 当成嵌套字面量报
+`unresolved reference`，用 `「」` 或转义。

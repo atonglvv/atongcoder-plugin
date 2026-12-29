@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":"uuid-a1b2","result":{"blocks":[{"type":"text","text":"a"},{"type":"toolCall","toolName":"fs/write","args":{"path":"a.ts","baseVersion":null,"flags":[true,false]}}],"emptyArray":[],"emptyObject":{},"bigInt":9007199254740991,"negZeroLike":-0.5}}

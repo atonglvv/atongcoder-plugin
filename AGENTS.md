@@ -29,7 +29,7 @@ stdio JSON-RPC 协议。团队项目，目标是从骨架长成正式产品。
 
 ```bash
 export PATH="$HOME/.local/bin:$PATH"   # 本机需要（bun 在 ~/.bun/bin）
-pnpm verify     # typecheck + build + plain:check + protocol 7 测试 + core 12 测试 + 冒烟
+pnpm verify     # typecheck + build + plain:check + protocol/core 测试（含帧契约）+ 冒烟
 ```
 
 分步诊断：
@@ -42,6 +42,7 @@ pnpm -r test
 pnpm smoke              # VS Code 无头冒烟（真实起进程）
 pnpm core:pack:host     # 只编译当前平台二进制（快）
 pnpm probe dist/core/vibecoding-core-darwin-arm64   # 真实握手探测
+pnpm fixtures:check    # Kotlin 侧帧契约（需 kotlinc；TS 侧已在 pnpm test 里）
 ```
 
 Gradle 跑不动时（沙箱/网络受限）：`scripts/check-kotlin.sh` 用 IDEA 自带 jars 直接编译 Kotlin，
@@ -53,6 +54,7 @@ Gradle 跑不动时（沙箱/网络受限）：`scripts/check-kotlin.sh` 用 IDE
 |---|---|
 | 协议字段/方法/错误码/枚举 | `packages/protocol/src/index.ts`（523 行，**唯一事实来源**） |
 | 帧编解码 | `packages/protocol/src/framing.ts` |
+| 帧契约 fixture（两端共用） | `fixtures/protocol/*.json` + `*.frame`（改帧格式必改这里） |
 | 方法分发、握手、能力声明 | `packages/core/src/server.ts` 的 `handle()` |
 | RPC 内核（id 配对、超时、反向调用） | `packages/core/src/rpc.ts`（`Peer` 类） |
 | Core 请求壳做编辑器操作 | `packages/core/src/editor-gateway.ts` |
@@ -109,6 +111,7 @@ Gradle 跑不动时（沙箱/网络受限）：`scripts/check-kotlin.sh` 用 IDE
 - 不要把 Agent 逻辑写进壳
 - 不要在文档里写"已实现/已验证"而你并没有真的验证过——**这是本仓库最被看重的诚信底线**
 - 不要把真实 token/密钥写进任何文件、日志、示例
+- 不要只改一端帧实现而不同步 `fixtures/protocol/`——两端契约就靠它守着
 
 ## 8. 环境注意（本机 macOS arm64 实测）
 
@@ -148,7 +151,9 @@ export PATH="$HOME/.local/bin:/opt/homebrew/bin:$HOME/.bun/bin:$PATH"
    无需 `-Dvibecoding.corePath`（日志可证 Core 从插件内 `bin/` 拉起）。
    ~~只打构建主机平台~~ ✅ 2026-12-29 起 `pnpm jetbrains:package <平台>|--all` 按平台出包
    （产物名带平台后缀），已实测 darwin-arm64 / win32-x64 两个平台
-2. 建 TS ↔ Kotlin 协议 fixture 双向校验（防两端漂移）
+2. ~~建 TS ↔ Kotlin 协议 fixture 双向校验~~ ✅ 2026-12-29：`fixtures/protocol/` 8 组
+   用例（正文 + 完整帧字节），TS 在 `pnpm test` 里跑、Kotlin 用 `pnpm fixtures:check`，
+   CI 有 `protocol-fixtures` job。做过变异验证（改长度语义就红），不是空转
 3. ~~VS Code 打包只支持单平台、Core 靠手工复制~~ ✅ 2026-12-29 起由
    `scripts/package-vscode.mjs` 全自动：选平台 → 放对应二进制 → 清掉其它 → `vsce --target`，
    产物名带平台后缀，中间目录 `bin/` 用完即删

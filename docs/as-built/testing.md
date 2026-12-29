@@ -100,11 +100,34 @@ pnpm verify          # = typecheck + build + plain:check + 所有测试 + VS Cod
 
 | 缺口 | 影响 | 补法 |
 |---|---|---|
-| Kotlin 与 TS 的帧实现是否对等 | 协议漂移会在运行时才暴露 | 建 fixture 目录，两端各跑同一组报文（**待补，M1 前**） |
-| Windows / Linux 包能否真机安装运行 | 包已能打出（见 §5.3），但**只在 macOS 上真机验证过**；Windows/Linux 的壳与 Core 都没在真机跑过 | 真机手测，或 CI 里加装壳的 smoke |
+| Windows / Linux 包能否真机安装运行 | 包已能打出（见 §5.4），但**只在 macOS 上真机验证过**；Windows/Linux 的壳与 Core 都没在真机跑过 | 真机手测，或 CI 里加装壳的 smoke |
 | 权限审批与回滚 | 尚无实现 | M1（见 [ADR-0003](../adr/0003-permission-and-rollback-are-m1-gate.md)） |
 
-### 5.3 多平台打包：能产出，不等于能运行（2026-12-29）
+### 5.3 帧契约：TS 与 Kotlin 跑同一批字节（2026-12-29）
+
+两端的手写帧实现（`framing.ts` / `Framing.kt`）此前各测各的，**没有任何东西保证它们一致**。
+漂移的后果是"面板空白、日志无异常"，属于最难查的一类故障。
+
+现在有 `fixtures/protocol/`：8 组用例，每组两个文件
+
+- `NN-name.json`：线上应当出现的**正文精确文本**（紧凑 JSON，键序即契约）
+- `NN-name.frame`：带 `Content-Length` 头的**完整帧字节**
+
+两端各跑同一份：解码帧要与 `.json` 逐字符相同；编码 `.json` 要与 `.frame` 逐字节相同。
+
+```bash
+pnpm test              # TS 侧（在 verify 里跑，三个 OS 各一遍）
+pnpm fixtures:check    # Kotlin 侧（kotlinc，无需 IDEA）
+```
+
+**这套契约是不是空转，做过变异验证**：把 Kotlin 的 `payload.size` 改成字符数
+`body.length`，立刻只有 `06-unicode-and-escapes` 一条报错——正是该抓的那条
+（该用例 160 字符 / 240 字节）。改回即恢复全绿。
+
+覆盖到：键序、UTF-8 长度、转义、嵌套对象、`null`、大整数、空 params、两帧粘连、逐字节喂入。
+没覆盖到：罕见字段名严格大小写（`content-length`）、超长帧上限这类边界，目前只在 TS 单测里。
+
+### 5.4 多平台打包：能产出，不等于能运行（2026-12-29）
 
 两个壳现在都支持按平台出包，且**产出了什么已经实测**（不是"应该能"）：
 
