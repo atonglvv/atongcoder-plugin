@@ -26,6 +26,9 @@
     "sign:artifacts": "node scripts/sign-artifacts.mjs",
     "provider:live": "node scripts/verify-live-provider.mjs",
     "check:jb": "bash scripts/check-kotlin.sh && bash scripts/check-provider-config.sh",
-    "check:version": "node scripts/check-version.mjs"
+    "check:version": "node scripts/check-version.mjs",
+    "probe:host": "node scripts/probe-host.mjs",
+    "ci:status": "node scripts/ci-status.mjs",
+    "preflight": "pnpm run verify && pnpm run core:pack:host && pnpm run probe:host"
   }
 }

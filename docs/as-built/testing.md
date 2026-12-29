@@ -35,6 +35,7 @@ pnpm verify          # = typecheck + build + plain:check + 所有测试 + VS Cod
 | 契约：零原生模块 | `packages/core/scripts/check-plain.ts` | 规则集 | Core 里没有 fs/child_process/IDE API 依赖 |
 | 冒烟：壳链路 | `extensions/vscode/test/smoke.mjs` | 1 条链路 | 壳取设置+密钥 → 下发 provider 配置 → 真流式 SSE → 事件到 webview |
 | 逻辑：JetBrains 配置判定 | `extensions/jetbrains/tools/ProviderConfigCheck.kt`（`pnpm check:jb`） | 14 | 没 key 该不该下发、apiKey 省略 vs 空串、未知 provider 回落（kotlinc 直跑） |
+| 本地≈CI：宿主机二进制 | `pnpm preflight`（= verify + `core:pack:host` + `probe:host`） | 1 | 与 CI verify job 对齐，避免"本地绿 CI 红" |
 | 分发：真实二进制 | `scripts/probe-binary.mjs` | 每平台 1 次 | 编译产物**在目标平台**能启动、应答、并完成一次真模型往返 |
 
 第 6 层是关键：`bun build --compile` 成功 ≠ 目标机能跑。交叉编译只保证产物生成，

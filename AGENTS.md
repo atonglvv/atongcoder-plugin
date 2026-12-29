@@ -29,7 +29,9 @@ stdio JSON-RPC 协议。团队项目，目标是从骨架长成正式产品。
 
 ```bash
 export PATH="$HOME/.local/bin:$PATH"   # 本机需要（bun 在 ~/.bun/bin）
-pnpm verify     # typecheck + build + plain:check + protocol/core 测试（含帧契约）+ 冒烟
+pnpm verify     # typecheck + build + plain:check + 版本号一致 + protocol/core 测试 + 冒烟
+pnpm preflight  # verify + 按宿主机打包 Core + 探测二进制（= CI verify job 的覆盖面，推送前跑这个）
+pnpm ci:status  # 查当前 HEAD 的 CI 真实结论（公开 REST API，无需 gh/token；退出码 2 = 还在跑）
 ```
 
 分步诊断：
@@ -129,7 +131,8 @@ export PATH="$HOME/.local/bin:/opt/homebrew/bin:$HOME/.bun/bin:$PATH"
 - Gradle 9.9.4 在 `/tmp/gradle-9.9.4`（**/tmp 会被清空**，建议跑一次
   `gradle wrapper --gradle-version 9.9.4` 固定下来）
 - Gradle 在沙箱里会因 `~` 不可写而崩：设 `GRADLE_USER_HOME=<repo>/.cache/gradle-home`、`TMPDIR=<repo>/.cache/tmp`
-- 没有 `gh` CLI，**无法查询 CI 状态**；需要用户粘贴日志
+- 没有 `gh` CLI，但**可以查 CI 状态**：`pnpm ci:status`（走公开 REST API，无需 token）。
+  注意它退出码 2 表示"还在跑"，别当成通过
 - macOS 无 `timeout` 命令；`ps` 在沙箱被拒
 
 ## 9. 文档地图（改代码时顺手维护）

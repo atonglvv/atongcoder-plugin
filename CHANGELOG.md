@@ -53,6 +53,8 @@
 
 ### 修复
 
+- 本地 `pnpm verify` 缺少「探测宿主机二进制」这一步（CI 有），导致平台名回归在本地是绿的；
+  新增 `pnpm preflight` 对齐覆盖面，`pnpm ci:status` 直接查当前 HEAD 的 CI 真实结论
 - 探测脚本 `probe-binary.mjs` 把「文件名」当成平台名（`vibecoding-core-darwin-arm64`），
   被协议枚举拒绝（`-32602`）——真实的交叉编译产物探测因此全线失败；
   改为按已知平台后缀匹配（这次是本地跑一遍才发现的，CI 上它一直红）

@@ -390,3 +390,16 @@ HTTP **402** + `insufficient_balance_error`——这个码我们没写映射，�
 平台名是协议枚举，只能按已知后缀匹配（或由调用方显式传入），不能靠文件名凑。
 另外它还说明一件事：**改了脚本要在本地真跑一遍**，别指望"CI 会告诉我"——
 CI 红了也可能没人看，而本地一次 `node scripts/probe-binary.mjs dist/core/...` 只要 5 秒。
+
+## 2.22 本地绿 ≠ CI 绿：先对齐"覆盖面"，再刷绿
+
+`pnpm verify` 曾经**不含**「探测宿主机二进制」这一步，而 CI 的 verify job 含。
+于是把 probe 的平台名改坏之后：本地一路绿，CI 三个平台的 verify 加 smoke-binary 全红。
+这类问题的根不是某个 bug，而是**两套流水线的覆盖面对不齐**，绿了也没意义。
+
+现在的约定：
+
+- `pnpm preflight` = 本地能做的全套（verify + 按宿主机打包 + 探测二进制）
+- `pnpm ci:status` = 用公开 REST API 查**当前 HEAD** 的真实结论（无需 `gh`、无需 token）
+- 推送后跑一次 `pnpm ci:status`。它退出码 2 表示"还在跑"，**不能当成通过**；
+  这个脚本刻意把 queued 和 success 分开，就是为了不让"看起来绿"混过去
