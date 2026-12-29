@@ -23,6 +23,8 @@ import {
   type InitializeResult,
   type PermissionDecision,
   type PermissionRequest,
+  type ProviderConfigureResult,
+  type ProviderEntry,
 } from '@vibecoding/protocol'
 import * as vscode from 'vscode'
 
@@ -56,6 +58,11 @@ export interface CoreClientOptions {
   output: vscode.OutputChannel
   onEvent: (evt: Event) => void
   onStatus: (status: 'starting' | 'ready' | 'failed' | 'stopped', detail?: string) => void
+  /**
+   * 握手成功后、首次使用前的准备工作（当前就是下发 provider 配置）。
+   * 放在这里而不是面板里：配置是"连接的一部分"，任何入口启动 Core 都该做一次。
+   */
+  onReady?: () => Promise<void>
 }
 
 export class CoreClient {
@@ -146,6 +153,15 @@ export class CoreClient {
     const result = (await this.request(Methods.initialize, params)) as InitializeResult
     this.initialized = result.compatible
     this.opts.onStatus(result.compatible ? 'ready' : 'failed', result.message)
+
+    if (result.compatible && this.opts.onReady) {
+      // 配置失败不能拖垮启动：面板会以"未配置"的错误码提示用户，链路仍然可用
+      try {
+        await this.opts.onReady()
+      } catch (err) {
+        this.opts.output.appendLine(`[provider] 下发配置失败（不阻断启动）: ${(err as Error).message}`)
+      }
+    }
     return result
   }
 
@@ -176,9 +192,25 @@ export class CoreClient {
     return res.turnId
   }
 
+  /** 下发提供方配置（密钥只在内存里，落盘由壳负责） */
+  async configureProvider(params: {
+    provider: string
+    baseUrl?: string
+    model?: string
+    apiKey?: string
+  }): Promise<ProviderEntry> {
+    const res = (await this.request(Methods.providerConfigure, params)) as ProviderConfigureResult
+    return res.entry
+  }
+
   async createSession(mode: 'plan' | 'act' | 'yolo' = 'act'): Promise<string> {
     const res = (await this.request(Methods.sessionCreate, { mode })) as { sessionId: string }
     return res.sessionId
+  }
+
+  /** 已握手且子进程还活着 */
+  isRunning(): boolean {
+    return this.initialized && this.child !== undefined && this.child.exitCode === null
   }
 
   async stop(): Promise<void> {

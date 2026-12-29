@@ -41,11 +41,13 @@ Content-Length: <字节数>\r\n
 | `initialize` | 壳 → Core | ✅ 已实现 |
 | `shutdown` | 壳 → Core | ✅ 已实现 |
 | `session/create` | 壳 → Core | ✅ 已实现 |
-| `session/prompt` | 壳 → Core | ✅ 已实现（一次往返演示，非真实 Agent 循环） |
-| `session/cancel` | 壳 → Core | ⚠️ 已注册但直接返回 `{ok:true}`，无真实中断语义 |
+| `session/prompt` | 壳 → Core | ✅ 已实现：真实调用 OpenAI 兼容 `/chat/completions`，流式推 `text`/`reasoning`/`tokenUsage`/`turnEnd`（尚无工具调用与 Agent 循环） |
+| `session/cancel` | 壳 → Core | ✅ 已实现：带 `turnId` 只中断该轮，不带则中断全部在跑的轮次；**真断网络流**（abort → `turnEnd{stopReason:'cancelled'}`） |
 | `session/load` | 壳 → Core | ❌ 未注册 → `methodNotFound` |
 | `permission/respond` | 壳 → Core | ❌ 未注册 |
-| `provider/list` `provider/probe` | 壳 → Core | ❌ 未注册（无模型接入） |
+| `provider/list` | 壳 → Core | ✅ 已实现（列出 6 个提供方，未配置的 `hasApiKey=false`） |
+| `provider/configure` | 壳 → Core | ✅ 已实现（下发 baseUrl/model/apiKey，**密钥只存内存、不落盘**） |
+| `provider/probe` | 壳 → Core | ✅ 已实现（`max_tokens:1` 的真实往返，返回延迟与回显，用于验证"通道真的通"） |
 | `index/build` `index/status` | 壳 → Core | ❌ 未注册 |
 | `checkpoint/list` `checkpoint/restore` | 壳 → Core | ❌ 未注册 |
 | `event` | Core → 壳（通知） | ✅ 已实现 |
@@ -180,6 +182,44 @@ UI 应当能把这 7 个状态都渲染出来，否则用户看不懂"卡住"是
 
 JSON-RPC 层标准码另有一套：`-32700` 解析错误、`-32600` 非法请求、`-32601` 方法不存在、
 `-32602` 参数非法、`-32603` 内部错误。JetBrains 侧未实现的操作走 `-32001`。
+
+## 7.5 `provider/*`（M1 新增）
+
+三个方法合起来回答一个问题：**壳怎么把模型配置交给 Core，同时不把密钥留在地面上。**
+
+| 方法 | 请求 | 响应 |
+|---|---|---|
+| `provider/list` | 无 | `{providers: ProviderEntry[], defaultModel}` |
+| `provider/configure` | `{provider, baseUrl?, apiKey?, model?}` | `{ok, entry}` |
+| `provider/probe` | `{model?}` | `{ok, model, latencyMs, reply}` |
+
+`ProviderEntry = {provider, label, baseUrl, hasApiKey, models: ModelInfo[]}`。
+
+三条设计决定，都不是随手写的：
+
+1. **`apiKey` 只在 Core 内存里。** Core 被 `pnpm plain:check` 禁止 import `node:fs`，
+   所以它连"顺手写个配置文件"的能力都没有。持久化是壳的职责（VS Code SecretStorage /
+   IDEA PasswordSafe），每次启动重新下发。代价是 Core 重启后必须重新配置——这个是刻意的。
+   响应里只有 `hasApiKey: boolean`，**任何情况下不回显密钥**，日志同理。
+2. **`apiKey` 三态**：省略 = 保持不变，空串 = 清除，非空 = 设置。
+   少了这个区分，「只想改模型名」就会顺手把 key 清掉。
+3. **`provider/probe` 是真的往返**（`max_tokens: 1`），不是 `/models` 之类的元数据请求。
+   要证明的是"这个 key + 这个端点 + 这条网络路径此刻能用"，元数据接口通不代表补全能通。
+   它不校验能力上限（context/tool calling），那些值仍来自内置目录的静态事实。
+
+错误映射（`packages/core/src/provider/openai.ts`）：
+
+| HTTP / 现象 | `ErrorCode` | `retryable` |
+|---|---|---|
+| 401 / 403 | `PROVIDER_AUTH` | false |
+| 429 | `PROVIDER_RATE_LIMIT` | true（带 `retry-after` 时写进 hint） |
+| 400 且错误体含 context/token/too long | `PROVIDER_CONTEXT_OVERFLOW` | false |
+| 5xx / 408 / 504 / 连不上 | `PROVIDER_UNAVAILABLE` | true |
+| 用户取消（abort） | `CANCELLED` | false |
+| `finish_reason='length'` | 正文照常推完，但额外推一个 `PROVIDER_CONTEXT_OVERFLOW` 错误事件 | true |
+
+最后一条值得强调：**被 max_tokens 截断不是"正常结束"**。只推 `turnEnd` 会让用户以为
+回答完整，实际上后面半句被砍了。
 
 ## 8. 改协议的规则（硬约束）
 

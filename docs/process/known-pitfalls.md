@@ -320,3 +320,29 @@ md5 -q "$HOME/Library/Application Support/JetBrains/IntelliJIdea2026.1/plugins/v
 另外一个反直觉事实：`bun build --compile` 的 macOS 产物**自带 Bun 作者团队的
 Developer ID 签名**（x64），arm64 则是 linker 的 adhoc 签名。所以"文件有签名"
 不等于"这是我们签的"——检测时必须把 `signed-by-other` 和 `signed` 分开报。
+
+## 2.17 用「假端点」证明流式链路，而不是 mock 掉 fetch
+
+想测"流式",最省事的写法是把 `fetch` mock 成返回一串 SSE 字符串。这样测出来的
+只是「我以为网络会怎么表现」，而不是「网络会怎么表现」。真实世界里至少三件事
+mock 不会告诉你：一个事件被 TCP 切成两段、代理插一行心跳注释、连接不打招呼就断。
+
+所以 provider 层的测试全部起**真 HTTP 服务**（`node:http` 监听 127.0.0.1，真 SSE 帧），
+客户端走真 `fetch`。代价是测试里多了端口与收尾，收益是「SSE 解析 + 取消 + 错误映射」
+这三块最脆弱的地方跑的是真链路。
+
+更进一步：`scripts/probe-binary.mjs` 现在会让**编译后的单二进制**跑同一件事
+（真发请求、真解流、真拿 usage）。因为 Node 里跑通 ≠ Bun 编译产物里跑通，
+这个差别正好是我们在路线图里标记的风险点。2026-12-29 实测 darwin-arm64 与
+darwin-x64 通过；Windows/Linux 仍未验证过，别当成已支持。
+
+## 2.18 密钥不要经过「顺手可写文件」的地方
+
+Core 被 `plain:check` 禁止 import `node:fs`，所以它连把 key 写进磁盘的能力都没有——
+这不是洁癖，是让"泄露密钥"这件事在架构上难以发生。壳负责持久化（SecretStorage），
+Core 只在内存里存，进程退出即消失。
+
+有两个容易破坏它的地方：
+1. 给 `provider/configure` 加"顺便把配置存一份"的实现（"下次启动就不用配了"）——禁止。
+2. 把 key 打进日志/错误信息便于排查——禁止。日志只允许出现 `hasApiKey=true/false`。
+   错误体里如果服务端回显了 key（有些网关会），我们截断 600 字符也只是减少扩散，不能当安全。

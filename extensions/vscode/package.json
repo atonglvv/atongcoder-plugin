@@ -30,6 +30,11 @@
         "command": "vibecoding.showCoreLog",
         "title": "显示 Core 日志",
         "category": "Vibecoding"
+      },
+      {
+        "command": "vibecoding.setApiKey",
+        "title": "设置 API Key",
+        "category": "Vibecoding"
       }
     ],
     "configuration": {
@@ -54,6 +59,29 @@
           "type": "boolean",
           "default": true,
           "description": "把 Core 的 stderr 输出到「Vibecoding Core」输出面板，便于排查。"
+        },
+        "vibecoding.provider": {
+          "type": "string",
+          "enum": [
+            "deepseek",
+            "openai",
+            "openai-compatible",
+            "ollama",
+            "lmstudio",
+            "anthropic"
+          ],
+          "default": "deepseek",
+          "description": "模型提供方。"
+        },
+        "vibecoding.baseUrl": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "端点地址（OpenAI 兼容）。留空使用提供方默认值；自建网关/代理时填写。"
+        },
+        "vibecoding.model": {
+          "type": "string",
+          "default": "",
+          "description": "模型 id。留空使用提供方默认模型。自建端点必须填。"
         }
       }
     }

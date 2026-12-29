@@ -9,19 +9,28 @@
 // 而不是证明 Agent 会写代码。
 
 import {
+  CancelParams,
   InitializeParams,
   InitializeResult,
   Methods,
   PromptParams,
+  ProviderConfigureParams,
+  ProviderProbeParams,
   RpcErrorCodes,
   SessionCreateParams,
   SessionCreateResult,
   SUPPORTED_PROTOCOL_VERSIONS,
   PROTOCOL_VERSION,
+  type ContextItem,
   type Event,
+  type ProviderConfigureResult,
+  type ProviderProbeResult,
 } from '@vibecoding/protocol'
 
 import { EditorGateway } from './editor-gateway.js'
+import { ProviderRegistry } from './provider/registry.js'
+import { ProviderError, streamChat, type ChatMessage } from './provider/openai.js'
+import { composeUserMessage, estimateCost, systemPrompt } from './prompt.js'
 import { RpcError, type Peer } from './rpc.js'
 import { CORE_VERSION } from './version.js'
 
@@ -29,6 +38,10 @@ interface Session {
   id: string
   mode: 'plan' | 'act' | 'yolo'
   createdAt: string
+  /** 会话内累积的对话历史（M1 先全量重放，不做裁剪） */
+  messages: ChatMessage[]
+  model: string
+  provider: string
 }
 
 interface InitState {
@@ -48,6 +61,9 @@ export class AgentServer {
   private init: InitState | undefined
   private sessionSeq = 0
   private turnSeq = 0
+  private readonly providers = new ProviderRegistry()
+  /** turnId → 取消句柄。取消必须真能中断网络流，不能只是打个标记 */
+  private readonly inflight = new Map<string, AbortController>()
 
   constructor(private readonly peer: Peer) {
     this.editor = new EditorGateway(peer)
@@ -63,7 +79,13 @@ export class AgentServer {
       case Methods.sessionPrompt:
         return this.sessionPrompt(rawParams)
       case Methods.sessionCancel:
-        return { ok: true } // M0：无进行中的真实流，预留
+        return this.sessionCancel(rawParams)
+      case Methods.providerList:
+        return this.providers.list()
+      case Methods.providerConfigure:
+        return this.providerConfigure(rawParams)
+      case Methods.providerProbe:
+        return this.providerProbe(rawParams)
       case Methods.shutdown:
         return this.shutdown()
       default:
@@ -154,16 +176,24 @@ export class AgentServer {
       })
     }
     const id = `sess_${++this.sessionSeq}`
+    const resolved = this.providers.resolve(parsed.data.model)
+    // 没有可用模型时不拦着开会话：用户可能还没填 key，壳需要能创建会话再去设置里配。
+    // 但要在返回值里如实写 none，别假装已选好模型。
+    const model = 'error' in resolved ? 'none' : resolved.model
+    const provider = 'error' in resolved ? 'none' : resolved.provider
     this.sessions.set(id, {
       id,
       mode: parsed.data.mode,
       createdAt: new Date().toISOString(),
+      messages: [],
+      model,
+      provider,
     })
-    return { sessionId: id, model: 'none', provider: 'none' }
+    return { sessionId: id, model, provider }
   }
 
   private sessionPrompt(rawParams: unknown): { turnId: string } {
-    const init = this.requireInit()
+    this.requireInit()
     const parsed = PromptParams.safeParse(rawParams)
     if (!parsed.success) {
       throw new RpcError(RpcErrorCodes.invalidParams, 'session/prompt 参数不合法', {
@@ -171,68 +201,132 @@ export class AgentServer {
       })
     }
     const p = parsed.data
-    if (!this.sessions.has(p.sessionId)) {
+    const session = this.sessions.get(p.sessionId)
+    if (!session) {
       throw new RpcError(RpcErrorCodes.invalidParams, `未知会话: ${p.sessionId}`)
     }
 
     const turnId = `turn_${++this.turnSeq}`
+    const controller = new AbortController()
+    this.inflight.set(turnId, controller)
 
     // 立刻返回 turnId，正文走事件流（与最终协议一致）
-    void this.runTurn(turnId, p.text, init)
+    void this.runTurn(turnId, session, p.text, p.context, controller.signal)
 
     return { turnId }
   }
 
   /**
-   * M0 的一轮：证明「Core 不碰 fs」这条约束在代码里真的成立。
-   * 它没有直接读文件，而是反向调用壳去 stat 工作区根目录。
+   * 一轮对话：真的调模型，真的流式回显。
+   *
+   * 这一轮没有工具调用、没有 Agent 循环——那是下一步。M1 这一步的验收标准是
+   * 「一句话进去，字一个个出来，取消能真断」。所有失败路径都要有错误码，
+   * 不能只有一个"失败了"，不然用户和我们都不知道该改哪儿。
    */
-  private async runTurn(turnId: string, text: string, init: InitState): Promise<void> {
-    try {
-      this.emit({ type: 'text', turnId, partId: 'p1', part: `收到：${text}\n` })
+  private async runTurn(
+    turnId: string,
+    session: Session,
+    text: string,
+    context: ContextItem[],
+    signal: AbortSignal,
+  ): Promise<void> {
+    let partSeq = 0
+    const nextPartId = (): string => `p${++partSeq}`
 
-      const root = init.workspaceRoots[0]
-      if (!root) {
-        throw new Error('握手未提供 workspaceRoots')
+    try {
+      const resolved = this.providers.resolve(session.model === 'none' ? undefined : session.model)
+      if ('error' in resolved) {
+        this.emit({
+          type: 'error',
+          turnId,
+          code: 'PROVIDER_AUTH',
+          retryable: false,
+          detail: resolved.error,
+          hint: resolved.hint,
+        })
+        this.emit({ type: 'turnEnd', turnId, stopReason: 'error' })
+        return
       }
 
-      this.emit({
-        type: 'toolCall',
-        turnId,
-        callId: `call_${turnId}`,
-        tool: 'editor.fsStat',
-        argsPreview: root,
-        risk: 'read',
-        status: 'running',
+      session.model = resolved.model
+      session.provider = resolved.provider
+      session.messages.push({ role: 'user', content: composeUserMessage(text, context) })
+
+      const messages: ChatMessage[] = [
+        { role: 'system', content: systemPrompt(this.requireInit()) },
+        ...session.messages,
+      ]
+
+      let assistant = ''
+      let reasoning = ''
+      let stopReason: 'endTurn' | 'cancelled' | 'error' = 'endTurn'
+      let usage: { input: number; output: number; cacheRead: number } | undefined
+
+      const stream = streamChat({
+        baseUrl: resolved.baseUrl,
+        apiKey: resolved.apiKey,
+        model: resolved.model,
+        messages,
+        signal,
+        maxTokens: resolved.caps.maxOutput,
       })
 
-      const stat = await this.editor.fsStat(root)
+      for await (const chunk of stream) {
+        if (chunk.reasoning) {
+          reasoning += chunk.reasoning
+          this.emit({ type: 'reasoning', turnId, partId: nextPartId(), part: chunk.reasoning })
+        }
+        if (chunk.text) {
+          assistant += chunk.text
+          this.emit({ type: 'text', turnId, partId: nextPartId(), part: chunk.text })
+        }
+        if (chunk.usage) usage = chunk.usage
+        if (chunk.finishReason === 'length') {
+          // 被 max_tokens 截断：这不是正常结束，必须说出来
+          this.emit({
+            type: 'error',
+            turnId,
+            code: 'PROVIDER_CONTEXT_OVERFLOW',
+            retryable: true,
+            detail: '输出达到 max_tokens 上限被截断',
+            hint: '让模型分步输出，或换 maxOutput 更大的模型',
+          })
+        }
+      }
 
-      this.emit({
-        type: 'toolCall',
-        turnId,
-        callId: `call_${turnId}`,
-        tool: 'editor.fsStat',
-        argsPreview: root,
-        risk: 'read',
-        status: stat.exists ? 'done' : 'failed',
-        resultPreview: stat.exists
-          ? `已确认存在（${stat.isDirectory ? '目录' : '文件'}）`
-          : '路径不存在',
-      })
+      session.messages.push({ role: 'assistant', content: assistant })
 
-      this.emit({
-        type: 'text',
-        turnId,
-        partId: 'p2',
-        part: stat.exists
-          ? `\n✅ 反向调用链路可用：壳确认工作区存在（${init.platform}）。\n` +
-            `M0 骨架打通：壳 → Core → 壳 → Core。\n`
-          : `\n⚠️ 壳报告工作区不存在：${root}\n`,
-      })
+      if (usage) {
+        this.emit({
+          type: 'tokenUsage',
+          turnId,
+          input: usage.input,
+          output: usage.output,
+          cacheRead: usage.cacheRead,
+          cacheWrite: 0,
+          costUsd: estimateCost({ pricing: resolved.pricing }, usage),
+        })
+      }
 
-      this.emit({ type: 'turnEnd', turnId, stopReason: 'endTurn' })
+      this.emit({ type: 'turnEnd', turnId, stopReason })
+      void reasoning
     } catch (err) {
+      if (err instanceof ProviderError) {
+        if (err.code === 'CANCELLED') {
+          this.emit({ type: 'turnEnd', turnId, stopReason: 'cancelled' })
+          return
+        }
+        this.emit({
+          type: 'error',
+          turnId,
+          code: err.code,
+          retryable: err.retryable,
+          detail: err.message,
+          hint: err.hint,
+        })
+        this.emit({ type: 'turnEnd', turnId, stopReason: 'error' })
+        return
+      }
       const e = err as Error
       this.emit({
         type: 'error',
@@ -240,10 +334,90 @@ export class AgentServer {
         code: 'INTERNAL',
         retryable: false,
         detail: e.message,
-        hint: '检查壳的 request/editor 处理器是否覆盖 fs/stat',
       })
       this.emit({ type: 'turnEnd', turnId, stopReason: 'error' })
+    } finally {
+      this.inflight.delete(turnId)
     }
+  }
+
+  private sessionCancel(rawParams: unknown): { ok: boolean; cancelled: boolean } {
+    const parsed = CancelParams.safeParse(rawParams ?? {})
+    if (!parsed.success) {
+      throw new RpcError(RpcErrorCodes.invalidParams, 'session/cancel 参数不合法', {
+        issues: parsed.error.issues,
+      })
+    }
+    const { turnId } = parsed.data
+    if (turnId) {
+      const controller = this.inflight.get(turnId)
+      if (!controller) return { ok: true, cancelled: false }
+      controller.abort()
+      return { ok: true, cancelled: true }
+    }
+    // 没指定 turn：把该会话所有在跑的轮次都停掉（UI 的"停止"按钮点击时常拿不到 turnId）
+    let any = false
+    for (const controller of this.inflight.values()) {
+      controller.abort()
+      any = true
+    }
+    return { ok: true, cancelled: any }
+  }
+
+  private providerConfigure(rawParams: unknown): ProviderConfigureResult {
+    const parsed = ProviderConfigureParams.safeParse(rawParams)
+    if (!parsed.success) {
+      throw new RpcError(RpcErrorCodes.invalidParams, 'provider/configure 参数不合法', {
+        issues: parsed.error.issues,
+      })
+    }
+    const result = this.providers.configure(parsed.data)
+    // 日志只记"配了谁、有没有 key"，绝不回显 key 本身
+    process.stderr.write(
+      `[core] provider 配置: ${result.entry.provider} baseUrl=${result.entry.baseUrl} ` +
+        `hasApiKey=${result.entry.hasApiKey}\n`,
+    )
+    return result
+  }
+
+  private async providerProbe(rawParams: unknown): Promise<ProviderProbeResult> {
+    const parsed = ProviderProbeParams.safeParse(rawParams ?? {})
+    if (!parsed.success) {
+      throw new RpcError(RpcErrorCodes.invalidParams, 'provider/probe 参数不合法', {
+        issues: parsed.error.issues,
+      })
+    }
+    const resolved = this.providers.resolve(parsed.data.model)
+    if ('error' in resolved) {
+      throw new RpcError(RpcErrorCodes.invalidParams, resolved.error, { hint: resolved.hint })
+    }
+
+    const started = Date.now()
+    let reply = ''
+    try {
+      // 只用 1 个 token：探测要便宜，不能拿用户的钱包做连通性测试
+      for await (const chunk of streamChat({
+        baseUrl: resolved.baseUrl,
+        apiKey: resolved.apiKey,
+        model: resolved.model,
+        messages: [{ role: 'user', content: 'ping' }],
+        maxTokens: 1,
+      })) {
+        if (chunk.text) reply += chunk.text
+      }
+    } catch (err) {
+      if (err instanceof ProviderError) {
+        const code =
+          err.code === 'PROVIDER_AUTH' ? RpcErrorCodes.invalidParams : RpcErrorCodes.internalError
+        throw new RpcError(code, `${err.code}: ${err.message}`, {
+          hint: err.hint,
+          retryable: err.retryable,
+        })
+      }
+      throw err
+    }
+
+    return { ok: true, model: resolved.model, latencyMs: Date.now() - started, reply }
   }
 
   private shutdown(): { ok: true } {

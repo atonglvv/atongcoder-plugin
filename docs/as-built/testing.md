@@ -29,15 +29,22 @@ pnpm verify          # = typecheck + build + plain:check + 所有测试 + VS Cod
 | 层 | 位置 | 数量 | 证明什么 |
 |---|---|---|---|
 | 单元：帧格式 | `packages/protocol/src/framing.test.ts` | 7 | 编解码状态机正确（半包/多帧/多字节/超长/坏头） |
-| 集成：Core 端到端 | `packages/core/test/e2e.test.ts` | 12 | 真实 spawn 子进程后的完整协议行为 |
+| 单元：SSE 解析 | `packages/core/test/sse.test.ts` | 7 | 任意切分下解析结果一致（含逐字节喂入、CRLF、多行 data、无尾空行） |
+| 单元：provider + 注册表 | `packages/core/test/provider.test.ts` | 16 | 真 HTTP 假端点上的流式/错误映射/取消；密钥三态与自建端点 |
+| 集成：Core 端到端 | `packages/core/test/e2e.test.ts` | 13 | 真实 spawn 子进程后的完整协议行为，含真流式往返与取消中断 |
 | 契约：零原生模块 | `packages/core/scripts/check-plain.ts` | 规则集 | Core 里没有 fs/child_process/IDE API 依赖 |
-| 冒烟：壳链路 | `extensions/vscode/test/smoke.mjs` | 1 条链路 | 扩展能起 Core、握手、正常退出、无孤儿进程 |
-| 分发：真实二进制 | `scripts/probe-binary.mjs` | 每平台 1 次 | 编译产物**在目标平台**能启动并应答 |
+| 冒烟：壳链路 | `extensions/vscode/test/smoke.mjs` | 1 条链路 | 壳取设置+密钥 → 下发 provider 配置 → 真流式 SSE → 事件到 webview |
+| 分发：真实二进制 | `scripts/probe-binary.mjs` | 每平台 1 次 | 编译产物**在目标平台**能启动、应答、并完成一次真模型往返 |
 
-第 5 层是关键：`bun build --compile` 成功 ≠ 目标机能跑。交叉编译只保证产物生成，
+第 6 层是关键：`bun build --compile` 成功 ≠ 目标机能跑。交叉编译只保证产物生成，
 不保证能执行（动态库、签名、终端差异都会咬人）。
 
-### Core e2e 覆盖的 12 条路径
+`probe-binary.mjs` 现在做两段：握手 + **真模型往返**（脚本自己起本地假 SSE 端点，
+让二进制真的发 HTTP、解流、拿 usage）。第二段是为了在**编译后的运行时**里验证
+fetch/SSE，因为 Node 里绿不代表 Bun 产物里也绿。已知证据：darwin-arm64、darwin-x64
+通过（2026-12-29）；Windows/Linux 由 CI 跑同一脚本，**结果尚未人工确认过**。
+
+### Core e2e 覆盖的 13 条路径
 
 1. `--version` 只输出一行（壳靠它探测二进制）
 2. 握手成功且**未实现的能力如实为 false**
@@ -46,11 +53,16 @@ pnpm verify          # = typecheck + build + plain:check + 所有测试 + VS Cod
 5. 未 `initialize` 就调 `session/create` 被拒绝
 6. 未知方法 → `methodNotFound`，不假装成功
 7. 非法参数 → `invalidParams`
-8. 一轮完整往返：壳 → Core → 壳(`fs/stat`) → Core → 事件流
-9. 壳拒绝反向调用 → 该轮以 `error` 事件收场，不挂死
-10. stdout 只有协议帧，日志全在 stderr
-11. `shutdown` 后进程正常退出（退出码 0）
-12. 壳断开 stdin → Core 自行退出（关 IDE 不留后台进程）
+8. 没配模型时给出 `PROVIDER_AUTH` + 可执行 hint，`turnEnd{stopReason:'error'}`
+9. 配好端点后真流式：`configure` → `probe` → `prompt` → 分块 `text` → `tokenUsage` → `turnEnd`
+10. 取消真能中断进行中的流：收到第一块后 `session/cancel` → `turnEnd{cancelled}`
+11. stdout 只有协议帧，日志全在 stderr
+12. `shutdown` 后进程正常退出（退出码 0）
+13. 壳断开 stdin → Core 自行退出（关 IDE 不留后台进程）
+
+> M1 之前第 8/9 条测的是「prompt 反向调 fs/stat」（M0 的演示链路）。真实模型接入后
+> prompt 不再走那条路，这两条改成「未配置时的可执行错误」与「真流式往返」。
+> EditorGateway 的反向调用能力仍在，但当前**没有 e2e 覆盖**——工具层落地时要补回来。
 
 ## 3. CI 结构（4 个 job）
 

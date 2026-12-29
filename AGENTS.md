@@ -75,13 +75,15 @@ Gradle 跑不动时（沙箱/网络受限）：`scripts/check-kotlin.sh` 用 IDE
 
 | 能力 | 状态 |
 |---|---|
-| `initialize` `shutdown` `session/create` `session/prompt` | ✅ 已实现 |
-| `session/cancel` | ⚠️ 已注册但只 `return {ok:true}`，无真实中断 |
-| `session/load` `permission/respond` `provider/*` `index/*` `checkpoint/*` | ❌ 未注册 → `methodNotFound` |
+| `initialize` `shutdown` `session/create` `session/prompt` | ✅ 已实现（prompt = 真实调模型 + 流式回显，无工具调用） |
+| `session/cancel` | ✅ 真实中断（abort 网络流 → `turnEnd{stopReason:'cancelled'}`） |
+| `provider/list` `provider/configure` `provider/probe` | ✅ 已实现（密钥只在 Core 内存，不回显、不落盘） |
+| `session/load` `permission/respond` `index/*` `checkpoint/*` | ❌ 未注册 → `methodNotFound` |
 | `request/editor`: VS Code `fs/read` `fs/write` `fs/stat` `fs/previewDiff` `open/show` | ✅ |
 | `request/editor`: JetBrains `fs/stat` `fs/read` | ✅ |
 | `request/editor`: JetBrains `fs/write` `terminal/run` | ❌ 返回 `-32001`（**刻意**：需 PSI 才能进 undo 栈） |
-| 模型调用 / Agent 循环 / 工具层 / checkpoint / 索引 | ❌ 完全没有 |
+| 模型调用 | ✅ OpenAI 兼容（DeepSeek 为默认目录项）；真密钥往返未验证 |
+| Agent 循环 / 工具层 / checkpoint / 索引 | ❌ 完全没有 |
 
 **写代码前先确认真实状态**，别基于"应该有"的假设扩展。协议里定义了 ≠ Core 注册了。
 

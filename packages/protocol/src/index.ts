@@ -146,7 +146,11 @@ export type ContextItem = z.infer<typeof ContextItem>
 // 3. 会话
 // ─────────────────────────────────────────────────────────────
 
-export const SessionCreateParams = z.object({ mode: Mode.default('act') })
+export const SessionCreateParams = z.object({
+  mode: Mode.default('act'),
+  /** 指定模型；省略时用当前默认模型 */
+  model: z.string().optional(),
+})
 export type SessionCreateParams = z.infer<typeof SessionCreateParams>
 
 export const SessionCreateResult = z.object({
@@ -385,16 +389,20 @@ export const ProviderCaps = z.object({
 })
 export type ProviderCaps = z.infer<typeof ProviderCaps>
 
+/** 提供方标识。openai-compatible 覆盖自建网关 / vLLM / 中转站等一切 OpenAI 协议端点 */
+export const ProviderId = z.enum([
+  'openai',
+  'anthropic',
+  'deepseek',
+  'openai-compatible',
+  'ollama',
+  'lmstudio',
+])
+export type ProviderId = z.infer<typeof ProviderId>
+
 export const ModelInfo = z.object({
   id: z.string(),
-  provider: z.enum([
-    'openai',
-    'anthropic',
-    'deepseek',
-    'openai-compatible',
-    'ollama',
-    'lmstudio',
-  ]),
+  provider: ProviderId,
   label: z.string(),
   caps: ProviderCaps,
   local: z.boolean(),
@@ -487,6 +495,56 @@ export const RpcErrorCodes = {
   timeout: -32003,
 } as const
 
+// ── 凭据与端点 ───────────────────────────────────────────────
+// 密钥只在这一条消息里出现，Core 只存内存、绝不落盘：持久化是壳的责任
+// （VS Code SecretStorage / IDEA PasswordSafe）。这样 Core 就没有"能读密钥文件"
+// 的那条路径，被第三方进程读到 .env 的风险也随之消失。
+
+export const ProviderConfigureParams = z.object({
+  provider: ProviderId,
+  /** 端点根地址，省略时用内置默认值。自建网关/中转站靠它接进来 */
+  baseUrl: z.string().url().optional(),
+  /** 空字符串 = 清除（退出登录），undefined = 保持不变 */
+  apiKey: z.string().optional(),
+  /** 设为本会话默认模型，省略时用该提供方的内置默认 */
+  model: z.string().optional(),
+})
+export type ProviderConfigureParams = z.infer<typeof ProviderConfigureParams>
+
+export const ProviderEntry = z.object({
+  provider: ProviderId,
+  label: z.string(),
+  baseUrl: z.string(),
+  hasApiKey: z.boolean(),
+  models: z.array(ModelInfo),
+})
+export type ProviderEntry = z.infer<typeof ProviderEntry>
+
+export const ProviderConfigureResult = z.object({
+  ok: z.boolean(),
+  entry: ProviderEntry,
+})
+export type ProviderConfigureResult = z.infer<typeof ProviderConfigureResult>
+
+export const ProviderListResult = z.object({
+  providers: z.array(ProviderEntry),
+  /** 当前会话默认模型，未配置时为 null */
+  defaultModel: z.string().nullable(),
+})
+export type ProviderListResult = z.infer<typeof ProviderListResult>
+
+export const ProviderProbeParams = z.object({ model: z.string().optional() })
+export type ProviderProbeParams = z.infer<typeof ProviderProbeParams>
+
+export const ProviderProbeResult = z.object({
+  ok: z.boolean(),
+  model: z.string(),
+  latencyMs: z.number().int(),
+  /** 模型真实回显的文本片段，用于证明"这条通道真的通了" */
+  reply: z.string(),
+})
+export type ProviderProbeResult = z.infer<typeof ProviderProbeResult>
+
 // ─────────────────────────────────────────────────────────────
 // 10. 方法名常量（两端与 CI 都从这里取，禁止裸字符串）
 // ─────────────────────────────────────────────────────────────
@@ -501,6 +559,7 @@ export const Methods = {
   sessionLoad: 'session/load',
   permissionRespond: 'permission/respond',
   providerList: 'provider/list',
+  providerConfigure: 'provider/configure',
   providerProbe: 'provider/probe',
   indexBuild: 'index/build',
   indexStatus: 'index/status',

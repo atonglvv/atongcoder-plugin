@@ -6,6 +6,7 @@ import * as vscode from 'vscode'
 
 import { ChatPanel } from './chatPanel'
 import { CoreClient } from './coreClient'
+import { API_KEY_SECRET, applyProviderSettings } from './providerSettings'
 
 let client: CoreClient | undefined
 let output: vscode.OutputChannel | undefined
@@ -24,6 +25,9 @@ export function activate(context: vscode.ExtensionContext): void {
       output?.appendLine(`[status] ${status}${detail ? `: ${detail}` : ''}`)
       panelRef.current?.postStatus(status, detail)
     },
+    onReady: async (): Promise<void> => {
+      await applyProviderSettings(coreClient, context, (line) => output?.appendLine(line))
+    },
   })
   client = coreClient
 
@@ -33,6 +37,27 @@ export function activate(context: vscode.ExtensionContext): void {
       panelRef.current = panel
     }),
     vscode.commands.registerCommand('vibecoding.showCoreLog', () => output?.show(true)),
+    // 密钥只进钥匙串，不进设置文件（设置会被同步/截图）
+    vscode.commands.registerCommand('vibecoding.setApiKey', async () => {
+      const value = await vscode.window.showInputBox({
+        title: 'Vibecoding: 设置 API Key',
+        prompt: '密钥保存在操作系统钥匙串（SecretStorage），不会写入设置文件',
+        password: true,
+        ignoreFocusOut: true,
+      })
+      if (value === undefined) return // 用户取消
+      const key = value.trim()
+      if (key === '') {
+        await context.secrets.delete(API_KEY_SECRET)
+        output?.appendLine('[provider] 已清除 API Key（Core 需重启后生效）')
+        return
+      }
+      await context.secrets.store(API_KEY_SECRET, key)
+      output?.appendLine('[provider] API Key 已保存到钥匙串')
+      if (client?.isRunning()) {
+        await applyProviderSettings(client, context, (l) => output?.appendLine(l))
+      }
+    }),
   )
 
   // 退出时一定要收尸，否则用户关 IDE 后 Core 会变成孤儿进程

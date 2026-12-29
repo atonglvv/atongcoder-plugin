@@ -92,6 +92,11 @@ vibecoding/
 | 加一个协议字段/方法 | `packages/protocol/src/index.ts` → 两壳解析 → `docs/as-built/protocol-reference.md` | 必须同步三处；只加不改语义 |
 | 改 Core 对请求的处理 | `packages/core/src/server.ts` 的 `handle()` switch | 未注册方法要落到 `methodNotFound` |
 | 让 Core 能读写文件 | 不直接写 fs，扩 `EditorGateway` + 协议 op | 见 [ADR-0002](../adr/0002-no-native-modules-in-core.md) |
+| 接一个新模型提供方（OpenAI 兼容） | `packages/core/src/provider/catalog.ts` 加一条目录项 | 只需目录项；非兼容协议（如 Anthropic 原生）才要新客户端 |
+| 改模型请求/流式解析 | `packages/core/src/provider/openai.ts` + `sse.ts` | `sse.ts` 有按字节切分的穷举测试，改它必须让那些测试继续绿 |
+| 改错误码映射 | `packages/core/src/provider/openai.ts` 的 `mapStatus()` | 同步 `docs/as-built/protocol-reference.md` §7.5 表 |
+| 改上下文怎么变成 prompt | `packages/core/src/prompt.ts` | 会同时影响历史消息语义（M1 全量重放） |
+| 改壳怎么拿密钥 | `extensions/vscode/src/providerSettings.ts` | 密钥只进 SecretStorage，永不进设置文件 |
 | 改 VS Code 面板 UI | `extensions/vscode/src/chatPanel.ts` | 别把 Agent 逻辑塞进壳 |
 | 改 IDEA 面板 | `ChatPanel.kt` | JCEF 里是 HTML 字符串 |
 | 实现 JetBrains 写入 | 必须走 PSI + `WriteCommandAction` | 直接落盘会毁 undo 栈 |
@@ -106,7 +111,9 @@ vibecoding/
 3. `packages/core/src/main.ts`（87 行，看进程怎么起）
 4. `packages/core/src/server.ts` 的 `handle()` 与 `initialize()`
 5. `extensions/vscode/src/coreClient.ts` 的握手与 `request/editor` 分发
-6. `packages/core/test/e2e.test.ts` —— **这是最快的整体理解方式**，它把每条路径都演示了一遍
+6. `packages/core/src/provider/sse.ts`（不到 100 行，但注释里全是真实世界的边界情况）
+7. `packages/core/test/e2e.test.ts` + `packages/core/test/provider.test.ts` —— **最快的整体理解方式**，
+   它们把每条路径（含失败路径、取消、限流、假端点流式）都演示了一遍
 
 ## 5. 不要做的事（踩过的）
 

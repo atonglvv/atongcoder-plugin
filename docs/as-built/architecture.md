@@ -71,9 +71,9 @@ Core 里**没有 fs、没有 child_process**（`plain:check` 强制）。它要�
 | 组件 | 有 | 明确没有 |
 |---|---|---|
 | `packages/protocol` | 帧编解码、zod schema、枚举、方法名、错误码 | 任何 I/O、任何业务逻辑（纯数据） |
-| `packages/core` | 帧收发、方法分发、会话记账、能力声明、编辑器网关 | 模型调用、工具执行、索引、checkpoint |
-| `extensions/vscode` | 启动 Core、握手、`fs/*` 与 `open/show` 实现、Webview 面板、冒烟测试 | Agent 逻辑（不放在壳里） |
-| `extensions/jetbrains` | JCEF 面板、启动 Core、握手、`fs/stat`、`fs/read` | `fs/write`（返回 `-32001`）、`terminal/run`（同上） |
+| `packages/core` | 帧收发、方法分发、会话记账、能力声明、编辑器网关、**provider 抽象与 OpenAI 兼容流式客户端**（增量 SSE 解析、错误码映射、取消） | 密钥持久化（无 fs 权限，刻意做不到）、工具执行、索引、checkpoint |
+| `extensions/vscode` | 启动 Core、握手、`fs/*` 与 `open/show` 实现、Webview 面板、冒烟测试、**从设置 + SecretStorage 取 provider 配置并下发** | Agent 逻辑（不放在壳里）、密钥落盘到设置文件（只进钥匙串） |
+| `extensions/jetbrains` | JCEF 面板、启动 Core、握手、`fs/stat`、`fs/read` | `fs/write`（返回 `-32001`）、`terminal/run`（同上）、**provider 配置下发（尚未实现）** |
 
 JetBrains 侧故意不实现写入：写入必须走 PSI + `WriteCommandAction` 才能进 undo 栈，
 偷偷落盘会毁掉用户的撤销历史。宁可明确报错，也不做半吊子实现。
@@ -86,7 +86,7 @@ JetBrains 侧故意不实现写入：写入必须走 PSI + `WriteCommandAction` 
 |---|---|---|
 | 用户关 IDE | 壳断开 stdin → Core 读到 EOF 自行退出 | `壳断开 stdin 时 Core 自行退出` |
 | 用户点关闭会话 | `shutdown` → Core 正常退出码 0 | `shutdown 后进程正常退出` |
-| Core 崩溃 | 壳侧收到退出码，本轮以 error 收场，不挂死 | `壳拒绝反向调用时…以 error 事件收场` |
+| Core 崩溃 | 壳侧收到退出码，本轮以 error 收场，不挂死 | `壳断开 stdin 时…`、`没配模型时给出可执行的错误` |
 | 壳拒答反向调用 | Core 不无限等，转成错误带上原文 | 同上 |
 
 ## 7. 日志与 stdout 的纪律
@@ -97,10 +97,30 @@ JetBrains 侧故意不实现写入：写入必须走 PSI + `WriteCommandAction` 
 
 `--version` 是唯一允许直接写 stdout 的例外，壳用它探测二进制是否可执行。
 
+## 7.5 模型调用层（M1 起存在）
+
+```
+壳 --provider/configure--> ProviderRegistry（内存） --resolve()--> streamChat() --fetch--> 远端 SSE
+                            ↑ 密钥只在这里，进程退出即消失
+```
+
+| 文件 | 职责 | 为什么单独拆出来 |
+|---|---|---|
+| `provider/sse.ts` | 增量 SSE 解析（`\r\n`/`\n`/`\r`、注释行、多行 data、无尾空行） | 网络会把一个事件切成任意两段；解析器必须是纯函数才能穷举测试 |
+| `provider/catalog.ts` | 各提供方的默认端点、模型、能力与价格 | 这些是**会过期的静态事实**，集中一处才能标 `source` 并在过期时快速改 |
+| `provider/openai.ts` | `/chat/completions` 流式客户端 + HTTP→`ErrorCode` 映射 | 换 provider 只换这一层；上层只认 `StreamChunk` 与 `ProviderError` |
+| `provider/registry.ts` | 谁配了 key、默认用哪个模型、自建端点任意模型名 | 内存态，无 I/O，可单元测试 |
+| `prompt.ts` | 系统提示、上下文项渲染、成本估算 | 上下文怎么变成文本是我们的产品决定，不该散落在两端 UI |
+
+刻意押注：用**运行时内建 `fetch`** 而不是引入 HTTP 库（Core 禁止 `node:net`，也避免依赖体积）。
+代价是代理/TLS 行为由 Bun 决定——这条已用 `scripts/probe-binary.mjs` 在 darwin-arm64/x64
+两枚**编译后二进制**上实测（真发 HTTP、真解 SSE、真拿 usage），但 Windows/Linux 与
+企业代理环境仍未验证。别把它当成"已经跨平台可用"。
+
 ## 8. 当前不存在的部分（避免误以为有）
 
-- **没有模型调用**：`provider/*` 只有协议定义，Core 未注册
-- **没有 Agent 循环**：`session/prompt` 目前只完成一次往返演示，不是真实的 tool-calling 循环
+- **没有工具调用**：`session/prompt` 已经真的调模型并流式回显，但不解析 tool_calls（模型不会改文件）
+- **没有 Agent 循环**：一次 prompt = 一次补全 = 一个 turn，没有"看结果→再决定"的多轮决策
 - **没有工具层**：`read_file` / `write_file` / `run_command` 等工具尚未实现
 - **没有 checkpoint / 回滚**：协议里的 `checkpoint/*` 未注册
 - **没有索引**：`index/*` 未注册

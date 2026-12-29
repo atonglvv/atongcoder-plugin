@@ -19,6 +19,70 @@ const WORKSPACE_ROOT = join(HERE, '..', '..', '..')
 
 type Json = Record<string, unknown>
 
+/** 本地假模型端点：真实 HTTP + 真实 SSE，用来验证"网络这段真的通了" */
+async function startMockModel(opts: {
+  chunks: string[]
+  usage?: { prompt_tokens: number; completion_tokens: number; prompt_cache_hit_tokens?: number }
+  finishReason?: string
+  delayMs?: number
+  hang?: boolean
+}): Promise<{
+  url: string
+  requests: Array<{ headers: Record<string, unknown>; body: string }>
+  close: () => Promise<void>
+}> {
+  const { createServer } = await import('node:http')
+  const requests: Array<{ headers: Record<string, unknown>; body: string }> = []
+  const server = createServer((req, res) => {
+    let body = ''
+    req.on('data', (chunk: Buffer) => {
+      body += chunk.toString('utf8')
+    })
+    req.on('end', () => {
+      requests.push({ headers: req.headers as Record<string, unknown>, body })
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      const delay = opts.delayMs ?? 0
+      let i = 0
+      const emit = (): void => {
+        if (i < opts.chunks.length) {
+          res.write(
+            `data: ${JSON.stringify({ choices: [{ delta: { content: opts.chunks[i++] } }] })}
+
+`,
+          )
+          setTimeout(emit, delay)
+          return
+        }
+        if (opts.hang) return // 模拟慢速生成：不发结束，等客户端取消
+        if (opts.usage) res.write(`data: ${JSON.stringify({ choices: [], usage: opts.usage })}
+
+`)
+        if (opts.finishReason) {
+          res.write(
+            `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: opts.finishReason }] })}
+
+`,
+          )
+        }
+        res.write('data: [DONE]\n\n')
+        res.end()
+      }
+      emit()
+    })
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const port = (server.address() as { port: number }).port
+  return {
+    url: `http://127.0.0.1:${port}`,
+    requests,
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.closeAllConnections?.()
+        server.close(() => resolve())
+      }),
+  }
+}
+
 class TestClient {
   readonly child: ChildProcessWithoutNullStreams
   private readonly decoder = new FrameDecoder()
@@ -55,6 +119,13 @@ class TestClient {
 
   get stderr(): string {
     return this.stderrChunks.join('')
+  }
+
+  /** 已经收到的 event 通知（断言"推出了什么"时直接查账，不用按顺序抓） */
+  events(): Json[] {
+    return this.inbox
+      .filter((m) => m['method'] === Methods.event && m['params'] != null)
+      .map((m) => m['params'] as Json)
   }
 
   private wake(): void {
@@ -206,70 +277,131 @@ describe('Core 端到端', () => {
     expect((res['error'] as Json)['code']).toBe(-32602)
   })
 
-  it('一轮完整往返：壳 → Core → 壳(fs/stat) → Core → 事件流', async () => {
-    const c = makeClient()
-    await c.request(Methods.initialize, INIT_PARAMS)
-
-    const created = await c.request(Methods.sessionCreate, { mode: 'act' })
-    const sessionId = (created['result'] as Json)['sessionId'] as string
-    expect(sessionId).toBeTruthy()
-
-    const prompted = await c.request(Methods.sessionPrompt, {
-      sessionId,
-      text: 'M0 冒烟',
-      context: [],
-    })
-    const turnId = (prompted['result'] as Json)['turnId'] as string
-    expect(turnId).toBeTruthy()
-
-    // 关键断言：Core 没有自己去 stat 文件，而是反向请求壳
-    const editorReq = await c.expectMessage(
-      (m) => m['method'] === Methods.requestEditor,
-      'request/editor 反向调用',
-    )
-    const op = editorReq['params'] as Json
-    expect(op['op']).toBe('fs/stat')
-    expect(op['path']).toBe(WORKSPACE_ROOT)
-
-    // 壳回复后，Core 应当继续跑完并结束该轮
-    c.respond(editorReq['id'], {
-      exists: true,
-      isFile: false,
-      isDirectory: true,
-    })
-
-    const end = await c.expectMessage(
-      (m) => m['params'] != null && (m['params'] as Json)['type'] === 'turnEnd',
-      'turnEnd 事件',
-    )
-    expect((end['params'] as Json)['stopReason']).toBe('endTurn')
-    expect((end['params'] as Json)['turnId']).toBe(turnId)
-  })
-
-  it('壳拒绝反向调用时，该轮以 error 事件收场而不是挂死', async () => {
+  it('没配模型时给出可执行的错误，而不是静默失败', async () => {
     const c = makeClient()
     await c.request(Methods.initialize, INIT_PARAMS)
     const created = await c.request(Methods.sessionCreate, {})
-    const sessionId = (created['result'] as Json)['sessionId'] as string
-    await c.request(Methods.sessionPrompt, { sessionId, text: 'x' })
+    // 如实汇报"没有模型"，不能假装已经选好
+    expect((created['result'] as Json)['model']).toBe('none')
 
-    const editorReq = await c.expectMessage(
-      (m) => m['method'] === Methods.requestEditor,
-      'request/editor',
-    )
-    c.respondError(editorReq['id'], -32001, 'fs/stat 不受支持')
+    const sessionId = (created['result'] as Json)['sessionId'] as string
+    await c.request(Methods.sessionPrompt, { sessionId, text: '你好' })
 
     const errEvt = await c.expectMessage(
       (m) => m['params'] != null && (m['params'] as Json)['type'] === 'error',
       'error 事件',
     )
-    expect(String((errEvt['params'] as Json)['detail'])).toContain('fs/stat')
+    const p = errEvt['params'] as Json
+    expect(p['code']).toBe('PROVIDER_AUTH')
+    expect(String(p['hint'])).toContain('API Key')
 
     const end = await c.expectMessage(
       (m) => m['params'] != null && (m['params'] as Json)['type'] === 'turnEnd',
       'turnEnd',
     )
     expect((end['params'] as Json)['stopReason']).toBe('error')
+  })
+
+  it('配好端点后真流式：configure → probe → prompt → 分块文本 → usage → turnEnd', async () => {
+    const model = await startMockModel({
+      chunks: ['你', '好', '，世界'],
+      usage: { prompt_tokens: 30, completion_tokens: 3, prompt_cache_hit_tokens: 10 },
+      finishReason: 'stop',
+    })
+    try {
+      const c = makeClient()
+      await c.request(Methods.initialize, INIT_PARAMS)
+
+      const configured = await c.request(Methods.providerConfigure, {
+        provider: 'openai-compatible',
+        baseUrl: model.url,
+        apiKey: 'sk-e2e-test',
+        model: 'mock-coder',
+      })
+      expect((configured['result'] as Json)['ok']).toBe(true)
+
+      const probed = await c.request(Methods.providerProbe, {})
+      expect((probed['result'] as Json)['ok']).toBe(true)
+      // 探针只要 1 个 token，但端点是否听话不由我们决定：断言"拿回了文本"，
+      // 而不是断言某个具体长度（假模型不遵守 max_tokens）
+      expect(String((probed['result'] as Json)['reply']).length).toBeGreaterThan(0)
+      const probeBody = JSON.parse(model.requests.at(-1)!.body) as Json
+      expect(probeBody['max_tokens']).toBe(1)
+
+      const created = await c.request(Methods.sessionCreate, {})
+      expect((created['result'] as Json)['model']).toBe('mock-coder')
+      const sessionId = (created['result'] as Json)['sessionId'] as string
+
+      await c.request(Methods.sessionPrompt, { sessionId, text: '打个招呼' })
+      const end = await c.expectMessage(
+        (m) => m['params'] != null && (m['params'] as Json)['type'] === 'turnEnd',
+        'turnEnd',
+      )
+      expect((end['params'] as Json)['stopReason']).toBe('endTurn')
+
+      // 正文是一块块推出来的，不是最后一次性给——这是"流式"的字面含义
+      const texts = c
+        .events()
+        .filter((e) => e['type'] === 'text')
+        .map((e) => String(e['part']))
+      expect(texts.join('')).toBe('你好，世界')
+      expect(texts.length).toBeGreaterThan(1)
+
+      const usage = c.events().find((e) => e['type'] === 'tokenUsage')
+      expect(usage?.['input']).toBe(30)
+      expect(usage?.['output']).toBe(3)
+      expect(usage?.['cacheRead']).toBe(10)
+      // 自建模型没有价格表：宁可给 undefined（显示"未知"），也不要编一个 0
+      expect(usage?.['costUsd']).toBeUndefined()
+
+      // 发出去的请求本身也要对：鉴权头 + 系统提示 + 用户消息
+      const sent = model.requests.at(-1)
+      expect(sent?.headers['authorization']).toBe('Bearer sk-e2e-test')
+      const body = JSON.parse(sent!.body) as { model: string; messages: Array<{ role: string; content: string }> }
+      expect(body.model).toBe('mock-coder')
+      expect(body.messages[0]?.role).toBe('system')
+      expect(body.messages.at(-1)?.content).toBe('打个招呼')
+    } finally {
+      await model.close()
+    }
+  })
+
+  it('取消真能中断进行中的流，并以 cancelled 收场', async () => {
+    const model = await startMockModel({ chunks: ['第一块', '第二块'], delayMs: 400, hang: true })
+    try {
+      const c = makeClient()
+      await c.request(Methods.initialize, INIT_PARAMS)
+      await c.request(Methods.providerConfigure, {
+        provider: 'openai-compatible',
+        baseUrl: model.url,
+        apiKey: 'k',
+        model: 'slow-model',
+      })
+      const created = await c.request(Methods.sessionCreate, {})
+      const sessionId = (created['result'] as Json)['sessionId'] as string
+      const prompted = await c.request(Methods.sessionPrompt, { sessionId, text: '慢一点' })
+      const turnId = (prompted['result'] as Json)['turnId'] as string
+
+      // 等到第一块文本真的到了，再取消——否则测的是"取消一个还没开始的请求"
+      await c.expectMessage(
+        (m) =>
+          m['params'] != null &&
+          (m['params'] as Json)['type'] === 'text' &&
+          String((m['params'] as Json)['part']).includes('第一块'),
+        '第一块文本',
+      )
+
+      const cancelled = await c.request(Methods.sessionCancel, { sessionId, turnId })
+      expect((cancelled['result'] as Json)['cancelled']).toBe(true)
+
+      const end = await c.expectMessage(
+        (m) => m['params'] != null && (m['params'] as Json)['type'] === 'turnEnd',
+        'turnEnd',
+      )
+      expect((end['params'] as Json)['stopReason']).toBe('cancelled')
+    } finally {
+      await model.close()
+    }
   })
 
   it('stdout 只承载协议帧，日志必须全在 stderr', async () => {

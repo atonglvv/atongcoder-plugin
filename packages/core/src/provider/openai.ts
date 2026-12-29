@@ -1,0 +1,261 @@
+// OpenAI 兼容 /chat/completions 的流式客户端。
+//
+// 只做一件事：把 SSE 流翻译成我们的增量块。业务策略（重试、降级、成本）不在这里。
+//
+// 用全局 fetch 而不是 http 库：Core 禁止 node:net，而 fetch 在 Bun 与 Node 21 都是内建，
+// 编译进单二进制后也不需要额外依赖。跨平台差异（代理、TLS、证书链）由运行时负责——
+// 这是 M1 押的注，必须用真机验证来兑现，不能只在 macOS 上跑过就宣布"支持"。
+
+import type { ErrorCode } from '@vibecoding/protocol'
+
+import { chatCompletionsUrl } from './catalog.js'
+import { SseParser } from './sse.js'
+
+export interface ChatMessage {
+  role: 'system' | 'user' | 'assistant'
+  content: string
+}
+
+export interface Usage {
+  input: number
+  output: number
+  cacheRead: number
+}
+
+export interface StreamChunk {
+  /** 正文增量（可能为空串：某些块只带 usage 或 finish_reason） */
+  text?: string
+  /** 思考链增量（DeepSeek reasoner 的 reasoning_content） */
+  reasoning?: string
+  /** 结束原因，通常是 'stop' / 'length' */
+  finishReason?: string
+  usage?: Usage
+  /** 收到 [DONE] */
+  done?: boolean
+}
+
+export class ProviderError extends Error {
+  constructor(
+    readonly code: ErrorCode,
+    readonly retryable: boolean,
+    message: string,
+    readonly hint?: string,
+  ) {
+    super(message)
+    this.name = 'ProviderError'
+  }
+}
+
+export interface StreamOptions {
+  baseUrl: string
+  apiKey: string
+  model: string
+  messages: ChatMessage[]
+  signal?: AbortSignal
+  maxTokens?: number
+  temperature?: number
+  /** 让服务端在最后一个块里带 usage；DeepSeek/OpenAI 都支持，不支持的端点会忽略 */
+  includeUsage?: boolean
+}
+
+/** 发起一次流式对话，逐个产出增量。异常一律转成 ProviderError（带错误码）。 */
+export async function* streamChat(opts: StreamOptions): AsyncGenerator<StreamChunk> {
+  const body: Record<string, unknown> = {
+    model: opts.model,
+    messages: opts.messages,
+    stream: true,
+  }
+  if (opts.maxTokens !== undefined) body.max_tokens = opts.maxTokens
+  if (opts.temperature !== undefined) body.temperature = opts.temperature
+  if (opts.includeUsage !== false) body.stream_options = { include_usage: true }
+
+  let res: Response
+  try {
+    res = await fetch(chatCompletionsUrl(opts.baseUrl), {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        accept: 'text/event-stream',
+        ...(opts.apiKey ? { authorization: `Bearer ${opts.apiKey}` } : {}),
+      },
+      body: JSON.stringify(body),
+      signal: opts.signal,
+    })
+  } catch (err) {
+    // 网络层失败：离线、DNS、证书、被代理拦。全部是可重试的，但要让人看懂发生了什么
+    const msg = errText(err)
+    if (isAbort(err)) throw new ProviderError('CANCELLED', false, '请求已取消')
+    throw new ProviderError(
+      'PROVIDER_UNAVAILABLE',
+      true,
+      `无法连接模型端点：${msg}`,
+      '检查网络/代理设置，或确认 baseUrl 是否可达',
+    )
+  }
+
+  if (!res.ok) {
+    throw await httpError(res)
+  }
+  if (!res.body) {
+    throw new ProviderError('PROVIDER_UNAVAILABLE', true, '端点返回了空响应体')
+  }
+
+  yield* readStream(res.body)
+}
+
+async function* readStream(body: ReadableStream<Uint8Array>): AsyncGenerator<StreamChunk> {
+  const parser = new SseParser()
+  const decoder = new TextDecoder()
+  const reader = body.getReader()
+  let sawDone = false
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      const text = decoder.decode(value, { stream: true })
+      for (const ev of parser.push(text)) {
+        const chunk = parseEvent(ev.data)
+        if (chunk === null) continue
+        if (chunk.done) {
+          sawDone = true
+          yield chunk
+          return
+        }
+        yield chunk
+      }
+    }
+    // 有些端点不发 [DONE] 就断流，补一次 flush 免得丢掉最后一条
+    const tail = decoder.decode()
+    if (tail) {
+      for (const ev of parser.push(tail)) {
+        const chunk = parseEvent(ev.data)
+        if (chunk && !chunk.done) yield chunk
+      }
+    }
+    for (const ev of parser.flush()) {
+      const chunk = parseEvent(ev.data)
+      if (chunk && !chunk.done) yield chunk
+    }
+    void sawDone
+  } catch (err) {
+    // 取消时 fetch body 会抛 AbortError；必须翻译成 CANCELLED，
+    // 否则上层只能看到一个裸 DOMException，不知道该不该重试
+    if (isAbort(err)) throw new ProviderError('CANCELLED', false, '请求已取消')
+    throw err
+  } finally {
+    // 提前退出（取消 / 出错）时必须释放底层连接，否则 socket 会挂到进程退出
+    void reader.cancel().catch(() => {})
+  }
+}
+
+function parseEvent(data: string): StreamChunk | null {
+  if (data === '[DONE]') return { done: true }
+  if (data.trim() === '') return null
+
+  let json: unknown
+  try {
+    json = JSON.parse(data)
+  } catch {
+    // 心跳或厂家自定义的非 JSON 事件：忽略而不是崩掉整条流
+    return null
+  }
+  const obj = json as Record<string, unknown>
+
+  const chunk: StreamChunk = {}
+  const choices = obj.choices
+  if (Array.isArray(choices) && choices.length > 0) {
+    const choice = choices[0] as Record<string, unknown>
+    const delta = (choice.delta ?? {}) as Record<string, unknown>
+    if (typeof delta.content === 'string' && delta.content !== '') chunk.text = delta.content
+    if (typeof delta.reasoning_content === 'string' && delta.reasoning_content !== '') {
+      chunk.reasoning = delta.reasoning_content
+    }
+    if (typeof choice.finish_reason === 'string') chunk.finishReason = choice.finish_reason
+  }
+
+  const usage = obj.usage as Record<string, unknown> | undefined
+  if (usage && typeof usage === 'object') {
+    chunk.usage = {
+      input: num(usage.prompt_tokens),
+      output: num(usage.completion_tokens),
+      // DeepSeek 用它报"缓存命中"，OpenAI 用 prompt_tokens_details.cached_tokens
+      cacheRead: num(usage.prompt_cache_hit_tokens) ||
+        num((usage.prompt_tokens_details as Record<string, unknown> | undefined)?.cached_tokens),
+    }
+  }
+
+  if (Object.keys(chunk).length === 0) return null
+  return chunk
+}
+
+async function httpError(res: Response): Promise<ProviderError> {
+  const detail = await safeBody(res)
+  const code = mapStatus(res.status, detail)
+
+  if (code === 'PROVIDER_AUTH') {
+    return new ProviderError(
+      code,
+      false,
+      `鉴权失败（HTTP ${res.status}）：${detail}`,
+      '检查 API Key 是否有效/是否填错端点。密钥只存在内存里，改完重新配置即可',
+    )
+  }
+  if (code === 'PROVIDER_RATE_LIMIT') {
+    const retryAfter = res.headers.get('retry-after')
+    return new ProviderError(
+      code,
+      true,
+      `被限流（HTTP ${res.status}）：${detail}`,
+      retryAfter ? `服务端建议 ${retryAfter}s 后重试` : '稍后重试，或换更小的模型',
+    )
+  }
+  if (code === 'PROVIDER_CONTEXT_OVERFLOW') {
+    return new ProviderError(
+      code,
+      false,
+      `上下文超长：${detail}`,
+      '缩短上下文（少带文件/少带历史），或换上下文更大的模型',
+    )
+  }
+  return new ProviderError(
+    code,
+    res.status >= 500,
+    `模型端点返回 HTTP ${res.status}：${detail}`,
+  )
+}
+
+function mapStatus(status: number, detail: string): ErrorCode {
+  if (status === 401 || status === 403) return 'PROVIDER_AUTH'
+  if (status === 429) return 'PROVIDER_RATE_LIMIT'
+  if (status === 408 || status === 504 || status >= 500) return 'PROVIDER_UNAVAILABLE'
+  if (status === 400 && /context|token|too long|maximum/i.test(detail)) {
+    return 'PROVIDER_CONTEXT_OVERFLOW'
+  }
+  return 'PROVIDER_UNAVAILABLE'
+}
+
+async function safeBody(res: Response): Promise<string> {
+  try {
+    const text = await res.text()
+    // 错误体可能很长（带整段请求回显），截断，别把日志塞爆
+    return text.length > 600 ? `${text.slice(0, 600)}…` : text
+  } catch {
+    return '<无法读取响应体>'
+  }
+}
+
+function num(v: unknown): number {
+  return typeof v === 'number' && Number.isFinite(v) ? v : 0
+}
+
+function errText(err: unknown): string {
+  const e = err as { message?: string; cause?: { message?: string; code?: string } }
+  const cause = e.cause?.message ?? e.cause?.code
+  return cause ? `${e.message ?? 'fetch 失败'}（${cause}）` : (e.message ?? String(err))
+}
+
+export function isAbort(err: unknown): boolean {
+  const e = err as { name?: string; code?: string }
+  return e?.name === 'AbortError' || e?.code === 'ABORT_ERR'
+}
