@@ -6,7 +6,9 @@
     <description><![CDATA[
         代码 vibecoding 助手（JetBrains 壳）。
         <br/>
-        M0 骨架：与 Core 建立双向 JSON-RPC 通道，验证两端协议一致。
+        与 Core 建立双向 JSON-RPC 通道，接入 OpenAI 兼容模型端点（默认 DeepSeek）。
+        <br/>
+        API Key 保存在系统钥匙串，不写入配置文件。
     ]]></description>
 
     <!-- 只依赖平台模块，不依赖 Ultimate 专有能力，保证 Community 版可用 -->
@@ -18,5 +20,14 @@
                 anchor="right"
                 icon="AllIcons.Toolwindows.ToolWindowMessages"
                 factoryClass="dev.vibecoding.jetbrains.VibecodingToolWindowFactory"/>
+
+        <!-- 设置项（端点/模型）走标准持久化，落在 vibecoding.xml；
+             API Key 不进这里，它在系统钥匙串（见 ApiKeyStore） -->
+        <applicationService serviceImplementation="dev.vibecoding.jetbrains.ProviderSettings"/>
+
+        <applicationConfigurable parentId="tools"
+                                 id="dev.vibecoding.settings"
+                                 displayName="Vibecoding"
+                                 instance="dev.vibecoding.jetbrains.VibecodingConfigurable"/>
     </extensions>
 </idea-plugin>

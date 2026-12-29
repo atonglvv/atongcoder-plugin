@@ -96,7 +96,10 @@ vibecoding/
 | 改模型请求/流式解析 | `packages/core/src/provider/openai.ts` + `sse.ts` | `sse.ts` 有按字节切分的穷举测试，改它必须让那些测试继续绿 |
 | 改错误码映射 | `packages/core/src/provider/openai.ts` 的 `mapStatus()` | 同步 `docs/as-built/protocol-reference.md` §7.5 表 |
 | 改上下文怎么变成 prompt | `packages/core/src/prompt.ts` | 会同时影响历史消息语义（M1 全量重放） |
-| 改壳怎么拿密钥 | `extensions/vscode/src/providerSettings.ts` | 密钥只进 SecretStorage，永不进设置文件 |
+| 改壳怎么拿密钥（VS Code） | `extensions/vscode/src/providerSettings.ts` | 密钥只进 SecretStorage，永不进设置文件 |
+| 改壳怎么拿密钥（JetBrains） | `ProviderSettings.kt` 的 `ApiKeyStore` | 同上；钥匙串是 PasswordSafe。两端的"该不该下发"判断必须一致 |
+| 改 JetBrains 设置界面 | `VibecodingConfigurable.kt` | 密钥框永不回显已存值；留空 = 不修改 |
+| 校验 JetBrains provider 配置逻辑 | `pnpm check:jb`（`tools/ProviderConfigCheck.kt`） | 纯逻辑用 kotlinc 跑，不需要启 IDE |
 | 改 VS Code 面板 UI | `extensions/vscode/src/chatPanel.ts` | 别把 Agent 逻辑塞进壳 |
 | 改 IDEA 面板 | `ChatPanel.kt` | JCEF 里是 HTML 字符串 |
 | 实现 JetBrains 写入 | 必须走 PSI + `WriteCommandAction` | 直接落盘会毁 undo 栈 |

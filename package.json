@@ -24,6 +24,7 @@
     "release:manifest": "node scripts/release-manifest.mjs",
     "release:verify": "node scripts/verify-release.mjs",
     "sign:artifacts": "node scripts/sign-artifacts.mjs",
-    "provider:live": "node scripts/verify-live-provider.mjs"
+    "provider:live": "node scripts/verify-live-provider.mjs",
+    "check:jb": "bash scripts/check-kotlin.sh && bash scripts/check-provider-config.sh"
   }
 }

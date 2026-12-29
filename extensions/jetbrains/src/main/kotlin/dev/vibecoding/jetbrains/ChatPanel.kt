@@ -116,6 +116,10 @@ class ChatPanelView(private val project: Project) : Disposable {
                     pushStatus("error", err)
                     return
                 }
+                // 配置下发失败不阻断：让用户仍然能发 prompt，由 Core 报出可执行的错误
+                ProviderBootstrap.apply(connection) { line -> log.info(line) }?.let { why ->
+                    pushStatus("error", why)
+                }
                 val created = connection.request(
                     "session/create",
                     mapper.createObjectNode().put("mode", "act"),
@@ -186,9 +190,9 @@ class ChatPanelView(private val project: Project) : Disposable {
 </style>
 </head>
 <body>
-  <div id="log"><div class="status">M0 骨架：协议已通，模型尚未接入。</div></div>
+  <div id="log"><div class="status">已接入模型（OpenAI 兼容）。首次使用请在 Settings &gt; Tools &gt; Vibecoding 里填写 API Key。</div></div>
   <div id="composer">
-    <textarea id="input" placeholder="描述你想让 Agent 做的事（M0 只验证链路）"></textarea>
+    <textarea id="input" placeholder="描述你想让 Agent 做的事"></textarea>
     <button id="send">发送</button>
   </div>
 <script>
@@ -206,7 +210,12 @@ class ChatPanelView(private val project: Project) : Disposable {
   window.__vibecodingEvent = function (evt) {
     if (evt.type === 'text') line(evt.part);
     else if (evt.type === 'toolCall') line(evt.tool + '(' + evt.argsPreview + ') ' + evt.status, 'tool');
-    else if (evt.type === 'error') line('错误 [' + evt.code + '] ' + evt.detail, 'status error');
+    else if (evt.type === 'error') {
+      var text = '错误 [' + evt.code + '] ' + evt.detail;
+      // hint 是"下一步该怎么办"，比错误码本身更有用，不能吞掉
+      if (evt.hint) text += '\n  → ' + evt.hint;
+      line(text, 'status error');
+    }
     else if (evt.type === 'turnEnd') line('— 本轮结束（' + evt.stopReason + '）—', 'status');
     else if (evt.type === 'indexStatus' && evt.message) line('索引：' + evt.message, 'status');
   };

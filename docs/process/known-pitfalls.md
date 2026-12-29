@@ -364,3 +364,20 @@ HTTP **402** + `insufficient_balance_error`——这个码我们没写映射，�
 `.cache/deepseek.key` 是本机放 key 的约定位置（`.cache/` 与 `*.key` 都在 .gitignore 里），
 脚本优先读 `DEEPSEEK_API_KEY`。这两个来源都不会进仓库，也不会出现在脚本输出里——
 脚本对它的所有输出都过一遍字符串替换。
+
+## 2.20 JetBrains 插件开发里两个反复出现的自欺
+
+**其一：`compileKotlin UP-TO-DATE`。** 加完新文件跑 `gradlew buildPlugin`，任务是
+`UP-TO-DATE`、`BUILD SUCCESSFUL`，看起来"改完了"——但如果源文件时间戳没变（或上一次
+构建中途被打断），编译产物可能就是旧的。验证办法是直接查产物：
+`find build/classes -name 'Xxx.class'` 与 `unzip -l …zip | grep bin/`。
+**看任务状态不算验证，看产物才算。**
+
+**其二：`kotlinc` 编译通过 ≠ 独立 java 能跑。** `ProviderConfigCheck` 第一次运行抛
+`NoClassDefFoundError: kotlin/collections/CollectionsKt`——kotlinc 编译时自带 stdlib，
+裸 `java -cp` 不带。运行时要把 `kotlinc/lib/kotlin-stdlib.jar` 也放进 classpath。
+
+另外，`gradle --offline` 能跑 `buildPlugin` / `verifyPluginStructure`（会校验 plugin.xml
+里的 service/configurable 声明与类是否真的在产物里），这两条是"没网也能做的部分验证"。
+但它们**不启动 IDE**，所以钥匙串读写、设置页渲染、配置是否真的下发到 Core，仍然是
+未验证状态——不要拿"BUILD SUCCESSFUL"当"插件能用"。

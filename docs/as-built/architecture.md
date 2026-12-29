@@ -73,7 +73,7 @@ Core 里**没有 fs、没有 child_process**（`plain:check` 强制）。它要�
 | `packages/protocol` | 帧编解码、zod schema、枚举、方法名、错误码 | 任何 I/O、任何业务逻辑（纯数据） |
 | `packages/core` | 帧收发、方法分发、会话记账、能力声明、编辑器网关、**provider 抽象与 OpenAI 兼容流式客户端**（增量 SSE 解析、错误码映射、取消） | 密钥持久化（无 fs 权限，刻意做不到）、工具执行、索引、checkpoint |
 | `extensions/vscode` | 启动 Core、握手、`fs/*` 与 `open/show` 实现、Webview 面板、冒烟测试、**从设置 + SecretStorage 取 provider 配置并下发** | Agent 逻辑（不放在壳里）、密钥落盘到设置文件（只进钥匙串） |
-| `extensions/jetbrains` | JCEF 面板、启动 Core、握手、`fs/stat`、`fs/read` | `fs/write`（返回 `-32001`）、`terminal/run`（同上）、**provider 配置下发（尚未实现）** |
+| `extensions/jetbrains` | JCEF 面板、启动 Core、握手、`fs/stat`、`fs/read`、**设置页 + 钥匙串 + provider 配置下发** | `fs/write`（返回 `-32001`）、`terminal/run`（同上） |
 
 JetBrains 侧故意不实现写入：写入必须走 PSI + `WriteCommandAction` 才能进 undo 栈，
 偷偷落盘会毁掉用户的撤销历史。宁可明确报错，也不做半吊子实现。

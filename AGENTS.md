@@ -82,6 +82,7 @@ Gradle 跑不动时（沙箱/网络受限）：`scripts/check-kotlin.sh` 用 IDE
 | `request/editor`: VS Code `fs/read` `fs/write` `fs/stat` `fs/previewDiff` `open/show` | ✅ |
 | `request/editor`: JetBrains `fs/stat` `fs/read` | ✅ |
 | `request/editor`: JetBrains `fs/write` `terminal/run` | ❌ 返回 `-32001`（**刻意**：需 PSI 才能进 undo 栈） |
+| JetBrains 侧 provider 配置 | ✅ 设置页（端点/模型）+ 钥匙串（API Key）+ 握手后下发；**未在真机上点过**，逻辑有 `pnpm check:jb` 守着 |
 | 模型调用 | ✅ OpenAI 兼容（DeepSeek 为默认目录项）；真密钥往返未验证 |
 | Agent 循环 / 工具层 / checkpoint / 索引 | ❌ 完全没有 |
 

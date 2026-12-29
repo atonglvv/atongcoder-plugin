@@ -34,6 +34,7 @@ pnpm verify          # = typecheck + build + plain:check + 所有测试 + VS Cod
 | 集成：Core 端到端 | `packages/core/test/e2e.test.ts` | 13 | 真实 spawn 子进程后的完整协议行为，含真流式往返与取消中断 |
 | 契约：零原生模块 | `packages/core/scripts/check-plain.ts` | 规则集 | Core 里没有 fs/child_process/IDE API 依赖 |
 | 冒烟：壳链路 | `extensions/vscode/test/smoke.mjs` | 1 条链路 | 壳取设置+密钥 → 下发 provider 配置 → 真流式 SSE → 事件到 webview |
+| 逻辑：JetBrains 配置判定 | `extensions/jetbrains/tools/ProviderConfigCheck.kt`（`pnpm check:jb`） | 14 | 没 key 该不该下发、apiKey 省略 vs 空串、未知 provider 回落（kotlinc 直跑） |
 | 分发：真实二进制 | `scripts/probe-binary.mjs` | 每平台 1 次 | 编译产物**在目标平台**能启动、应答、并完成一次真模型往返 |
 
 第 6 层是关键：`bun build --compile` 成功 ≠ 目标机能跑。交叉编译只保证产物生成，
@@ -48,6 +49,13 @@ pnpm verify          # = typecheck + build + plain:check + 所有测试 + VS Cod
 让二进制真的发 HTTP、解流、拿 usage）。第二段是为了在**编译后的运行时**里验证
 fetch/SSE，因为 Node 里绿不代表 Bun 产物里也绿。已知证据：darwin-arm64、darwin-x64
 通过（2026-12-29）；Windows/Linux 由 CI 跑同一脚本，**结果尚未人工确认过**。
+
+### JetBrains 侧为什么用"能直跑的纯逻辑"补测试
+
+Kotlin 侧没有单测框架（引入 JUnit + 平台测试框架的成本远高于一个界面 4 个字段的收益）。
+所以把最容易被写错的判断——"该不该下发配置""apiKey 该省略还是发空串""未知 provider 怎么回落"
+——抽成不依赖 IDE API 的 `ProviderConfig`，再用 kotlinc 编译 `ProviderConfigCheck.kt` 直接跑。
+覆盖面限于纯逻辑；**设置页渲染、钥匙串读写、配置下发是否真的生效，仍只能靠真机手工验证**。
 
 ### Core e2e 覆盖的 13 条路径
 
