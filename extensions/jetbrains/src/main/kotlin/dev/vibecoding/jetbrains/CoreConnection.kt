@@ -320,27 +320,66 @@ class CoreConnection(
                 if (f.isFile) return f
             }
 
-            // 1) 插件自带 bin/
-            val fromPlugin = File(pluginRoot(), "bin/$name")
-            if (fromPlugin.isFile) return fromPlugin
+            // 1) 插件自带 bin/（安装形态：Core 与插件一起分发）
+            pluginRoot()?.let { root ->
+                val fromPlugin = File(root, "bin/$name")
+                if (fromPlugin.isFile) return fromPlugin
 
-            // 2) 开发期：monorepo 的 dist/core/
-            val fromRepo = File(pluginRoot(), "../../../dist/core/$name").canonicalFile
-            if (fromRepo.isFile) return fromRepo
+                // 2) 开发期：monorepo 的 dist/core/（从插件目录回溯三级到仓库根）
+                val fromRepo = File(root, "../../../dist/core/$name").canonicalFile
+                if (fromRepo.isFile) return fromRepo
+            }
 
             return null
         }
 
-        private fun pluginRoot(): File {
-            // 插件安装后本身就在 <plugins>/vibecoding 下
-            val prop = System.getProperty("vibecoding.pluginPath")
-            if (!prop.isNullOrBlank()) return File(prop)
-            return try {
-                val cls = Class.forName("com.intellij.openapi.application.PathManager")
-                val getPluginsPath = cls.getMethod("getPluginsPath")
-                File(getPluginsPath.invoke(null) as String, "vibecoding")
+        /**
+         * 插件根目录。
+         *
+         * 不能写死 `<plugins>/vibecoding`：安装目录名取自**构建工件的名字**
+         * （`buildPlugin` 产物是 `vibecoding-jetbrains/`，来自工程目录名），
+         * 与 `pluginName` 无关。写死会导致插件内 `bin/` 与 monorepo 回退两条路径
+         * 同时落空 —— 表现就是面板报「找不到 Core 可执行文件」，但二进制其实就在旁边的
+         * `dist/core/` 里。
+         *
+         * 可靠做法是从**自身 jar 的位置**反推：`<plugins>/<任意目录名>/lib/<x>.jar` → 上两级。
+         */
+        private fun pluginRoot(): File? {
+            System.getProperty("vibecoding.pluginPath")?.takeIf { it.isNotBlank() }?.let {
+                val f = File(it)
+                if (f.isDirectory) return f
+            }
+
+            // 从本类所在 jar 反推：…/lib/vibecoding-jetbrains-0.0.1.jar → …（插件根）
+            try {
+                val src = CoreConnection::class.java.protectionDomain?.codeSource?.location
+                if (src != null) {
+                    val jar = File(src.toURI())
+                    if (jar.isFile) {
+                        val libDir = jar.parentFile
+                        val root = libDir?.parentFile
+                        if (root != null && root.isDirectory) return root
+                    }
+                }
             } catch (_: Throwable) {
-                File(".")
+                // 落到下面的兜底
+            }
+
+            // 兜底：逐个目录找含本插件 jar 的那一层，再不行就用约定名
+            try {
+                val cls = Class.forName("com.intellij.openapi.application.PathManager")
+                val pluginsPath = cls.getMethod("getPluginsPath").invoke(null) as String
+                val pluginsDir = File(pluginsPath)
+                val marker = CoreConnection::class.java.protectionDomain?.codeSource?.location
+                if (marker != null) {
+                    val jarName = File(marker.toURI()).name
+                    pluginsDir.listFiles()?.forEach { dir ->
+                        if (File(dir, "lib/$jarName").isFile) return dir
+                    }
+                }
+                return File(pluginsDir, "vibecoding")
+            } catch (_: Throwable) {
+                return null
             }
         }
     }

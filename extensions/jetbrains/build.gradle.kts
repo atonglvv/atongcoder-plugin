@@ -7,6 +7,8 @@
 //
 // 构建前置：JDK 21（本机若只有 17，需要先装 21）
 
+import org.jetbrains.intellij.platform.gradle.tasks.InitializeIntelliJPlatformPluginTask
+
 plugins {
     id("java")
     // Kotlin 版本必须 ≥ 目标平台 jar 的编译版本，否则会报
@@ -61,6 +63,22 @@ intellijPlatform {
 }
 
 tasks {
+    // initializeIntelliJPlatformPlugin 会无条件去 Marketplace 查「本插件的最新版本」，
+    // 用于在版本号落后时打印提醒。这个查询在 2.20.1 里**没有开关能关掉**：
+    // selfUpdateCheck / offline 只影响后续的更新提示，管不到这次网络请求本身
+    // （见 InitializeIntelliJPlatformPluginTask.initialize() → checkPluginVersion()）。
+    //
+    // 后果：干净构建强依赖 plugins.jetbrains.com。国内网络或代理抖动时直接
+    // "java.net.SocketTimeoutException: Connect timed out"，整个 buildPlugin 失败。
+    // 而我们的插件还没发布，这个查询对我们永远没有实际价值。
+    //
+    // 直接把 latestPluginVersion 属性显式赋值：Gradle 属性一旦有显式值就不再回落到
+    // 背后的 ValueSource，网络查询因此完全不会发生。
+    withType<InitializeIntelliJPlatformPluginTask>().configureEach {
+        latestPluginVersion.set(providers.gradleProperty("pluginVersion").get())
+        selfUpdateCheck.set(false)
+    }
+
     compileKotlin {
         compilerOptions {
             // 显式声明，避免与 IDE 平台自带的 Kotlin stdlib 版本冲突
