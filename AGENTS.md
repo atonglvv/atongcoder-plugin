@@ -116,7 +116,11 @@ Gradle 跑不动时（沙箱/网络受限）：`scripts/check-kotlin.sh` 用 IDE
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:$HOME/.bun/bin:$PATH"
 ```
 
-- 只有 JDK 17 与 8，**没有 JDK 21**：Gradle 的 `jvmToolchain(21)` 会失败
+- JDK 21 已装（`/Library/Java/JavaVirtualMachines/jdk-21.jdk`，2026-12-29 补装）。
+  Gradle 必须用它：`export JAVA_HOME=$(/usr/libexec/java_home -v 21)`；IDEA 里还要把
+  `Settings → Gradle → Gradle JVM` 设成 21，否则会用自带 JBR 25 跑 `jvmToolchain(21)` 失败
+- Gradle 9.9.4 在 `/tmp/gradle-9.9.4`（**/tmp 会被清空**，建议跑一次
+  `gradle wrapper --gradle-version 9.9.4` 固定下来）
 - Gradle 在沙箱里会因 `~` 不可写而崩：设 `GRADLE_USER_HOME=<repo>/.cache/gradle-home`、`TMPDIR=<repo>/.cache/tmp`
 - 没有 `gh` CLI，**无法查询 CI 状态**；需要用户粘贴日志
 - macOS 无 `timeout` 命令；`ps` 在沙箱被拒
@@ -138,7 +142,10 @@ export PATH="$HOME/.local/bin:/opt/homebrew/bin:$HOME/.bun/bin:$PATH"
 
 ## 10. 已知高价值待办
 
-1. JetBrains 插件在真机 IDEA 里跑通（`./gradlew runIde`），验证加载与 JCEF 渲染
+1. ~~JetBrains 插件在真机 IDEA 里跑通~~ ✅ 2026-12-29 已完成（加载 + JCEF 渲染 +
+   双向链路全部真机验证，见 `docs/as-built/testing.md` §5.1）。**剩余**：`buildPlugin`
+   产物不含 Core 二进制，装完仍需 `-Dvibecoding.corePath`；要在打包时按当前平台把
+   Core 复制进 `bin/`（发布前必须）
 2. 建 TS ↔ Kotlin 协议 fixture 双向校验（防两端漂移）
 3. 修 VS Code `package` 脚本写死 `--target darwin-arm64`
 4. 二进制签名 / SHA256 校验 / VSIX 打包（发布前必须）

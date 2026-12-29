@@ -76,13 +76,71 @@
 ### 2.7 Gradle 不接受 IDEA 自带的 JDK 25
 
 **症状**：用 JBR 25 跑 Gradle 8.14 失败。
-**解法**：显式 `JAVA_HOME` 指向 JDK 17（解析阶段可用），真正编译需要 JDK 21 工具链。
+**解法**：显式 `JAVA_HOME` 指向 JDK 21（`jvmToolchain(21)` 与 IntelliJ Platform 2026.1
+最低要求都是 21）。本机 2026-12-29 起已装 JDK 21（`/Library/Java/JavaVirtualMachines/jdk-21.jdk`），
+IDEA 侧还要在 `Settings → Gradle → Gradle JVM` 选它，否则会用自带的 JBR。
 
 ### 2.8 `brew install gradle` 静默什么都没装
 
 **症状**：命令退出码 0，`brew list` 里没有。
 **解法**：从 services.gradle.org 下 zip 解包。
 **教训**：在判断"装没装上"时别只看退出码，要验证 `which`/`list`。
+
+### 2.9 `initializeIntelliJPlatformPlugin` 在断网/代理抖动时超时，整个打包失败
+
+**症状**：
+
+```
+> Task :initializeIntellijPlatformPlugin
+Failed to query the value of task ':initializeIntellijPlatformPlugin' property 'latestPluginVersion'.
+Caused by: java.net.SocketTimeoutException: Connect timed out
+```
+
+命令行 `curl https://plugins.jetbrains.com` 却是 200，系统代理也是关闭的。
+
+**原因**：IntelliJ Platform Gradle Plugin 2.20.1 的 `initializeIntelliJPlatformPlugin`
+会**无条件**查 Marketplace 上「本插件的最新版本」，用来在版本号落后时打印提醒
+（`InitializeIntelliJPlatformPluginTask.initialize()` 第一句就是 `checkPluginVersion()`）。
+2.20.1 里 **没有开关能关掉这次查询**——`selfUpdateCheck` 与 `--offline` 只影响之后的
+更新提示逻辑，管不到 `checkPluginVersion()` 自己。于是干净构建强依赖外网，
+而我们的插件还没发布，这个查询永远没有实际价值。
+
+**解法**：在 `extensions/jetbrains/build.gradle.kts` 里显式给该属性赋值，
+Gradle 属性一旦有显式值就不再回落到背后的 `ValueSource`，网络请求因此不会发生：
+
+```kotlin
+withType<InitializeIntelliJPlatformPluginTask>().configureEach {
+    latestPluginVersion.set(providers.gradleProperty("pluginVersion").get())
+    selfUpdateCheck.set(false)
+}
+```
+
+验证方式：用死代理把网络掐掉再跑，任务仍 `BUILD SUCCESSFUL`
+（`GRADLE_OPTS="-Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=9" ... --rerun-tasks`）。
+
+**教训**：**构建不应该依赖"查最新版本"这类非必要网络请求**。看到
+`Failed to query the value of ... property` 这种报错，先怀疑该属性背后挂了远端
+`ValueSource`，而不是去查网络或代理——根源在构建脚本对外网的隐式依赖。
+
+### 2.10 面板报「找不到 Core 可执行文件」，但二进制就在旁边
+
+**症状**：插件装进真 IDEA 后面板报
+「找不到 Core 可执行文件。请在 Help > Edit Custom Properties 中设置 `-Dvibecoding.corePath=...`」，
+而 `dist/core/vibecoding-core-darwin-arm64` 明明存在。
+
+**原因**：`CoreConnection.pluginRoot()` 写死了 `<plugins>/vibecoding`。但 `buildPlugin`
+的产物顶层目录取的是**工程目录名** → 实际安装成 `<plugins>/vibecoding-jetbrains/`。
+于是「插件自带 `bin/`」与「monorepo `dist/core/` 回退」两条路径同时落空。
+
+**解法**：不猜目录名，从**自身 jar 的位置**反推：`…/<任意目录名>/lib/x.jar` → 上两级即插件根。
+另加一层兜底：遍历 plugins 目录找含同名 jar 的那一层。见
+`extensions/jetbrains/src/main/kotlin/dev/vibecoding/jetbrains/CoreConnection.kt` 的 `pluginRoot()`。
+
+**教训**：
+1. **任何"按目录名找自己"的逻辑都会在打包时失效**——目录名来自构建系统，不是你起的名字。
+   凡是要定位自身安装路径，都用 code source location，不要用约定字符串。
+2. 安装形态下「monorepo 回退路径」**永远不可能命中**（插件在 `~/Library/.../plugins/`，
+   仓库在别处）。发布形态必须是**二进制随插件打包进 `bin/`**，不能指望回退。
 
 ## 3. CI
 

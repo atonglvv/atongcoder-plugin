@@ -83,9 +83,21 @@ pnpm verify          # = typecheck + build + plain:check + 所有测试 + VS Cod
 
 ## 5. 目前证明不了的地方（诚实清单）
 
+### 5.1 已由真机验证关闭的缺口（2026-12-29）
+
+| 曾经证明不了的 | 现在的事实 | 怎么验的 |
+|---|---|---|
+| JetBrains 插件能否被真实 IDEA 加载 | ✅ 能。IDEA 2026.1.4 (IU-261.26222.65) 上用 `Install Plugin from Disk` 装上，**无需重启**即出现工具窗口（新装插件 + 只有 toolWindow 扩展点，2026 支持动态加载） | 手工安装 CI 同款 `buildPlugin` 产物 |
+| JCEF 面板能否渲染 | ✅ 能。深色主题、消息气泡、输入框、发送按钮正常 | 真机截图 |
+| 壳 → Core → 壳 的双向链路是否真成立 | ✅ 成立。发 prompt → Core 收下 → Core 反向 `request/editor` 调 `fs/stat` → 壳返回 → Core 发 `turnEnd` | 面板显示 "M0 骨架打通：壳 → Core → 壳 → Core" |
+
+**注意**：这三条仍然**不在 CI 覆盖范围内**——CI 只证明"能打出 zip"。
+上面是人工验证结论，改壳代码后必须重新手测，别把它当成回归保护。
+
+### 5.2 仍未覆盖
+
 | 缺口 | 影响 | 补法 |
 |---|---|---|
-| JetBrains 插件在真 IDEA 里能否加载、JCEF 面板能否渲染 | 用户装上后可能空白 | 真机 `./gradlew runIde` 或把 CI 的 zip 拖进 IDEA |
 | Kotlin 与 TS 的帧实现是否对等 | 协议漂移会在运行时才暴露 | 建 fixture 目录，两端各跑同一组报文（**待补，M1 前**） |
 | VS Code 扩展在真实窗口里的交互 | 冒烟只覆盖进程链路 | `F5` 手动测，见 README「在 VS Code 里手测」 |
 | Windows/macOS 上壳的 GUI 行为 | CI 只测 Core 二进制 | 真机手测 |
