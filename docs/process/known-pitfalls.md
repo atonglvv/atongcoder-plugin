@@ -193,6 +193,23 @@ INFO - #c.i.i.p.DynamicPlugins - Plugin dev.vibecoding loaded without restart in
 
 **结论：验证升级必须 `Cmd+Q` 完全退出再开，不能依赖热加载。**
 
+### 2.14 同版本号的插件包会被 IDEA「静默跳过」安装
+
+重打包同一个 `0.0.1` 的 zip 去 Install Plugin from Disk，IDE 可能直接判定
+"已安装同版本"，什么提示都没有，磁盘上的 jar **还是旧的**。用户以为装过了，
+于是反复看到一模一样的报错，白白怀疑代码。
+
+判断很简单，比时间戳就行：
+
+```bash
+md5 -q "$HOME/Library/Application Support/JetBrains/IntelliJIdea2026.1/plugins/vibecoding-jetbrains/lib/"*.jar \
+        extensions/jetbrains/build/libs/*.jar
+```
+
+**处置**：每次重新分发都把 `pluginVersion`（`gradle.properties`）升一格。
+壳的构建号与 Core 版本解耦——跨壳不兼容由 `PROTOCOL_VERSION` 协商，
+所以壳可以独立升号。
+
 ## 3. CI
 
 ### 3.1 `smoke-binary` 报 `Cannot find module '.../scripts/probe-binary.mjs'`
