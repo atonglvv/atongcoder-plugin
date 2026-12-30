@@ -155,8 +155,9 @@ pnpm run probe dist/core/vibecoding-core-darwin-arm64
 |---|---|---|
 | 帧格式（含逐字节半包、多字节字符、超长帧防护） | ✅ 10 项测试通过 | `packages/protocol/src/framing.test.ts` |
 | 协议契约 fixture | ✅ 27 项测试通过 | `packages/protocol/src/fixtures.test.ts` |
-| Core 端到端（握手 / 会话 / 反向调用 / 工具循环 / 错误路径 / 退出） | ✅ 22 项测试通过 | `packages/core/test/e2e.test.ts` |
+| Core 端到端（握手 / 会话 / 反向调用 / 工具循环 / 错误路径 / 退出） | ✅ 23 项测试通过 | `packages/core/test/e2e.test.ts` |
 | 代码索引 L1（切分 / BM25 / 符号表 / 增量 / 截断） | ✅ 23 项测试通过 | `packages/core/test/index.test.ts` |
+| 诊断回灌（`get_diagnostics` + 写完自动补查） | ✅ Core 7 例 + 两端壳 12/11 例逻辑测试；**真 IDE 未验证** | `packages/core/test/tools.test.ts`、`extensions/vscode/test/diagnostics.test.mjs`、`extensions/jetbrains/tools/DiagnosticsCheck.kt` |
 | Core 二进制自检 | ✅ `--version` 正常，Mach-O arm64，133MB | `dist/core/vibecoding-core-darwin-arm64` |
 | VS Code 壳全链路 | ✅ 无头冒烟通过，退出码 0，无孤儿进程 | `extensions/vscode/test/smoke.mjs` |
 | Core 零原生模块护栏 | ✅ 通过 | `pnpm plain:check` |

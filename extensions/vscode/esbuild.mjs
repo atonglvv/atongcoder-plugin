@@ -13,10 +13,11 @@ const watch = process.argv.includes('--watch')
  *   out/fileOps.cjs    —— 列目录/检索的可测试单元，用 node --test 直接测逻辑本身
  *                          （它只 import 类型，运行时零依赖）
  *   out/approval.cjs   —— 审批决策的纯逻辑，同样直接测
+ *   out/diagnostics.cjs —— 诊断聚合的纯逻辑（等待窗口/跳过/截断），同样直接测
  */
 /** @type {import('esbuild').BuildOptions} */
 const options = {
-  entryPoints: ['src/extension.ts', 'src/fileOps.ts', 'src/approval.ts', 'src/checkpoints.ts'],
+  entryPoints: ['src/extension.ts', 'src/fileOps.ts', 'src/approval.ts', 'src/checkpoints.ts', 'src/diagnostics.ts'],
   bundle: true,
   outdir: 'out',
   // entryPoints 两个，outbase 保证输出 out/extension.cjs 与 out/fileOps.cjs

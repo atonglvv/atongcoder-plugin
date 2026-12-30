@@ -61,7 +61,7 @@ Core 里**没有 fs、没有 child_process**（`plain:check` 强制）。它要�
 | 侧 | 字段 | M0 真实值 |
 |---|---|---|
 | Core → 壳 | `streaming` / `checkpoint` / `mcpServer` / `semanticIndex` | 全部 `false`（M0 没有 provider、没有 checkpoint） |
-| 壳 → Core | `diffPreview` / `terminal` / `diagnostics` / `psiAwareEdit?` | VS Code：前三个 `true`；JetBrains：仅平台模块 |
+| 壳 → Core | `diffPreview` / `terminal` / `diagnostics` / `psiAwareEdit?` | VS Code：`diffPreview`/`terminal`/`diagnostics` 均 `true`；JetBrains：`diagnostics` 已 `true`，`diffPreview`/`terminal` 仍为 `false`。`diagnostics` 决定 Core 写完之后要不要自动回灌一次诊断 |
 
 为什么较真：能力位一旦说谎，上层就会去调用不存在的功能，最后表现为"某个按钮偶尔没反应"。
 测试里专门有一条断言"未实现的能力必须如实为 false"（`packages/core/test/e2e.test.ts`）。

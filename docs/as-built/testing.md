@@ -18,7 +18,7 @@ pnpm verify          # = typecheck + build + plain:check + 所有测试 + VS Cod
 | 1 | `pnpm typecheck` | 全仓 `tsc --noEmit`，严格模式 |
 | 2 | `pnpm build` | protocol → core → vscode 依次构建（**顺序不能反**） |
 | 3 | `pnpm plain:check` | Core 零原生模块护栏 |
-| 4 | `pnpm -r test` | protocol 37 项 + core 134 项 + VS Code 壳 34 项 |
+| 4 | `pnpm -r test` | protocol 37 项 + core 142 项 + VS Code 壳 46 项 |
 | 5 | `pnpm smoke` | VS Code 无头冒烟（真实起进程） |
 
 > 第 2 步的顺序是踩过的坑：`core` 依赖 `protocol/dist`，
@@ -32,13 +32,15 @@ pnpm verify          # = typecheck + build + plain:check + 所有测试 + VS Cod
 | 契约：协议 fixture | `packages/protocol/src/fixtures.test.ts` | 27 | 两端共用的帧样例可解析、错误用例被拒 |
 | 单元：SSE 解析 | `packages/core/test/sse.test.ts` | 7 | 任意切分下解析结果一致（含逐字节喂入、CRLF、多行 data、无尾空行） |
 | 单元：provider + 注册表 | `packages/core/test/provider.test.ts` | 17 | 真 HTTP 假端点上的流式/错误映射/取消；密钥三态与自建端点 |
-| 集成：Core 端到端 | `packages/core/test/e2e.test.ts` | 22 | 真实 spawn 子进程后的完整协议行为，含真流式往返、取消中断、工具循环与审批往返、`find_symbol` 建索引路径 |
+| 集成：Core 端到端 | `packages/core/test/e2e.test.ts` | 23 | 真实 spawn 子进程后的完整协议行为，含真流式往返、取消中断、工具循环与审批往返、`find_symbol` 建索引路径、`get_diagnostics` 与写完自动回灌 |
 | 单元：代码索引 | `packages/core/test/index.test.ts` | 23 | 标识符切分、BM25 排序与增量、符号切块行号、`CodeIndex` 构建/刷新/截断/进度 |
-| 单元：权限 / 审批往返 / 工具 / 回滚 | `packages/core/test/{permission,permission-broker,tools,checkpoint}.test.ts` | 31 / 6 / 20 / 8 | 路径逃逸与模式、审批超时拒绝、工具经壳执行与拒绝零 IPC、快照幂等 |
+| 单元：权限 / 审批往返 / 工具 / 回滚 | `packages/core/test/{permission,permission-broker,tools,checkpoint}.test.ts` | 31 / 6 / 27 / 8 | 路径逃逸与模式、审批超时拒绝、工具经壳执行与拒绝零 IPC、诊断过滤与截断、快照幂等 |
 | 契约：零原生模块 | `packages/core/scripts/check-plain.ts` | 规则集 | Core 里没有 fs/child_process/IDE API 依赖 |
 | 冒烟：壳链路 | `extensions/vscode/test/smoke.mjs` | 1 条链路 | 壳取设置+密钥 → 下发 provider 配置 → 真流式 SSE → 事件到 webview |
 | 逻辑：JetBrains 配置判定 | `extensions/jetbrains/tools/ProviderConfigCheck.kt`（`pnpm check:jb`） | 14 | 没 key 该不该下发、apiKey 省略 vs 空串、未知 provider 回落（kotlinc 直跑） |
 | 逻辑：JetBrains 文件枚举/检索/glob | `extensions/jetbrains/tools/FileOpsCheck.kt`（`pnpm check:jb`） | 20 | 真实临时目录上的递归、深度/条数上限、忽略规则、正则与非法正则、`**`/`*`/`?` glob 与截断 |
+| 逻辑：VS Code 诊断取数 | `extensions/vscode/test/diagnostics.test.mjs` | 12 | 假 host 上的严重级映射、1-based 行列、`code` 归一、排序与截断、打不开跳过不计 `analyzed` |
+| 逻辑：JetBrains 诊断换算 | `extensions/jetbrains/tools/DiagnosticsCheck.kt`（`bash scripts/check-diagnostics.sh`，也含在 `pnpm check:jb`） | 11 | 四级别映射与 `compareTo` 兜底、offset→1-based 行列、error 优先排序、`minSeverity` 过滤、截断边界、可选字段缺失不写 null |
 | 逻辑：JetBrains 写入与审批 | `extensions/jetbrains/tools/WritePlanCheck.kt`（`bash scripts/check-write-plan.sh`，也含在 `pnpm check:jb`） | 17 | 版本口径 `sha256:<hex>`/`missing`、乐观锁放行/冲突/新建、noChange、LF↔CRLF 与混合换行、diff 预览（改动/无改动/截断/新建）、审批策略（只有 read 自动放行、destructive 不给批量） |
 | 本地≈CI：宿主机二进制 | `pnpm preflight`（= verify + `core:pack:host` + `probe:host`） | 1 | 与 CI verify job 对齐，避免"本地绿 CI 红" |
 | 分发：真实二进制 | `scripts/probe-binary.mjs` | 每平台 1 次 | 编译产物**在目标平台**能启动、应答、并完成一次真模型往返 |

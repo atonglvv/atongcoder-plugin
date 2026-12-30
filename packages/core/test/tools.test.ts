@@ -287,6 +287,8 @@ interface WriteShell {
   text?: string
   version?: string
   conflict?: boolean
+  /** 壳返回的诊断（写完之后自动回灌用）；缺省表示壳不支持 diagnostics */
+  diagnostics?: { items: unknown[]; truncated?: boolean; analyzed?: number }
 }
 
 function writeShell(opts: WriteShell = {}) {
@@ -314,6 +316,11 @@ function writeShell(opts: WriteShell = {}) {
           return opts.conflict
             ? { ok: false, newVersion: 'v2-disk', appliedVia: 'fs', conflict: true }
             : { ok: true, newVersion: 'v9', appliedVia: 'workspaceEdit' }
+        case 'diagnostics/get': {
+          const d = opts.diagnostics
+          if (d === undefined) throw new Error('壳未实现 diagnostics/get')
+          return { items: d.items, truncated: d.truncated ?? false, analyzed: d.analyzed ?? 1 }
+        }
         default:
           throw new Error(`未预期的 op: ${String(params?.op)}`)
       }
@@ -326,6 +333,7 @@ function writeLayer(
   opts: WriteShell,
   mode: 'plan' | 'act' | 'yolo',
   decision: (req: PermissionRequest) => PermissionDecision,
+  options: { autoDiagnostics?: boolean } = {},
 ) {
   const shell = writeShell(opts)
   const requests: PermissionRequest[] = []
@@ -336,7 +344,7 @@ function writeLayer(
     },
   }
   const permission = new PermissionEngine({ workspaceRoots: [ROOT], mode })
-  const tools = new ToolLayer(new EditorGateway(shell.peer), permission, approver)
+  const tools = new ToolLayer(new EditorGateway(shell.peer), permission, approver, undefined, options)
   return { tools, shell, requests }
 }
 
@@ -471,6 +479,143 @@ describe('write_file：diff 先给人看，再谈落盘', () => {
     })
     expect(out.status).toBe('denied')
     expect(requests).toHaveLength(0)
+  })
+})
+
+describe('get_diagnostics：把 IDE 的真话交给模型', () => {
+  const DIAG = {
+    items: [
+      { path: 'src/a.ts', line: 7, column: 3, severity: 'warning', message: '未使用变量' },
+      { path: 'src/a.ts', line: 2, column: 1, severity: 'error', message: '类型不匹配' },
+      { path: 'src/a.ts', line: 9, column: 5, severity: 'hint', message: '可以简化' },
+    ],
+    truncated: false,
+    analyzed: 1,
+  }
+
+  it('默认只要 error：按严重级排序、给出计数，hint 被过滤掉', async () => {
+    const shell = fakeShell({ 'diagnostics/get': () => DIAG })
+    const tools = new ToolLayer(new EditorGateway(shell.peer), new PermissionEngine({
+      workspaceRoots: [ROOT],
+      mode: 'act',
+    }))
+    const out = await tools.invoke({
+      tool: 'get_diagnostics',
+      args: { paths: ['src/a.ts'] },
+      turnId: 't1',
+      callId: 'c1',
+    })
+    expect(out.status).toBe('done')
+    const r = out.status === 'done' ? (out.result as any) : undefined
+    expect(r.items).toHaveLength(1)
+    expect(r.items[0].message).toBe('类型不匹配')
+    expect(r.counts).toEqual({ error: 1, warning: 1, info: 0, hint: 1 })
+    expect(r.analyzed).toBe(1)
+    expect(r.truncated).toBe(false)
+  })
+
+  it('minSeverity=warning 时保留警告，并按 limit 截断且如实置 truncated', async () => {
+    const shell = fakeShell({ 'diagnostics/get': () => DIAG })
+    const tools = new ToolLayer(new EditorGateway(shell.peer), new PermissionEngine({
+      workspaceRoots: [ROOT],
+      mode: 'act',
+    }))
+    const out = await tools.invoke({
+      tool: 'get_diagnostics',
+      args: { paths: ['src/a.ts'], minSeverity: 'warning', limit: 1 },
+      turnId: 't1',
+      callId: 'c1',
+    })
+    const r = out.status === 'done' ? (out.result as any) : undefined
+    expect(r.items).toHaveLength(1)
+    expect(r.items[0].severity).toBe('error')
+    expect(r.truncated).toBe(true)
+  })
+
+  it('壳一个文件都没分析时，明确提示"别当成没有错误"', async () => {
+    const shell = fakeShell({
+      'diagnostics/get': () => ({ items: [], truncated: false, analyzed: 0 }),
+    })
+    const tools = new ToolLayer(new EditorGateway(shell.peer), new PermissionEngine({
+      workspaceRoots: [ROOT],
+      mode: 'act',
+    }))
+    const out = await tools.invoke({
+      tool: 'get_diagnostics',
+      args: { paths: ['src/new.ts'] },
+      turnId: 't1',
+      callId: 'c1',
+    })
+    const r = out.status === 'done' ? (out.result as any) : undefined
+    expect(r.analyzed).toBe(0)
+    expect(String(r.hint)).toContain('不要据此认为没有错误')
+  })
+
+  it('paths 为空是被拒的参数（不发 IPC）', async () => {
+    const shell = fakeShell({})
+    const tools = new ToolLayer(new EditorGateway(shell.peer), new PermissionEngine({
+      workspaceRoots: [ROOT],
+      mode: 'act',
+    }))
+    const out = await tools.invoke({
+      tool: 'get_diagnostics',
+      args: { paths: [] },
+      turnId: 't1',
+      callId: 'c1',
+    })
+    expect(out.status).toBe('failed')
+    expect(shell.calls.some((c) => c.params.op === 'diagnostics/get')).toBe(false)
+  })
+})
+
+describe('写完之后自动回灌诊断', () => {
+  const BAD = {
+    items: [{ path: 'src/a.ts', line: 3, column: 1, severity: 'error', message: '找不到名字 x' }],
+    analyzed: 1,
+  }
+
+  it('开启后写入结果里带上 errors/warnings 与首条消息', async () => {
+    const { tools } = writeLayer({ text: 'a\nb', version: 'v1', diagnostics: BAD }, 'act', approve, {
+      autoDiagnostics: true,
+    })
+    const out = await tools.invoke({
+      tool: 'write_file',
+      args: { path: 'src/a.ts', content: 'a\nb\nc' },
+      turnId: 't1',
+      callId: 'c1',
+    })
+    const r = out.status === 'done' ? (out.result as any) : undefined
+    expect(r.ok).toBe(true)
+    expect(r.diagnostics.errors).toBe(1)
+    expect(r.diagnostics.items[0].message).toBe('找不到名字 x')
+  })
+
+  it('未开启（壳没声明 diagnostics）时完全不发 diagnostics/get', async () => {
+    const { tools, shell } = writeLayer({ text: 'a\nb', version: 'v1' }, 'act', approve)
+    const out = await tools.invoke({
+      tool: 'write_file',
+      args: { path: 'src/a.ts', content: 'a\nb\nc' },
+      turnId: 't1',
+      callId: 'c1',
+    })
+    expect(out.status).toBe('done')
+    expect(shell.calls.some((c) => c.params.op === 'diagnostics/get')).toBe(false)
+  })
+
+  it('壳查诊断时抛错，写入本身仍然是成功', async () => {
+    const { tools } = writeLayer({ text: 'a\nb', version: 'v1' }, 'act', approve, {
+      autoDiagnostics: true,
+    })
+    const out = await tools.invoke({
+      tool: 'write_file',
+      args: { path: 'src/a.ts', content: 'a\nb\nc' },
+      turnId: 't1',
+      callId: 'c1',
+    })
+    const r = out.status === 'done' ? (out.result as any) : undefined
+    expect(out.status).toBe('done')
+    expect(r.ok).toBe(true)
+    expect(String(r.diagnostics.unavailable)).toContain('diagnostics/get')
   })
 })
 

@@ -18,6 +18,7 @@ import {
   type FsReadResult,
   type FsSearchResult,
   type FsStatResult,
+  type DiagnosticsResult,
   type FsWriteResult,
   type TerminalResult,
 } from '@vibecoding/protocol'
@@ -51,6 +52,15 @@ export class EditorGateway {
     includeHidden: boolean
   }): Promise<FsListResult> {
     return (await this.invoke({ op: 'fs/list', ...input })) as FsListResult
+  }
+
+  /**
+   * 读 IDE 诊断（编译错误/警告）。paths 必填——Agent 只查自己刚动过的文件，
+   * 不做全工作区扫描：IDEA 的全量高亮代价高，且"全仓有多少警告"对自纠没用。
+   * 壳分析不了的文件不计入 analyzed，不会被当成"0 问题"。
+   */
+  async diagnostics(paths: string[]): Promise<DiagnosticsResult> {
+    return (await this.invoke({ op: 'diagnostics/get', paths })) as DiagnosticsResult
   }
 
   /** 按 glob 列工作区文件：索引枚举文件用（壳负责尊重 .gitignore / IDE 排除规则） */

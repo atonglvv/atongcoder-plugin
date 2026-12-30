@@ -10,10 +10,12 @@
 import {
   FileOutlineArgs,
   FindSymbolArgs,
+  GetDiagnosticsArgs,
   ListDirArgs,
   ReadFileArgs,
   SearchFilesArgs,
   WriteFileArgs,
+  type DiagnosticSeverity,
   type Diff,
   type PermissionDecision,
   type PermissionRequest,
@@ -122,6 +124,30 @@ export const TOOL_CATALOG: readonly ToolSpec[] = [
       required: ['path'],
     },
   },
+  {
+    name: 'get_diagnostics',
+    description:
+      '读 IDE 对这些文件报的诊断（编译错误/警告），用来验证自己刚改的代码是否真的能过。' +
+      '改完文件后建议立刻查一次：空数组才说明这一处没报错；壳没分析的文件不计入 analyzed，' +
+      '不要把"没有诊断"和"没法分析"混为一谈。',
+    risk: 'read',
+    params: {
+      type: 'object',
+      properties: {
+        paths: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '要查的文件（相对工作区），最多 50 个',
+        },
+        minSeverity: {
+          type: 'string',
+          description: '只看不低于此级别的诊断：error（默认）/warning/info/hint',
+        },
+        limit: { type: 'number', description: '返回条数 1–200，默认 50' },
+      },
+      required: ['paths'],
+    },
+  },
 ] as const
 
 const RISK_BY_TOOL: Record<ToolName, Risk> = {
@@ -132,6 +158,8 @@ const RISK_BY_TOOL: Record<ToolName, Risk> = {
   // 索引只读工作区、只读返回结果；它不落盘、不改文件
   find_symbol: 'read',
   file_outline: 'read',
+  // 只读 IDE 诊断，不改任何东西
+  get_diagnostics: 'read',
 }
 
 export type ToolOutcome =
@@ -188,6 +216,20 @@ export function diffStats(before: string, after: string): { added: number; remov
   return { added: b.length - head - tail, removed: a.length - head - tail }
 }
 
+/** 严重级排序权重；集中一处，壳不必各自再写一遍排序规则 */
+function severityRank(severity: DiagnosticSeverity): number {
+  switch (severity) {
+    case 'error':
+      return 3
+    case 'warning':
+      return 2
+    case 'info':
+      return 1
+    case 'hint':
+      return 0
+  }
+}
+
 function parseArgs(tool: ToolName, args: Record<string, unknown>): Record<string, unknown> {
   switch (tool) {
     case 'read_file':
@@ -202,6 +244,8 @@ function parseArgs(tool: ToolName, args: Record<string, unknown>): Record<string
       return FindSymbolArgs.parse(args)
     case 'file_outline':
       return FileOutlineArgs.parse(args)
+    case 'get_diagnostics':
+      return GetDiagnosticsArgs.parse(args)
   }
 }
 
@@ -212,6 +256,11 @@ export class ToolLayer {
     private readonly approver?: ToolApprover,
     /** 代码索引：缺省时两个符号类工具会明确报"索引未启用"，而不是假装查过了 */
     private readonly index?: CodeIndex,
+    /**
+     * 写完之后自动回灌 IDE 诊断。壳没声明 `capabilities.diagnostics` 时关闭——
+     * 那时发 `diagnostics/get` 只会换回一个 unsupportedOp 错误，纯属浪费往返。
+     */
+    private readonly options: { autoDiagnostics?: boolean } = {},
   ) {}
 
   list(): readonly ToolSpec[] {
@@ -386,6 +435,41 @@ export class ToolLayer {
           indexed: out.indexed,
         }
       }
+      case 'get_diagnostics': {
+        const a = args as {
+          paths: string[]
+          minSeverity: DiagnosticSeverity
+          limit: number
+        }
+        const res = await this.editor.diagnostics(a.paths)
+        // minSeverity 过滤与截断都在 Core 做：壳只负责"如实交出它看到的全部诊断"，
+        // 这样"谁过滤的"只有一个地方，两端壳不必各写一遍排序规则。
+        const floor = severityRank(a.minSeverity)
+        const kept = res.items.filter((d) => severityRank(d.severity) >= floor)
+        kept.sort(
+          (x, y) =>
+            severityRank(y.severity) - severityRank(x.severity) ||
+            x.path.localeCompare(y.path) ||
+            x.line - y.line,
+        )
+        const items = kept.slice(0, a.limit)
+        const counts = { error: 0, warning: 0, info: 0, hint: 0 }
+        for (const d of res.items) counts[d.severity] += 1
+        return {
+          items,
+          // 壳截断过、或者 Core 自己按 limit/minSeverity 砍掉了，都必须如实标记
+          truncated: res.truncated || kept.length > items.length,
+          analyzed: res.analyzed,
+          requested: a.paths.length,
+          counts,
+          hint:
+            res.analyzed === 0
+              ? '这些文件 IDE 都没能分析（可能是新文件、二进制、或不在工程内）。不要据此认为没有错误。'
+              : items.length === 0
+                ? '没有达到该级别的诊断。仍需自己确认改动逻辑是否正确——没有编译错误不等于改对了。'
+                : undefined,
+        }
+      }
       case 'read_file': {
         const a = args as { path: string; startLine?: number; endLine?: number }
         const read = await this.editor.fsRead(a.path, 'buffer')
@@ -454,8 +538,41 @@ export class ToolLayer {
           newVersion: written.newVersion,
           appliedVia: written.appliedVia,
           stats: prep?.diff.stats,
+          // 诊断回灌：模型改完立刻看到"你刚写的这行编译不过"，
+          // 比让它自己想起来再查一次靠谱得多。查不到不算写失败。
+          ...(this.options.autoDiagnostics === true
+            ? { diagnostics: await this.collectDiagnostics([a.path]) }
+            : {}),
         }
       }
+    }
+  }
+
+  /** 自动回灌用：只要错误/警告摘要，绝不让诊断问题掩盖写入本身的结果 */
+  private async collectDiagnostics(paths: string[]): Promise<unknown> {
+    try {
+      const res = await this.editor.diagnostics(paths)
+      const important = res.items
+        .filter((d) => severityRank(d.severity) >= 2)
+        .sort(
+          (x, y) =>
+            severityRank(y.severity) - severityRank(x.severity) || x.line - y.line,
+        )
+      return {
+        errors: important.filter((d) => d.severity === 'error').length,
+        warnings: important.filter((d) => d.severity === 'warning').length,
+        items: important.slice(0, 5),
+        truncated: res.truncated || important.length > 5,
+        analyzed: res.analyzed,
+        hint:
+          res.analyzed === 0
+            ? 'IDE 没有分析这个文件（新文件/不在工程内），不要据此认为没有错误。'
+            : important.length > 0
+              ? '这些是刚写入后 IDE 报的问题，优先修掉它们再继续。'
+              : undefined,
+      }
+    } catch (err) {
+      return { unavailable: err instanceof Error ? err.message : String(err) }
     }
   }
 }
@@ -470,6 +587,13 @@ function describe(result: unknown): string {
     return `定位到 ${String(first.name)}（${String(first.path)}:${String(first.startLine)}）${more}`
   }
   if (Array.isArray(r.symbols)) return `列出 ${r.symbols.length} 个符号`
+  if (Array.isArray(r.items)) {
+    const c = r.counts as { error?: number; warning?: number } | undefined
+    const head = `${r.items.length} 条诊断（错误 ${c?.error ?? 0} / 警告 ${c?.warning ?? 0}）`
+    const first = r.items[0] as { message?: string; line?: number } | undefined
+    if (first === undefined) return `没有诊断（分析了 ${String(r.analyzed ?? 0)} 个文件）`
+    return `${head}：${String(first.message ?? '')} 第 ${String(first.line ?? '?')} 行`
+  }
   if (typeof r.text === 'string') {
     const total = typeof r.totalLines === 'number' ? `（共 ${r.totalLines} 行）` : ''
     return `${String(r.path)} 读取成功${total}`

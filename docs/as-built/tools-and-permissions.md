@@ -27,8 +27,8 @@ JetBrains 侧现在也有写能力了：`request/permission` 弹原生审批框�
 |---|---|
 | `packages/protocol/src/index.ts` | `EditorOp`：`fs/list`、`fs/search`、`fs/glob`、`checkpoint/create\|settle\|list\|restore`；`CheckpointInfo`（含 `settled`）/ `CheckpointRestoreResult`；`ToolName` / `ToolSpec.mutates`；六个工具的参数 schema；事件 `checkpoint` / `indexStatus`；方法 `index/build` |
 | `packages/core/src/permission.ts` | `PermissionEngine`（纯函数式判定）、`normalizePath`、`resolveWorkspacePath` |
-| `packages/core/src/tools.ts` | `TOOL_CATALOG`（6 个工具，risk 唯一来源）、`ToolLayer`、`gateToolCall`（审批循环）、`prepareWrite`（读现状算 diff + 乐观锁）、`diffStats` |
-| `packages/core/src/editor-gateway.ts` | `fsList()` / `fsSearch()` / `fsGlob()` 反向调用封装 |
+| `packages/core/src/tools.ts` | `TOOL_CATALOG`（7 个工具，risk 唯一来源）、`ToolLayer`、`gateToolCall`（审批循环）、`prepareWrite`（读现状算 diff + 乐观锁）、`diffStats`、`severityRank`（诊断排序/过滤） |
+| `packages/core/src/editor-gateway.ts` | `fsList()` / `fsSearch()` / `fsGlob()` / `diagnostics()` 反向调用封装 |
 | `packages/core/src/index/tokenize.ts` | 标识符切分（camelCase/缩写/snake/点号/路径）、停用词、中文整段保留 |
 | `packages/core/src/index/bm25.ts` | BM25 倒排表（k1=1.2, b=0.75）、按 id 替换、`removeByPrefix` 摘文件 |
 | `packages/core/src/index/chunker.ts` | 声明正则 + 花括号配对（Python 走缩进）切符号块；13 种扩展名 |
@@ -38,11 +38,12 @@ JetBrains 侧现在也有写能力了：`request/permission` 弹原生审批框�
 | `extensions/vscode/src/checkpoints.ts` | `CheckpointStore`：影子仓库的 `create` / `settle` / `list` / `restore`（只调 git CLI） |
 | `packages/core/src/server.ts` | turn 循环（工具调用、刹车、事件发射）、`request/permission` 接线、`checkpoint/*` 转发 |
 
-六个工具：`read_file`（带行号切片、优先读未保存 buffer）、`list_dir`（尊重 IDE 忽略规则）、
+七个工具：`read_file`（带行号切片、优先读未保存 buffer）、`list_dir`（尊重 IDE 忽略规则）、
 `search_files`（字面量/正则 + glob 过滤）、`find_symbol`（按符号名/关键词定位）、
-`file_outline`（列文件符号大纲）——五个 risk 为 `read`；
-`write_file`（整文件覆盖）risk 为 `write`，做事方式见 §4.2。
-两个符号工具依赖 L1 代码索引，见 §4.5。
+`file_outline`（列文件符号大纲）、`get_diagnostics`（读 IDE 对指定文件的编译诊断）——
+六个 risk 为 `read`；`write_file`（整文件覆盖）risk 为 `write`，做事方式见 §4.2。
+两个符号工具依赖 L1 代码索引，见 §4.5；
+`get_diagnostics` 依赖壳实现 `diagnostics/get`，见 §4.6。
 
 `write_file` 只接受**整文件内容**，不接受补丁：整文件才可能算出可信 diff、
 才可能回滚、才能和 `baseVersion` 对上。
@@ -201,6 +202,42 @@ Core 不碰文件系统，git 只在壳里跑。
 壳侧的 `fs/glob` 差异见 §5.1：VS Code 尊重 ignore 规则，JetBrains 不读 `.gitignore`
 （所以 IDEA 里可能把 `build/` 里的产物也索引进去，靠硬编码跳过目录缓解）。
 
+## 4.6 诊断回灌（`get_diagnostics` / 写完自动查一次）
+
+Agent 最大的失败模式不是"不会改"，而是**改完不验证**：模型写完一段自认为对的代码就宣布完成，
+而 IDE 那边早就标红了。这一节就是补这个洞。
+
+两条入口，都是 read 风险（不弹审批）：
+
+1. **工具** `get_diagnostics{paths[], minSeverity='error', limit=50}`：
+   模型自己想查时用。`paths` 必填（1–50 个），**故意不提供"全工作区诊断"**——
+   IDEA 的全量高亮代价高、两个 IDE 的"全仓有多少警告"口径也不一致，
+   而这对自纠没有价值：模型只该关心自己刚动过的那几个文件。
+2. **写完自动回灌**：壳在握手时声明 `capabilities.diagnostics: true` 时，
+   `write_file` 成功后 Core 会立刻对**刚写的那个文件**发一次 `diagnostics/get`，
+   把 `errors / warnings / items(≤5) / analyzed / truncated` 挂在写入结果里。
+   壳没声明这个能力时**根本不发**这次 IPC（`ToolLayer` 的 `autoDiagnostics` 选项）。
+   查诊断失败**不会**让写入变成失败——结果是 `{unavailable: '...'}`，写还是写成了。
+
+过滤与截断都在 Core 做（`severityRank`：error>warning>info>hint），
+壳只负责"如实交出它看到的全部诊断"，两端不各写一份排序规则。
+严重级排序 + 路径 + 行号排序，`limit` 截断时 `truncated: true`。
+
+**一条不能含糊的语义**：`analyzed` 是壳真正分析成功的文件数。
+`analyzed === 0` 时工具结果里带明确提示"IDE 没能分析这些文件，不要据此认为没有错误"，
+而不是给模型一个空数组让它以为万事大吉。两个壳的行为：
+- VS Code：`openTextDocument` 打不开就跳过且不计入 `analyzed`；打开后最多 3×150ms 轮询
+  `languages.getDiagnostics` 等服务出结果（有界等待，不 sleep 到天荒地老）
+- JetBrains：`DaemonCodeAnalyzerImpl.getHighlights`，拿不到高亮时**最多** `restart(vf)` 一次再读一次，
+  不等待；未分析到的文件走日志 notes
+
+已知边界（别当成已解决）：
+- 刚写完立刻查，可能拿到**旧的高亮**（后台 daemon 还没重跑）。有界等待是有意的取舍：
+  宁可返回"这次没看到错误"加上时间语义，也不阻塞 Agent 10 秒
+- 协议只有单点 `line/column`：多行问题只报起始位置，没有区间长度
+- `source`/`code` 是尽力而为：VS Code 给扩展名/工具 id，JetBrains 的 `code` 取 `getInspectionToolId()`，
+  非 Java/Kotlin 语言可能为空
+
 ## 4.4 审批往返的超时
 
 `PermissionBroker` 给 `request/permission` 单独设了 5 分钟超时（`APPROVAL_TIMEOUT_MS`），
@@ -228,6 +265,9 @@ Core 不碰文件系统，git 只在壳里跑。
   测试只证明"这条决策被正确转成 `PermissionDecision`"，
   "下一次同类调用真的不再问人"由 Core 侧 `permission.test.ts` 覆盖
 - ⚠️ e2e 只覆盖 Core ↔ 假壳 ↔ 假模型；**真 IDE + 真模型下的写文件尚未验证**
+- ⚠️ **诊断回灌没有真机验证**：两端壳的取数都只验证了"纯逻辑单测 + 编译/打包通过"，
+  没有在真项目里跑过一次真实的 `diagnostics/get`。轮询窗口（VS Code 3×150ms）、
+  IDEA 的 daemon 时序是否够用**没有任何真实数据**；刚写完立刻查可能拿到旧高亮（见 §4.6）
 - ⚠️ JetBrains 侧检索与 `fs/glob` 仍不读 ignore 规则（见 §5.1）
 - ⚠️ **代码索引是词法层，不是语义检索**：没有向量/嵌入，同义词、自然语言问句（"哪里在扣款"）
   命中率靠关键词，不靠理解；没有真解析器，注释/字符串里的花括号会切歪（见 §4.5）
@@ -273,7 +313,7 @@ Core 不碰文件系统，git 只在壳里跑。
 - `packages/core/test/index.test.ts`（23 例）：标识符切分、BM25 排序与增量删除不发散、
   切块行号与嵌套花括号、Python 缩进、Kotlin/TS 多声明、`CodeIndex` 构建/名称加权/kind 与 path 过滤/
   `ensureBuilt` 只建一次/单文件增量刷新/文件被删/`maxFiles` 截断标记/进度阶段/未索引文件现读/读失败跳过
-- `packages/core/test/e2e.test.ts`（22 例，真子进程 + 真 SSE + 假壳）：其中 9 例专测工具与索引——
+- `packages/core/test/e2e.test.ts`（23 例，真子进程 + 真 SSE + 假壳）：其中 10 例专测工具与索引——
   成功往返（含 `tools` 下发、`tool_calls` 分片拼接、`role:tool` 回灌、三态事件）、
   未知工具不执行也不发 IPC、原地打转触发 `loopDetected`、端点拒收 `tools` 时降级为纯对话、
   **写文件走完整审批往返**（`fs/stat` → `fs/read` → `request/permission`（带 diff）→
@@ -281,19 +321,29 @@ Core 不碰文件系统，git 只在壳里跑。
   **写之前先 `checkpoint/create`、写完 `checkpoint/settle`、并推 `checkpoint` 事件**、
   **建不出快照时连 `fs/write` 都不发**（模型收到"已阻止本轮写入"）、
   **`find_symbol` 先发 `fs/glob`+`fs/read` 建索引、推 `indexStatus`（scanning→ready）、
-  再把带文件与行号的命中回灌给模型**
+  再把带文件与行号的命中回灌给模型**、
+  **`get_diagnostics` 把 IDE 的错误带回模型，`minSeverity` 过滤生效（hint 不出现）、
+  写完之后自动补一次 `diagnostics/get`（只查刚写的那个文件）**
 - `packages/core/test/permission-broker.test.ts`（6 例）：approve/approveTurn/edit 透传、
   超时/抛错拒绝、结构不合法拒绝、`requestId` 不匹配拒绝、5 分钟超时真的传下去
 - `packages/core/test/permission.test.ts`（31 例）：路径逃逸、`.git` 写入、
   黑名单命令、destructive 硬约束、plan 模式、批量放行的作用域与失效
-- `packages/core/test/tools.test.ts`（20 例）：只读三件套经壳执行、参数非法不发 IPC、
+- `packages/core/test/tools.test.ts`（27 例）：只读三件套经壳执行、参数非法不发 IPC、
   deny 时不发 IPC、无审批通道失败关闭、approve/deny/approveTurn/edit 四种决策、审批循环上限；
   以及 `write_file` 的护栏：审批请求里必须带 diff、拒绝时零落盘、
   审批期间被改则失败并让模型重读、模型自带的过期 `baseVersion` 直接失败、
-  新建文件的 `sha1:missing` 开锁、目标是目录则不进审批、`plan` 模式不问人直接拒、`.git/` 硬拒
+  新建文件的 `sha1:missing` 开锁、目标是目录则不进审批、`plan` 模式不问人直接拒、`.git/` 硬拒；
+  诊断相关 7 例：默认只要 error 并按严重级排序、`minSeverity` 放行警告、
+  `limit` 截断如实置 `truncated`、`analyzed=0` 明确提示"别当成没有错误"、
+  `paths` 为空直接失败且不发 IPC、写完自动回灌带上 errors/warnings、
+  未声明能力时完全不发 `diagnostics/get`、诊断查询抛错不影响写入成功
 - `packages/protocol/src/framing.test.ts`：新 op 的默认值与边界、工具入参 schema
 - `extensions/vscode/test/file-ops.test.mjs`（12 例）与
   `extensions/jetbrains/tools/FileOpsCheck.kt`（12 例）：两端列目录/检索的真逻辑
+- `extensions/vscode/test/diagnostics.test.mjs`（12 例，假 host）与
+  `extensions/jetbrains/tools/DiagnosticsCheck.kt`（11 例，纯 kotlinc 编译运行）：
+  严重级映射、1-based 行列换算、`code` 三种形态归一、按严重级排序、超限截断与边界、
+  打不开的文件跳过且不计入 `analyzed`、全失败返回空结果
 - `extensions/vscode/test/approval.test.mjs`（7 例）：审批决策的纯逻辑——
   approve/approveTurn/deny/edit 转换、畸形 `edit.args`（数组/null/字符串/缺字段）一律落到 deny、
   `destructive` 与 `forceAskReason` 不提供批量放行、面板超时早于 broker 的 5 分钟

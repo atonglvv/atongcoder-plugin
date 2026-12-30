@@ -361,6 +361,7 @@ export class AgentServer {
         permission,
         new PermissionBroker(this.peer),
         this.index,
+        { autoDiagnostics: this.requireInit().capabilities.diagnostics === true },
       )
       const checkpoint = new TurnCheckpoint(
         this.editor,

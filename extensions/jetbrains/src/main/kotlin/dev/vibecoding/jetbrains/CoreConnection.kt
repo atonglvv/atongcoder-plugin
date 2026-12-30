@@ -25,6 +25,9 @@ class CoreConnection(
 
     /** fs 系列 op 的真实实现（读缓冲区、写走 undo 栈）都在这里 */
     private val editor = EditorGateway(projectProvider) { workspaceRoots }
+
+    /** `diagnostics/get`：读 IDE 已算好的高亮，让 Agent 改完代码能自查 */
+    private val diagnostics = DiagnosticsGateway(projectProvider, editor)
     private val nextId = AtomicLong(1)
     private val pending = ConcurrentHashMap<Long, CompletableFuture<JsonNode>>()
 
@@ -308,6 +311,40 @@ class CoreConnection(
                     put("filesScanned", r.filesScanned)
                 }
             }
+            // 读 IDE 诊断：Agent 改完文件后靠它自查。只报关心的那几个文件，
+            // 不做全工作区诊断（IDEA 全量高亮代价高，且两端语义对不上）。
+            "diagnostics/get" -> {
+                val pathsNode = params?.path("paths")
+                if (pathsNode == null || !pathsNode.isArray || pathsNode.size() == 0) {
+                    throw IllegalArgumentException("diagnostics/get 缺少 paths（1..$MAX_DIAGNOSTIC_PATHS 个相对路径）")
+                }
+                if (pathsNode.size() > MAX_DIAGNOSTIC_PATHS) {
+                    throw IllegalArgumentException(
+                        "diagnostics/get 一次最多 $MAX_DIAGNOSTIC_PATHS 个路径，收到 ${pathsNode.size()} 个",
+                    )
+                }
+                val paths = pathsNode.mapNotNull { it.asText().takeIf { p -> p.isNotBlank() } }
+                val outcome = diagnostics.collect(paths)
+                // 没分析到的文件要留痕：否则日志里只有"0 个问题"，看起来像一切正常
+                if (outcome.notes.isNotEmpty()) onLog("[diag] ${outcome.notes.joinToString("；")}")
+                mapper.createObjectNode().apply {
+                    putArray("items").also { arr ->
+                        outcome.items.forEach { item ->
+                            arr.addObject().apply {
+                                item.forEach { (key, value) ->
+                                    when (value) {
+                                        is Int -> put(key, value)
+                                        is Boolean -> put(key, value)
+                                        else -> put(key, value.toString())
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    put("truncated", outcome.truncated)
+                    put("analyzed", outcome.analyzed)
+                }
+            }
             else -> throw UnsupportedOperationException("尚未实现编辑器操作: $op")
         }
     }
@@ -424,6 +461,9 @@ class CoreConnection(
         private const val PLUGIN_ID = "dev.vibecoding"
 
         const val PROTOCOL_VERSION = "0.1.0"
+
+        /** 协议规定范围 1..50；超了直接报错，别静默截断让 Core 以为查全了 */
+        private const val MAX_DIAGNOSTIC_PATHS = 50
 
         /**
          * 壳自己的版本。以前这里是手写的 "0.0.1"，产品版本改到 0.1.0 后它悄悄漂了——

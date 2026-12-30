@@ -41,7 +41,7 @@ Content-Length: <字节数>\r\n
 | `initialize` | 壳 → Core | ✅ 已实现 |
 | `shutdown` | 壳 → Core | ✅ 已实现 |
 | `session/create` | 壳 → Core | ✅ 已实现 |
-| `session/prompt` | 壳 → Core | ✅ 已实现：真实调用 OpenAI 兼容 `/chat/completions`，流式推 `text`/`reasoning`/`tokenUsage`/`turnEnd`（尚无工具调用与 Agent 循环） |
+| `session/prompt` | 壳 → Core | ✅ 已实现：真实调用 OpenAI 兼容 `/chat/completions`，流式推 `text`/`reasoning`/`tokenUsage`/`turnEnd`（含工具调用与 Agent 循环：模型 → 工具 → 回灌，最多 12 步） |
 | `session/cancel` | 壳 → Core | ✅ 已实现：带 `turnId` 只中断该轮，不带则中断全部在跑的轮次；**真断网络流**（abort → `turnEnd{stopReason:'cancelled'}`） |
 | `session/load` | 壳 → Core | ❌ 未注册 → `methodNotFound` |
 | `permission/respond` | 壳 → Core | ❌ 未注册 |
@@ -128,8 +128,12 @@ CancelParams { sessionId, turnId? }
 | `fs/glob` | `pattern`（如 `**/*.ts`）, `limit=500` | `FsGlobResult{files, truncated}`；路径相对工作区根、`/` 分隔、已排序 |
 | `fs/previewDiff` | `diff` | 只预览不落盘 |
 | `terminal/run` | `command`, `cwd`, `timeoutMs=120000`, `maxOutputBytes=65536` | `TerminalResult{exitCode, stdout, stderr, truncated, timedOut, interactiveDetected}` |
-| `diagnostics/get` | `paths[]` | 诊断列表 |
+| `diagnostics/get` | `paths[]`（**必填**，1–50 个，相对工作区） | `DiagnosticsResult{items[], truncated, analyzed}`：`items[].path/line/column`（1-based）、`severity: error\|warning\|info\|hint`、`message`、`source?`、`code?` |
 | `open/show` | `path`, `line?` | 打开某文件某行 |
+
+`diagnostics/get` 的语义要点：`paths` **必填**（不提供全工作区诊断），`analyzed` 是壳真正分析成功的文件数——
+`analyzed === 0` 时必须让模型知道"这是没分析，不是没错误"。级别过滤（`minSeverity`）与 `limit` 截断
+由 Core 的 `get_diagnostics` 工具做，壳只如实交出全部诊断。
 
 **乐观锁**：`fs/write` 必须带 `baseVersion`（来自 `fs/read`）。不匹配即 `TOOL_WRITE_CONFLICT`，
 不能覆盖——用户可能在 Agent 思考期间手动改了同一个文件。
@@ -145,7 +149,7 @@ CancelParams { sessionId, turnId? }
 | `fs/glob` | ✅ `workspace.findFiles`（尊重 ignore） | ✅ 自写遍历（`**`/`*`/`?`，跳过 `node_modules`/`build`/`.gradle` 等；**不读** `.gitignore`，且截断时返回的顺序是遍历序而非全局字典序） |
 | `open/show` | ✅ | ❌ |
 | `terminal/run` | ❌ | ❌ |
-| `diagnostics/get` | ❌ | ❌ |
+| `diagnostics/get` | ✅ `languages.getDiagnostics`（先 `openTextDocument` 触发分析，再最多 3×150ms 轮询；打不开的文件跳过且不计入 `analyzed`） | ✅ `DaemonCodeAnalyzerImpl.getHighlights`（读不到高亮时**最多** `restart(vf)` 一次再读，不 sleep；未分析到的文件写日志，不假装 0 问题） |
 | `checkpoint/*` | ✅ | ❌（握手如实声明 `checkpoint: false`） |
 
 JetBrains 侧的写**只能**经 `WriteCommandAction` + `Document` 完成：直接 `File.writeText`

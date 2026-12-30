@@ -310,7 +310,12 @@ export const EditorOp = z.discriminatedUnion('op', [
     timeoutMs: z.number().int().default(120_000),
     maxOutputBytes: z.number().int().default(65_536),
   }),
-  z.object({ op: z.literal('diagnostics/get'), paths: z.array(z.string()) }),
+  // 读 IDE 诊断（编译错误/警告）。paths 必填：先只查关心的文件，
+  // 不做"全工作区诊断"（IDEA 侧全量高亮代价高，且语义两端不同）。
+  z.object({
+    op: z.literal('diagnostics/get'),
+    paths: z.array(z.string().min(1)).min(1).max(50),
+  }),
   z.object({ op: z.literal('open/show'), path: z.string(), line: z.number().int().optional() }),
   // 影子仓库（shadow git dir）由壳维护：Core 没有 fs，也不该直接 spawn git。
   // 壳负责把快照与回滚做真：VS Code 侧已实现，JetBrains 侧尚未。
@@ -397,6 +402,33 @@ export const FsGlobResult = z.object({
 })
 export type FsGlobResult = z.infer<typeof FsGlobResult>
 
+export const DiagnosticSeverity = z.enum(['error', 'warning', 'info', 'hint'])
+export type DiagnosticSeverity = z.infer<typeof DiagnosticSeverity>
+
+export const DiagnosticItem = z.object({
+  /** 相对工作区的路径，分隔符统一为 `/` */
+  path: z.string(),
+  /** 1-based，与 IDE 的跳转行号/列号一致 */
+  line: z.number().int(),
+  column: z.number().int(),
+  severity: DiagnosticSeverity,
+  message: z.string(),
+  /** 产出这条诊断的工具名，如 `ts` / `kotlin`；壳拿不到就不填 */
+  source: z.string().optional(),
+  /** 诊断码，如 `TS2322`；壳拿不到就不填 */
+  code: z.string().optional(),
+})
+export type DiagnosticItem = z.infer<typeof DiagnosticItem>
+
+export const DiagnosticsResult = z.object({
+  items: z.array(DiagnosticItem),
+  /** 壳侧按 caps 截断后如实标记；不是"没有更多问题" */
+  truncated: z.boolean(),
+  /** 请求了这几个文件，其中有多少个文件壳真的分析过（没分析的不会假装 0 问题） */
+  analyzed: z.number().int().default(0),
+})
+export type DiagnosticsResult = z.infer<typeof DiagnosticsResult>
+
 export const TerminalResult = z.object({
   exitCode: z.number().int().nullable(),
   stdout: z.string(),
@@ -423,6 +455,8 @@ export const ToolName = z.enum([
   // 符号级检索：L1 索引（词法切分 + 符号表 + BM25），不是语义检索
   'find_symbol',
   'file_outline',
+  // 读 IDE 诊断：改完之后看编译器/语言服务怎么说，Agent 才能自纠
+  'get_diagnostics',
 ])
 export type ToolName = z.infer<typeof ToolName>
 
@@ -479,6 +513,15 @@ export const FileOutlineArgs = z.object({
   path: z.string().min(1),
 })
 export type FileOutlineArgs = z.infer<typeof FileOutlineArgs>
+
+export const GetDiagnosticsArgs = z.object({
+  /** 要查的文件（相对工作区）；必须是刚改过或正要改的文件 */
+  paths: z.array(z.string().min(1)).min(1).max(50),
+  /** 只看不低于这个级别的诊断，默认 error（先让 Agent 聚焦真正的错） */
+  minSeverity: DiagnosticSeverity.default('error'),
+  limit: z.number().int().min(1).max(200).default(50),
+})
+export type GetDiagnosticsArgs = z.infer<typeof GetDiagnosticsArgs>
 
 export const WriteFileArgs = z.object({
   path: z.string().min(1),

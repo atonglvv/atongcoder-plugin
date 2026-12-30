@@ -495,6 +495,7 @@ describe('Core 端到端', () => {
         'search_files',
         'find_symbol',
         'file_outline',
+        'get_diagnostics',
       ])
       const assistantMsg = second.messages.find((m) => Array.isArray(m['tool_calls']))
       expect(assistantMsg?.['role']).toBe('assistant')
@@ -600,6 +601,72 @@ describe('Core 端到端', () => {
     }
   })
 
+  it('诊断回灌：get_diagnostics 把 IDE 的编译错误带回模型，且不会把"没分析"当没错误', async () => {
+    const model = await startScriptedModel([
+      toolCallDeltas(
+        'call_d',
+        'get_diagnostics',
+        JSON.stringify({ paths: ['src/user.ts'], minSeverity: 'warning' }),
+      ),
+      [{ content: '第 7 行类型不匹配' }],
+    ])
+    try {
+      const c = makeClient()
+      await c.request(Methods.initialize, INIT_PARAMS)
+      await c.request(Methods.providerConfigure, {
+        provider: 'openai-compatible',
+        baseUrl: model.url,
+        apiKey: 'sk-e2e-test',
+        model: 'mock-coder',
+      })
+      const created = await c.request(Methods.sessionCreate, {})
+      const sessionId = (created['result'] as Json)['sessionId'] as string
+
+      const promptPromise = c.request(Methods.sessionPrompt, { sessionId, text: '我改的这个文件有错吗' })
+
+      const diagReq = await c.expectMessage(
+        (m) =>
+          m['method'] === Methods.requestEditor &&
+          (m['params'] as Json)['op'] === 'diagnostics/get',
+        'diagnostics/get',
+      )
+      expect((diagReq['params'] as Json)['paths']).toEqual(['src/user.ts'])
+      c.respond(diagReq['id'], {
+        items: [
+          {
+            path: 'src/user.ts',
+            line: 7,
+            column: 3,
+            severity: 'error',
+            message: '类型 "string" 不能赋给 "number"',
+            source: 'ts',
+            code: 'TS2322',
+          },
+          { path: 'src/user.ts', line: 9, column: 1, severity: 'hint', message: '可以简化' },
+        ],
+        truncated: false,
+        analyzed: 1,
+      })
+
+      // 等到本轮真的结束：只看 events 不够，模型可能还在等第二次补全
+      await c.expectMessage(
+        (m) => m['params'] != null && (m['params'] as Json)['type'] === 'turnEnd',
+        'turnEnd',
+      )
+      await promptPromise
+      const body = JSON.parse(model.requests.at(-1)!.body) as Json
+      const toolMsg = (body['messages'] as Array<Json>).find((m) => m['role'] === 'tool')
+      const content = String(toolMsg?.['content'])
+      // minSeverity=warning 时 error 必须在；hint 应被过滤掉
+      expect(content).toContain('TS2322')
+      expect(content).toContain('类型')
+      expect(content).not.toContain('可以简化')
+      expect(content).toContain('analyzed')
+    } finally {
+      await model.close()
+    }
+  })
+
   it('写文件要过审批：diff 先到人眼前，批准后才落盘（乐观锁带着读到的版本）', async () => {
     const model = await startScriptedModel([
       toolCallDeltas(
@@ -679,6 +746,26 @@ describe('Core 端到端', () => {
       expect(writeParams['content']).toBe('export const x = 1\n')
       expect(writeParams['eol']).toBe('\n')
       c.respond(writeReq['id'], { ok: true, newVersion: 'v2', appliedVia: 'workspaceEdit' })
+
+      // ⑤ 壳声明了 diagnostics，写完之后 Core 会顺手把诊断回灌给模型（只查刚写的这个文件）
+      const diagReq = await c.expectMessage(
+        (m) => m['method'] === Methods.requestEditor && (m['params'] as Json)['op'] === 'diagnostics/get',
+        'diagnostics/get',
+      )
+      expect((diagReq['params'] as Json)['paths']).toEqual(['packages/core/e2e-tmp.ts'])
+      c.respond(diagReq['id'], {
+        items: [
+          {
+            path: 'packages/core/e2e-tmp.ts',
+            line: 1,
+            column: 14,
+            severity: 'error',
+            message: '未使用的变量 x',
+          },
+        ],
+        truncated: false,
+        analyzed: 1,
+      })
 
       await promptPromise
       const end = await c.expectMessage(
@@ -848,6 +935,13 @@ describe('Core 端到端', () => {
         'fs/write',
       )
       c.respond(writeReq['id'], { ok: true, newVersion: 'v2', appliedVia: 'workspaceEdit' })
+
+      // 写完先回灌诊断（壳声明了 diagnostics），再补拍回滚点
+      const diagReq = await c.expectMessage(
+        (m) => m['method'] === Methods.requestEditor && (m['params'] as Json)['op'] === 'diagnostics/get',
+        'diagnostics/get',
+      )
+      c.respond(diagReq['id'], { items: [], truncated: false, analyzed: 1 })
 
       // ② 本轮结束前必须补拍"写完之后"，否则回滚时分不清谁改的
       const settleReq = await c.expectMessage(

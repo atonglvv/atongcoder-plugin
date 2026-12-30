@@ -7,6 +7,27 @@
 
 ## [Unreleased]
 
+### 新增（M1 · 1.6 诊断回灌：让 Agent 改完自己看编译错误）
+
+- **协议**：`EditorOp` 的 `diagnostics/get` 收紧为 `paths` 必填（1–50 个，相对工作区）；
+  新增 `DiagnosticsResult{items[], truncated, analyzed}` 与 `DiagnosticItem`
+  （`path`/`line`/`column` 1-based、`severity: error|warning|info|hint`、`message`、`source?`、`code?`）；
+  `ToolName` 新增 `get_diagnostics` 与 `GetDiagnosticsArgs`
+  （`paths` 必填、`minSeverity` 默认 `error`、`limit` 默认 50，上限 200）
+- **Core**：`EditorGateway.diagnostics()`；`ToolLayer` 里 `get_diagnostics`（risk `read`）——
+  `severityRank` 在 Core 统一做级别过滤/排序/截断，`truncated` 如实标记；
+  `analyzed === 0` 时结果里写明"IDE 没能分析这些文件，不要据此认为没有错误"
+- **写完自动回灌**：壳声明 `capabilities.diagnostics` 时，`write_file` 成功后 Core 立刻对
+  **刚写的那个文件**补一次 `diagnostics/get`，把 `errors/warnings/items(≤5)/analyzed` 挂进写入结果；
+  壳没声明则**完全不发**这次 IPC；诊断查询抛错只是 `{unavailable}`，不影响写入成功的结论
+- **两端壳实现 `diagnostics/get`**：VS Code 用 `languages.getDiagnostics`
+  （打开文档后最多 3×150ms 轮询给语言服务时间，打不开的文件跳过且不计入 `analyzed`）；
+  JetBrains 用 `DaemonCodeAnalyzerImpl.getHighlights`（读不到时**最多** `restart` 一次再读，不 sleep），
+  未分析到的文件写日志而不是假装 0 问题
+- 测试：Core 新增 `tools.test.ts` 诊断 7 例 + e2e 2 例（`get_diagnostics` 往返、写完自动补查）；
+  VS Code 12 例 `diagnostics.test.mjs`；JetBrains `DiagnosticsCheck.kt` 11 项
+  （`scripts/check-diagnostics.sh`，只用 kotlinc，不需要 IDEA jar）
+
 ### 新增（M2 第一刀：Core 侧代码索引 L1）
 
 - **协议**：`EditorOp` 新增 `fs/glob`（`pattern` + `limit`，返回工作区相对路径的

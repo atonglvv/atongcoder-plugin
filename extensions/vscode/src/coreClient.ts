@@ -14,6 +14,8 @@ import {
   Methods,
   RpcErrorCodes,
   encodeFrame,
+  type DiagnosticItem,
+  type DiagnosticsResult,
   type Diff,
   type EditorOp,
   type Event,
@@ -35,6 +37,7 @@ import {
 import * as vscode from 'vscode'
 
 import { CheckpointStore, type CheckpointHost } from './checkpoints.js'
+import { getDiagnostics, type DiagnosticsHost, type RawDiagnostic } from './diagnostics.js'
 import { globFiles, listDirectory, searchFiles, type FileOpsHost } from './fileOps.js'
 
 export type Platform =
@@ -360,6 +363,8 @@ export class CoreClient {
         return this.fsSearch(op) as Promise<FsSearchResult>
       case 'fs/glob':
         return this.fsGlob(op) as Promise<FsGlobResult>
+      case 'diagnostics/get':
+        return this.diagnosticsGet(op.paths) as Promise<DiagnosticsResult>
       case 'checkpoint/create': {
         const store = await this.checkpointStore()
         const info = await store.create({ turnId: op.turnId, label: op.label })
@@ -385,8 +390,8 @@ export class CoreClient {
         return result
       }
       default:
-        // terminal/run、diagnostics/get 留到 M1，明确拒绝而不是假装成功
-        throw new Error(`M0 尚未实现编辑器操作: ${op.op}`)
+        // terminal/run 等还没实现的操作，明确拒绝而不是假装成功
+        throw new Error(`尚未实现编辑器操作: ${op.op}`)
     }
   }
 
@@ -668,6 +673,41 @@ export class CoreClient {
 
   private async fsGlob(op: { pattern: string; limit: number }): Promise<FsGlobResult> {
     return await globFiles(this.fileOpsHost(), op.pattern, op.limit)
+  }
+
+  // ── IDE 诊断（diagnostics/get 的壳侧适配）─────────────
+  //
+  // 判定"有没有问题"的逻辑（等待窗口、跳过、截断）都在 diagnostics.ts，
+  // 因为那部分能被 Node 单测钉住；这里只负责把 VS Code 的两个 API 递进去。
+
+  private diagnosticsHost(): DiagnosticsHost {
+    const self = this
+    return {
+      async open(path) {
+        const uri = self.uri(path)
+        // 只有被打开过的文档语言服务才会分析；打不开就抛，让上层跳过这个路径
+        await vscode.workspace.openTextDocument(uri)
+        // asRelativePath 给的是工作区相对路径；Windows 上是反斜杠，协议统一 `/`
+        return vscode.workspace.asRelativePath(uri, false).split('\\').join('/')
+      },
+      async read(path) {
+        const diagnostics = vscode.languages.getDiagnostics(self.uri(path))
+        const items: RawDiagnostic[] = diagnostics.map((d) => ({
+          // 这里保留 IDE 的 0-based 语义，1-based 的换算统一在纯逻辑里做
+          line: d.range.start.line,
+          column: d.range.start.character,
+          severity: d.severity,
+          message: d.message,
+          source: d.source,
+          code: d.code,
+        }))
+        return items
+      },
+    }
+  }
+
+  private async diagnosticsGet(paths: string[]): Promise<DiagnosticsResult> {
+    return await getDiagnostics(this.diagnosticsHost(), paths)
   }
 
   private async openShow(path: string, line?: number): Promise<{ ok: true }> {
