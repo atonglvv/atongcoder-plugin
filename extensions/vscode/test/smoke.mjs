@@ -265,6 +265,14 @@ function waitFor(predicate, label, timeoutMs = 30_000) {
   })
 }
 
+// 回滚链路要真 git：先如实报版本，缺了别让后面报一个看不懂的错
+try {
+  const { execFileSync } = await import('node:child_process')
+  console.log('✓ git 可用:', execFileSync('git', ['--version'], { encoding: 'utf8' }).trim())
+} catch (err) {
+  fail(`环境里没有可用的 git（回滚点必需）: ${err.message}`)
+}
+
 const ext = require(join(EXT_ROOT, 'out', 'extension.cjs'))
 console.log('✓ 扩展入口加载成功:', Object.keys(ext).join(', '))
 
@@ -416,7 +424,9 @@ if (writeEnd.event.stopReason !== 'endTurn') {
 }
 if (written.length !== 1) fail(`期望落盘 1 次，实际 ${written.length} 次`)
 if (written[0].text !== SMOKE_NEW_TEXT) fail(`落盘内容不对: ${JSON.stringify(written[0].text)}`)
-if (!written[0].path.endsWith('src/server.ts')) fail(`落盘路径不对: ${written[0].path}`)
+// Windows 上分隔符是反斜杠：断言前统一成 '/'
+const norm = (p) => String(p).replace(/\\/g, '/')
+if (!norm(written[0].path).endsWith('src/server.ts')) fail(`落盘路径不对: ${written[0].path}`)
 console.log('✓ 审批通过后真的落盘了，内容来自模型但经过用户确认')
 
 const writeStatuses = posted
@@ -481,8 +491,14 @@ if (denyStatuses.includes('running')) fail('拒绝之后还在执行，权限闸
 console.log(`✓ 用户拒绝后零落盘，状态机：${denyStatuses.join(' → ')}`)
 
 // 收尸：必须能干净退出，不留孤儿进程，临时工作区也不留在磁盘上
-rmSync(WS_ROOT, { recursive: true, force: true })
-rmSync(STORAGE_DIR, { recursive: true, force: true })
+for (const dir of [WS_ROOT, STORAGE_DIR]) {
+  try {
+    rmSync(dir, { recursive: true, force: true })
+  } catch (err) {
+    // Windows 上偶尔还占着句柄：清理失败不该让整条冒烟判红
+    console.log(`⚠ 临时目录没删干净（${dir}）: ${err.message}`)
+  }
+}
 ext.deactivate()
 await new Promise((r) => setTimeout(r, 800))
 mockModel.close()
