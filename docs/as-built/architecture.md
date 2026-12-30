@@ -123,7 +123,7 @@ JetBrains 侧故意不实现写入：写入必须走 PSI + `WriteCommandAction` 
 - **没有 Agent 循环**：一次 prompt = 一次补全 = 一个 turn，没有"看结果→再决定"的多轮决策
 - **没有工具层**：`read_file` / `write_file` / `run_command` 等工具尚未实现
 - **没有 checkpoint / 回滚**：协议里的 `checkpoint/*` 未注册
-- **没有索引**：`index/*` 未注册
+- **索引只有 L1 词法层**：`index/build` 已注册，`find_symbol`/`file_outline` 走 `CodeIndex`（内存、不落盘、无向量）；`index/status` 仍未注册
 - **没有共享 UI**：两端各自写了最小面板，没有共用组件
 
 这份清单是有意维护的：新人和 AI agent 最容易的错误就是**假设某个能力已经存在**并据此写代码。

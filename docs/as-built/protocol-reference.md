@@ -48,7 +48,7 @@ Content-Length: <字节数>\r\n
 | `provider/list` | 壳 → Core | ✅ 已实现（列出 6 个提供方，未配置的 `hasApiKey=false`） |
 | `provider/configure` | 壳 → Core | ✅ 已实现（下发 baseUrl/model/apiKey，**密钥只存内存、不落盘**） |
 | `provider/probe` | 壳 → Core | ✅ 已实现（`max_tokens:1` 的真实往返，返回延迟与回显，用于验证"通道真的通"） |
-| `index/build` `index/status` | 壳 → Core | ❌ 未注册 |
+| `index/build` | 壳 → Core | ✅ 建/重建 L1 词法索引，返回 `IndexStats{files,symbols,chunks,bytes,truncatedGlob,skippedLarge,builtAt}`；`force=false` 时已建好就直接复用（`reused:true`）。`index/status` 仍未注册（进度走 `indexStatus` 事件） |
 | `checkpoint/list` `checkpoint/restore` | 壳 → Core | ❌ 未注册 |
 | `event` | Core → 壳（通知） | ✅ 已实现 |
 | `request/editor` | Core → 壳（反向请求） | ✅ 已实现 |
@@ -125,6 +125,7 @@ CancelParams { sessionId, turnId? }
 | `fs/read` | `path`, `prefer: 'buffer' \| 'disk'` | `FsReadResult{text, version, eol, fromBuffer, truncated}` |
 | `fs/write` | `path`, `content`, `baseVersion`, `eol` | `FsWriteResult{ok, newVersion, appliedVia, conflict?}` |
 | `fs/stat` | `path` | `FsStatResult{exists, isFile, isDirectory, size?, version?}` |
+| `fs/glob` | `pattern`（如 `**/*.ts`）, `limit=500` | `FsGlobResult{files, truncated}`；路径相对工作区根、`/` 分隔、已排序 |
 | `fs/previewDiff` | `diff` | 只预览不落盘 |
 | `terminal/run` | `command`, `cwd`, `timeoutMs=120000`, `maxOutputBytes=65536` | `TerminalResult{exitCode, stdout, stderr, truncated, timedOut, interactiveDetected}` |
 | `diagnostics/get` | `paths[]` | 诊断列表 |
@@ -139,11 +140,13 @@ CancelParams { sessionId, turnId? }
 |---|---|---|
 | `fs/read` | ✅ 优先未保存 buffer | ✅ 已实现 |
 | `fs/stat` | ✅ | ✅ |
-| `fs/write` | ✅ 有实现（未接调用方） | ✅ 走 `Document.setText` + `WriteCommandAction`（进 undo 栈）；乐观锁比的是缓冲区内容 |
+| `fs/write` | ✅ 有实现 | ✅ 走 `Document.setText` + `WriteCommandAction`（进 undo 栈）；乐观锁比的是缓冲区内容 |
 | `fs/previewDiff` | ✅ | ❌（改动不另开窗口，直接在审批弹窗里给 diff 预览） |
+| `fs/glob` | ✅ `workspace.findFiles`（尊重 ignore） | ✅ 自写遍历（`**`/`*`/`?`，跳过 `node_modules`/`build`/`.gradle` 等；**不读** `.gitignore`，且截断时返回的顺序是遍历序而非全局字典序） |
 | `open/show` | ✅ | ❌ |
 | `terminal/run` | ❌ | ❌ |
 | `diagnostics/get` | ❌ | ❌ |
+| `checkpoint/*` | ✅ | ❌（握手如实声明 `checkpoint: false`） |
 
 JetBrains 侧的写**只能**经 `WriteCommandAction` + `Document` 完成：直接 `File.writeText`
 会绕开 undo 栈，用户按 Ctrl+Z 撤不回来（这正是此前它一直拒绝 `fs/write` 的原因）。
@@ -159,7 +162,7 @@ JetBrains 侧的写**只能**经 `WriteCommandAction` + `Document` 完成：直�
 | `plan` | `steps[{id,title,status}]` | 计划清单 |
 | `tokenUsage` | `input/output/cacheRead/cacheWrite`, `costUsd?` | 用量与成本 |
 | `checkpoint` | `filesChanged, added, removed` | 改动摘要（M0 无产出方） |
-| `indexStatus` | `phase, done, total` | 索引进度（M0 无产出方） |
+| `indexStatus` | `phase: 'scanning' \| 'ready' \| 'failed'`, `done`, `total`, `message?` | 索引进度；建索引可能几秒到几十秒，两端壳都把它渲染成中文行，否则用户以为卡死 |
 | `error` | `code`, `retryable`, `detail`, `hint?` | 错误（**带可重试性**） |
 | `turnEnd` | `stopReason` | `endTurn`/`cancelled`/`budgetExceeded`/`loopDetected`/`maxSteps`/`error` |
 
@@ -240,7 +243,7 @@ HTTP 402 + `insufficient_balance_error`。一开始我们把 402 归进 `PROVIDE
 
 代码里 `index.ts` 末尾已列 4 个未决问题，抄录于此以免丢：
 
-1. 多窗口同仓库：索引属主与文件锁归谁？
+1. 多窗口同仓库：索引属主与文件锁归谁？（当前：每个 Core 进程各自一份内存索引，不落盘、不加锁）
 2. Core 崩溃后的会话恢复语义（进行中的 turn 丢弃还是续跑？）
 3. Remote-SSH：二进制分发与平台判定细节（`platform` 必须是远端）
 4. `baseVersion` 冲突的完整交互（目前只定义了错误码与 `conflicts` 字段）

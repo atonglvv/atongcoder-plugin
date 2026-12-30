@@ -21,35 +21,41 @@ vibecoding/
 
 ## 2. 逐文件说明
 
-### packages/protocol（523 + 124 行）
+### packages/protocol（约 880 行）
 
 | 文件 | 行数 | 干什么 |
 |---|---|---|
-| `src/index.ts` | 523 | **协议唯一事实来源**：所有 zod schema、枚举（`Platform`/`Risk`/`Mode`/`ErrorCode`）、`Methods` 常量表、`ALWAYS_ASK`、`mustAlwaysAsk()` |
+| `src/index.ts` | 761 | **协议唯一事实来源**：所有 zod schema、枚举（`Platform`/`Risk`/`Mode`/`ErrorCode`）、`Methods` 常量表、`ALWAYS_ASK`、`mustAlwaysAsk()` |
 | `src/framing.ts` | 124 | `encodeFrame()` / `FrameDecoder`：`Content-Length` 帧的增量编解码状态机 |
-| `src/framing.test.ts` | — | 7 项帧格式测试（半包、多帧、多字节字符、超长、坏头） |
+| `src/framing.test.ts` | 91 | 10 项帧格式测试（半包、多帧、多字节字符、超长、坏头） |
+| `src/fixtures.test.ts` | 88 | 27 项契约测试：两端共用的 `fixtures/protocol/` 样例必须仍能解析 |
 | `package.json` | — | `@vibecoding/protocol`，build = `tsc`（产出 dist 供另两个包消费） |
 
-### packages/core（约 950 行）
+### packages/core（约 2900 行）
 
 | 文件 | 行数 | 干什么 |
 |---|---|---|
 | `src/main.ts` | 87 | 入口：`--stdio` / `--version` 参数、stdout 纪律、进程生命周期 |
-| `src/server.ts` | 261 | 方法分发（switch）、`initialize` 校验与能力声明、会话记账、`shutdown` |
+| `src/server.ts` | 858 | 方法分发（switch）、`initialize` 校验与能力声明、会话记账、turn 循环、`index/build`、`shutdown` |
+| `src/tools.ts` | 575 | 六个工具的目录与参数解析、`ToolLayer`、审批循环、写前 `prepareWrite` |
+| `src/permission.ts` + `permission-broker.ts` | 约 400 | 纯函数式判定 + `request/permission` 往返（超时/非法一律拒绝） |
+| `src/index/*.ts` | 849 | L1 代码索引：`tokenize` / `bm25` / `chunker` / `code-index`（无原生模块、不落盘） |
 | `src/rpc.ts` | 227 | `Peer` 类：帧读写、id 分配、超时、反向调用 `call()`、错误信封 |
-| `src/editor-gateway.ts` | 70 | `EditorGateway`：把 `fsRead/fswrite/terminalRun` 变成 `request/editor` 往返 |
+| `src/editor-gateway.ts` | 131 | `EditorGateway`：把 `fsRead/fswrite/fsList/fsSearch/fsGlob/checkpoint*` 变成 `request/editor` 往返 |
 | `src/version.ts` | 1 | 版本号单一来源（`--version` 与握手都用它） |
 | `scripts/pack.ts` | 191 | `TARGETS` 表（5 平台）→ `bun build --compile`，先确保 protocol 已构建 |
 | `scripts/check-plain.ts` | 154 | `plain:check`：扫 Core 源码禁止出现 fs/child_process/vscode/com.intellij 等符号 |
-| `test/e2e.test.ts` | — | 12 项端到端测试（真实 spawn 子进程） |
+| `test/e2e.test.ts` | — | 22 项端到端测试（真实 spawn 子进程 + 真 SSE + 假壳） |
+| `test/index.test.ts` | 320 | 23 项索引单测（切分/BM25/切块/增量刷新/截断/进度） |
 
 ### extensions/vscode（约 930 行）
 
 | 文件 | 行数 | 干什么 |
 |---|---|---|
 | `src/extension.ts` | 49 | 激活入口：注册 `vibecoding.open`、`vibecoding.showCoreLog` 命令 |
-| `src/coreClient.ts` | 467 | 起子进程、握手、请求/响应配对、**实现 `request/editor` 的 `fs/*` 与 `open/show`**、`fs/write` 乐观锁 |
-| `src/chatPanel.ts` | 217 | Webview 面板：渲染事件流、CSP、主题颜色变量 |
+| `src/coreClient.ts` | 752 | 起子进程、握手、请求/响应配对、**实现 `request/editor` 的 `fs/*` 与 `open/show`**、`fs/write` 乐观锁 |
+| `src/fileOps.ts` | 190 | 列目录 / 检索 / `fs/glob` 的纯逻辑（注入 `findFiles` 以便纯 node 单测） |
+| `src/chatPanel.ts` | — | Webview 面板：渲染事件流、CSP、主题颜色变量 |
 | `test/smoke.mjs` | 195 | 无头冒烟：不开编辑器窗口，直接跑 Core 链路，验退出与孤儿进程 |
 | `esbuild.mjs` | — | 打包成单文件 `out/extension.js` |
 | `package.json` | — | 配置项 `corePath` / `coreArgs` / `logCoreStderr`、命令、菜单 |

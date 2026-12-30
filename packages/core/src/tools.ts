@@ -8,6 +8,8 @@
 //      也不能因为"审批 UI 还没接上"就默默放行
 
 import {
+  FileOutlineArgs,
+  FindSymbolArgs,
   ListDirArgs,
   ReadFileArgs,
   SearchFilesArgs,
@@ -21,6 +23,8 @@ import {
 } from '@vibecoding/protocol'
 
 import type { EditorGateway } from './editor-gateway.js'
+import type { SymbolKind } from './index/chunker.js'
+import type { CodeIndex } from './index/code-index.js'
 import type { PermissionEngine } from './permission.js'
 
 /** 工具目录：交给模型的 function calling 定义，同时是 risk 的唯一来源 */
@@ -85,6 +89,39 @@ export const TOOL_CATALOG: readonly ToolSpec[] = [
       required: ['query'],
     },
   },
+  {
+    name: 'find_symbol',
+    description:
+      '按符号名或关键词定位代码位置（函数/类/方法/接口/类型/常量），返回文件、行号与声明行。' +
+      '这是词法索引（标识符切分 + BM25），不是语义搜索：命中正文注释也算命中，' +
+      '所以拿到候选后仍应 read_file 确认。首次调用会先建索引（新工程可能要几秒）。',
+    risk: 'read',
+    params: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: '符号名或关键词，如 getUserProfile、用户 校验' },
+        kind: {
+          type: 'string',
+          description: '可选：function/class/method/interface/type/const/enum/module',
+        },
+        path: { type: 'string', description: '可选：只看某个文件或目录下的结果（路径前缀）' },
+        limit: { type: 'number', description: '返回条数 1–50，默认 10' },
+      },
+      required: ['query'],
+    },
+  },
+  {
+    name: 'file_outline',
+    description: '列出一个源文件的符号大纲（声明名、种类、起止行号），用来快速了解文件结构。',
+    risk: 'read',
+    params: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: '相对于工作区根的文件路径' },
+      },
+      required: ['path'],
+    },
+  },
 ] as const
 
 const RISK_BY_TOOL: Record<ToolName, Risk> = {
@@ -92,6 +129,9 @@ const RISK_BY_TOOL: Record<ToolName, Risk> = {
   list_dir: 'read',
   search_files: 'read',
   write_file: 'write',
+  // 索引只读工作区、只读返回结果；它不落盘、不改文件
+  find_symbol: 'read',
+  file_outline: 'read',
 }
 
 export type ToolOutcome =
@@ -158,6 +198,10 @@ function parseArgs(tool: ToolName, args: Record<string, unknown>): Record<string
       return SearchFilesArgs.parse(args)
     case 'write_file':
       return WriteFileArgs.parse(args)
+    case 'find_symbol':
+      return FindSymbolArgs.parse(args)
+    case 'file_outline':
+      return FileOutlineArgs.parse(args)
   }
 }
 
@@ -166,6 +210,8 @@ export class ToolLayer {
     private readonly editor: EditorGateway,
     private readonly permission: PermissionEngine,
     private readonly approver?: ToolApprover,
+    /** 代码索引：缺省时两个符号类工具会明确报"索引未启用"，而不是假装查过了 */
+    private readonly index?: CodeIndex,
   ) {}
 
   list(): readonly ToolSpec[] {
@@ -224,6 +270,13 @@ export class ToolLayer {
         risk,
       }
     }
+  }
+
+  private requireIndex(): CodeIndex {
+    if (this.index === undefined) {
+      throw new Error('代码索引未启用：当前 Core 没有挂载索引，请改用 read_file / search_files')
+    }
+    return this.index
   }
 
   /** 返回 deny，或带着（可能被用户改过的）args 放行 */
@@ -292,6 +345,47 @@ export class ToolLayer {
     prep?: WritePrep,
   ): Promise<unknown> {
     switch (tool) {
+      case 'find_symbol': {
+        const a = args as { query: string; kind?: SymbolKind; path?: string; limit: number }
+        const index = this.requireIndex()
+        const stats = await index.ensureBuilt()
+        const hits = index.findSymbols(a.query, {
+          ...(a.kind === undefined ? {} : { kind: a.kind }),
+          ...(a.path === undefined ? {} : { pathPrefix: a.path }),
+          limit: a.limit,
+        })
+        return {
+          query: a.query,
+          hits,
+          // 如实报索引覆盖情况：被截断时模型该知道"可能还有别处"，别把空结果当不存在
+          index: {
+            files: stats.files,
+            symbols: stats.symbols,
+            truncated: stats.truncatedGlob,
+            skippedLarge: stats.skippedLarge,
+          },
+          hint:
+            hits.length === 0
+              ? '索引里没有命中。可以换更短的关键词、去掉 kind/path 过滤，或用 search_files 做全文检索。'
+              : undefined,
+        }
+      }
+      case 'file_outline': {
+        const a = args as { path: string }
+        const index = this.requireIndex()
+        const out = await index.outlineOf(a.path)
+        return {
+          path: out.path,
+          symbols: out.symbols.map((s) => ({
+            name: s.name,
+            kind: s.kind,
+            startLine: s.startLine,
+            endLine: s.endLine,
+          })),
+          // 现读的文件不在索引里：说明它是新文件或索引没覆盖到
+          indexed: out.indexed,
+        }
+      }
       case 'read_file': {
         const a = args as { path: string; startLine?: number; endLine?: number }
         const read = await this.editor.fsRead(a.path, 'buffer')
@@ -344,6 +438,16 @@ export class ToolLayer {
             `写入被拒绝：${a.path} 在审批期间被改动过（磁盘版本 ${written.newVersion}）。请重新读取后再写`,
           )
         }
+        // 写完立刻更新索引：否则模型下一步按符号定位会拿到旧行号，
+        // 而旧行号正是"改完代码后瞎猜位置"的根源。失败不影响写结果本身。
+        // 只在索引已经建过时才刷新：没建过的索引不该因为一次写就多花一次 IPC
+        if (this.index?.built === true) {
+          try {
+            await this.index.refresh(a.path)
+          } catch {
+            /* 索引是加速器，不是正确性依赖 */
+          }
+        }
         return {
           path: a.path,
           ok: true,
@@ -359,6 +463,13 @@ export class ToolLayer {
 /** 一行摘要，进 toolCall 事件的 resultPreview */
 function describe(result: unknown): string {
   const r = result as Record<string, unknown>
+  if (Array.isArray(r.hits)) {
+    const first = r.hits[0] as { name?: string; path?: string; startLine?: number } | undefined
+    if (first === undefined) return '索引里没有命中'
+    const more = r.hits.length > 1 ? ` 等 ${r.hits.length} 处` : ''
+    return `定位到 ${String(first.name)}（${String(first.path)}:${String(first.startLine)}）${more}`
+  }
+  if (Array.isArray(r.symbols)) return `列出 ${r.symbols.length} 个符号`
   if (typeof r.text === 'string') {
     const total = typeof r.totalLines === 'number' ? `（共 ${r.totalLines} 行）` : ''
     return `${String(r.path)} 读取成功${total}`

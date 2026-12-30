@@ -39,6 +39,13 @@ fun main() {
         File(root, ".git/objects/blob").writeText("TODO: never\n")
         File(root, ".hidden/secret.txt").writeText("TODO: hidden\n")
         File(root, "src/logo.bin").writeBytes(byteArrayOf(0, 1, 0x54, 0x4f, 0x44, 0x4f))
+        // glob 用：第三个 .ts 用于测截断与「正好等于 limit 不算截断」
+        File(root, "src/deep/c.ts").writeText("export const c = 3\n")
+        File(root, "node_modules/pkg").mkdirs()
+        File(root, "build").mkdirs()
+        File(root, "node_modules/pkg/x.ts").writeText("export const x = 1\n")
+        File(root, "build/out.ts").writeText("export const out = 1\n")
+        File(root, "empty").mkdirs()
 
         check("列目录：一层不含孙辈，目录在前") {
             val r = FileOps.list(root, "src", 1, 100, false)
@@ -71,6 +78,53 @@ fun main() {
         check("列目录：路径不存在返回空") {
             val r = FileOps.list(root, "nope", 1, 10, false)
             assertEquals(0, r.entries.size, "条目数")
+        }
+
+        check("glob：跨层通配命中并按字典序") {
+            val r = FileOps.glob(root, "**/*.ts", 500)
+            assertEquals(listOf("src/a.ts", "src/deep/b.ts", "src/deep/c.ts"), r.files, "文件")
+            assertEquals(false, r.truncated, "truncated")
+        }
+
+        check("glob：星号不跨目录") {
+            val r = FileOps.glob(root, "src/*.ts", 500)
+            assertEquals(listOf("src/a.ts"), r.files, "文件")
+        }
+
+        check("glob：问号匹配单个非斜杠字符") {
+            assertEquals(listOf("src/a.ts"), FileOps.glob(root, "src/?.ts", 500).files, "单字符")
+            assertEquals(0, FileOps.glob(root, "src/???.ts", 500).files.size, "不能多字符")
+        }
+
+        check("glob：跳过依赖/构建目录与隐藏目录") {
+            val files = FileOps.glob(root, "**/*.ts", 500).files
+            assertTrue(files.none { it.contains("node_modules") }, "node_modules 不应出现")
+            assertTrue(files.none { it.startsWith(".git/") }, ".git 不应出现")
+            assertTrue(files.none { it.startsWith(".hidden/") }, ".hidden 不应出现")
+            assertTrue(files.none { it.startsWith("build/") }, "build 不应出现")
+        }
+
+        check("glob：达到 limit 立即截断，条数正好等于 limit") {
+            val r = FileOps.glob(root, "**/*.ts", 2)
+            assertEquals(2, r.files.size, "文件数")
+            assertEquals(true, r.truncated, "truncated")
+        }
+
+        check("glob：命中数正好等于 limit 不算截断") {
+            val r = FileOps.glob(root, "**/*.ts", 3)
+            assertEquals(3, r.files.size, "文件数")
+            assertEquals(false, r.truncated, "truncated")
+        }
+
+        check("glob：空目录返回空列表") {
+            val r = FileOps.glob(root, "empty/**/*.md", 500)
+            assertEquals(0, r.files.size, "文件数")
+            assertEquals(false, r.truncated, "truncated")
+        }
+
+        check("glob：大小写不敏感") {
+            val r = FileOps.glob(root, "SRC/*.TS", 500)
+            assertEquals(listOf("src/a.ts"), r.files, "文件")
         }
 
         check("检索：行号与列号、每行多处命中") {
@@ -129,5 +183,5 @@ fun main() {
         println("❌ FileOps 校验失败：$failures 项")
         kotlin.system.exitProcess(1)
     }
-    println("✅ FileOps 校验通过（12 项）")
+    println("✅ FileOps 校验通过（20 项）")
 }

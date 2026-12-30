@@ -32,6 +32,7 @@ import {
 
 import { CheckpointError, TurnCheckpoint } from './checkpoint.js'
 import { EditorGateway } from './editor-gateway.js'
+import { CodeIndex, type IndexStats } from './index/code-index.js'
 import { PermissionBroker } from './permission-broker.js'
 import { PermissionEngine } from './permission.js'
 import { ProviderRegistry } from './provider/registry.js'
@@ -86,8 +87,33 @@ export class AgentServer {
   /** turnId → 取消句柄。取消必须真能中断网络流，不能只是打个标记 */
   private readonly inflight = new Map<string, AbortController>()
 
+  /** L1 代码索引：懒建，一次进程一份（窗口/工作区变化需要重建时走 index/build） */
+  private readonly index: CodeIndex
+
   constructor(private readonly peer: Peer) {
     this.editor = new EditorGateway(peer)
+    this.index = new CodeIndex(
+      {
+        glob: async (pattern, limit) => await this.editor.fsGlob(pattern, limit),
+        read: async (path) => {
+          const r = await this.editor.fsRead(path, 'buffer')
+          return { text: r.text, version: r.version, truncated: r.truncated }
+        },
+      },
+      {
+        onProgress: (p) => {
+          // 索引进度必须能被看见：建索引可能几秒到几十秒，
+          // 不报进度的话用户只会觉得"卡住了"
+          this.emit({
+            type: 'indexStatus',
+            phase: p.phase === 'failed' ? 'failed' : p.phase === 'ready' ? 'ready' : 'scanning',
+            done: p.done,
+            total: p.total,
+            ...(p.message === undefined ? {} : { message: p.message }),
+          })
+        },
+      },
+    )
   }
 
   /** 统一入口：按 method 分发。未注册的方法返回 methodNotFound（不误报 success）。 */
@@ -111,6 +137,8 @@ export class AgentServer {
         return this.checkpointList(rawParams)
       case Methods.checkpointRestore:
         return this.checkpointRestore(rawParams)
+      case Methods.indexBuild:
+        return this.indexBuild(rawParams)
       case Methods.shutdown:
         return this.shutdown()
       default:
@@ -142,6 +170,22 @@ export class AgentServer {
       throw new RpcError(RpcErrorCodes.unsupportedOp, '当前 IDE 壳未实现 checkpoint，无法回滚')
     }
     return await this.editor.checkpointRestore(params.data.checkpointId, params.data.strategy)
+  }
+
+  // ── 代码索引（L1 · 词法符号 + BM25，不是向量检索）────────
+
+  /**
+   * `index/build`：显式建/重建索引。
+   * 参数 `force=true` 时丢弃旧索引重建（默认复用已建好的）。
+   */
+  private async indexBuild(rawParams: unknown): Promise<IndexStats & { reused: boolean }> {
+    this.requireInit()
+    const force = (rawParams as { force?: unknown } | undefined)?.force === true
+    if (!force && this.index.built) {
+      return { ...this.index.snapshot, reused: true }
+    }
+    const stats = await this.index.build()
+    return { ...stats, reused: false }
   }
 
   // ── 握手 ──────────────────────────────────────────────
@@ -190,7 +234,7 @@ export class AgentServer {
       phase: 'idle',
       done: 0,
       total: 0,
-      message: '索引未启用（M0 范围）',
+      message: '索引待命（首次按符号检索或 index/build 时建立）',
     })
 
     return {
@@ -207,7 +251,9 @@ export class AgentServer {
       // 只有壳真的实现了才有回滚点；JetBrains 侧没有，就如实说没有
       checkpoint: this.init?.capabilities.checkpoint ?? false,
       mcpServer: false,
+      // 向量检索没有；L1 词法索引有（find_symbol / file_outline 靠它）
       semanticIndex: false,
+      codeIndex: true,
     }
   }
 
@@ -310,7 +356,12 @@ export class AgentServer {
         workspaceRoots: this.requireInit().workspaceRoots,
         mode: session.mode,
       })
-      const tools = new ToolLayer(this.editor, permission, new PermissionBroker(this.peer))
+      const tools = new ToolLayer(
+        this.editor,
+        permission,
+        new PermissionBroker(this.peer),
+        this.index,
+      )
       const checkpoint = new TurnCheckpoint(
         this.editor,
         turnId,

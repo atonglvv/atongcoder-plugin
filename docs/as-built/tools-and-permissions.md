@@ -25,18 +25,24 @@ JetBrains 侧现在也有写能力了：`request/permission` 弹原生审批框�
 
 | 位置 | 内容 |
 |---|---|
-| `packages/protocol/src/index.ts` | `EditorOp`：`fs/list`、`fs/search`、`checkpoint/create\|settle\|list\|restore`；`CheckpointInfo`（含 `settled`）/ `CheckpointRestoreResult`；`ToolName` / `ToolSpec.mutates`；四个工具的参数 schema；事件 `checkpoint` |
+| `packages/protocol/src/index.ts` | `EditorOp`：`fs/list`、`fs/search`、`fs/glob`、`checkpoint/create\|settle\|list\|restore`；`CheckpointInfo`（含 `settled`）/ `CheckpointRestoreResult`；`ToolName` / `ToolSpec.mutates`；六个工具的参数 schema；事件 `checkpoint` / `indexStatus`；方法 `index/build` |
 | `packages/core/src/permission.ts` | `PermissionEngine`（纯函数式判定）、`normalizePath`、`resolveWorkspacePath` |
-| `packages/core/src/tools.ts` | `TOOL_CATALOG`（4 个工具，risk 唯一来源）、`ToolLayer`、`gateToolCall`（审批循环）、`prepareWrite`（读现状算 diff + 乐观锁）、`diffStats` |
-| `packages/core/src/editor-gateway.ts` | `fsList()` / `fsSearch()` 两个反向调用封装 |
+| `packages/core/src/tools.ts` | `TOOL_CATALOG`（6 个工具，risk 唯一来源）、`ToolLayer`、`gateToolCall`（审批循环）、`prepareWrite`（读现状算 diff + 乐观锁）、`diffStats` |
+| `packages/core/src/editor-gateway.ts` | `fsList()` / `fsSearch()` / `fsGlob()` 反向调用封装 |
+| `packages/core/src/index/tokenize.ts` | 标识符切分（camelCase/缩写/snake/点号/路径）、停用词、中文整段保留 |
+| `packages/core/src/index/bm25.ts` | BM25 倒排表（k1=1.2, b=0.75）、按 id 替换、`removeByPrefix` 摘文件 |
+| `packages/core/src/index/chunker.ts` | 声明正则 + 花括号配对（Python 走缩进）切符号块；13 种扩展名 |
+| `packages/core/src/index/code-index.ts` | `CodeIndex`：并发枚举/读取、符号表、`refresh`、`findSymbols`、`outlineOf`、进度回调 |
 | `packages/core/src/permission-broker.ts` | `PermissionBroker`：`request/permission` 往返，把壳的答复变成 `PermissionDecision` |
 | `packages/core/src/checkpoint.ts` | `TurnCheckpoint`：一轮一份快照、首次写入前建、建不出来就阻断写入、结束补 settle |
 | `extensions/vscode/src/checkpoints.ts` | `CheckpointStore`：影子仓库的 `create` / `settle` / `list` / `restore`（只调 git CLI） |
 | `packages/core/src/server.ts` | turn 循环（工具调用、刹车、事件发射）、`request/permission` 接线、`checkpoint/*` 转发 |
 
-四个工具：`read_file`（带行号切片、优先读未保存 buffer）、`list_dir`（尊重 IDE 忽略规则）、
-`search_files`（字面量/正则 + glob 过滤）——三者 risk 为 `read`；
+六个工具：`read_file`（带行号切片、优先读未保存 buffer）、`list_dir`（尊重 IDE 忽略规则）、
+`search_files`（字面量/正则 + glob 过滤）、`find_symbol`（按符号名/关键词定位）、
+`file_outline`（列文件符号大纲）——五个 risk 为 `read`；
 `write_file`（整文件覆盖）risk 为 `write`，做事方式见 §4.2。
+两个符号工具依赖 L1 代码索引，见 §4.5。
 
 `write_file` 只接受**整文件内容**，不接受补丁：整文件才可能算出可信 diff、
 才可能回滚、才能和 `baseVersion` 对上。
@@ -174,6 +180,27 @@ Core 不碰文件系统，git 只在壳里跑。
 4. `strategy: 'hard'` 才无条件覆盖；VS Code 面板的命令只用 `merge`
 5. `before` 里不存在的文件（Agent 新建的）→ 回滚时删除；删除走回收站
 
+## 4.5 代码索引与 `find_symbol` / `file_outline`
+
+索引是**词法的**，不是语义的：`capabilities.semanticIndex` 仍为 `false`，没有向量、没有嵌入、
+没有调用任何模型。之所以先做这一层，是因为"按名字找函数"是 Agent 最常用的动作，
+而纯全文检索（`search_files`）拿到的是几十条命中行，模型还得自己猜哪条是声明。
+
+链路：`find_symbol` → 索引没建就先建 → `fs/glob` 按扩展名逐个枚举（`**/*.ts`、`**/*.kt`…）
+→ 并发 `fs/read`（8 路，单文件 >200KB 跳过，最多 400 个文件）→ `chunker` 切符号块
+→ `tokenize` + BM25 建倒排 → 名称加权排序（全等 +6 / 前缀 +3 / 包含 +1.5 / 全部查询词都在名字里 +2）。
+
+三条必须诚实说明的边界：
+
+1. **没有真解析器**：用正则认声明，花括号配对算块结尾。字符串/注释里的 `{` `}` 会把块切歪；
+   一行写多个声明只会认出第一个；`export default () => {}` 这类匿名导出认不出名字。
+2. **可能不全**：`fs/glob` 被 `limit` 截断或文件数超 `maxFiles` 时，
+   工具结果里 `index.truncated` 为 `true`（不假装搜过全仓）；单文件超 `maxFileBytes` 计入 `skippedLarge`。
+3. **不落盘**：进程退出即失效，下次启动重建；`write_file` 成功后只 `refresh` 那一个文件。
+
+壳侧的 `fs/glob` 差异见 §5.1：VS Code 尊重 ignore 规则，JetBrains 不读 `.gitignore`
+（所以 IDEA 里可能把 `build/` 里的产物也索引进去，靠硬编码跳过目录缓解）。
+
 ## 4.4 审批往返的超时
 
 `PermissionBroker` 给 `request/permission` 单独设了 5 分钟超时（`APPROVAL_TIMEOUT_MS`），
@@ -201,7 +228,14 @@ Core 不碰文件系统，git 只在壳里跑。
   测试只证明"这条决策被正确转成 `PermissionDecision`"，
   "下一次同类调用真的不再问人"由 Core 侧 `permission.test.ts` 覆盖
 - ⚠️ e2e 只覆盖 Core ↔ 假壳 ↔ 假模型；**真 IDE + 真模型下的写文件尚未验证**
-- ⚠️ JetBrains 侧检索仍不读 ignore 规则（见 §5.1）
+- ⚠️ JetBrains 侧检索与 `fs/glob` 仍不读 ignore 规则（见 §5.1）
+- ⚠️ **代码索引是词法层，不是语义检索**：没有向量/嵌入，同义词、自然语言问句（"哪里在扣款"）
+  命中率靠关键词，不靠理解；没有真解析器，注释/字符串里的花括号会切歪（见 §4.5）
+- ⚠️ 索引只在内存、每个 Core 进程一份：多窗口同仓库会各建一份，
+  没有落盘缓存、没有文件监听（只有 `write_file` 之后手动 `refresh` 那一个文件；
+  用户在 IDE 里手改文件不会触发刷新，下一次 `find_symbol` 可能拿到旧行号）
+- ⚠️ `indexStatus` 只覆盖扫描阶段，没有分阶段百分比；`index/status` 方法仍未注册
+- ⚠️ 索引的真实工程压力（几十万行、几万文件）**没有实测**：`maxFiles=400` 是保守默认值
 
 ## 5.1 壳侧实现（`fs/list` / `fs/search` / `request/permission`）
 
@@ -209,10 +243,11 @@ Core 不碰文件系统，git 只在壳里跑。
 |---|---|---|
 | 列目录 | `workspace.fs.readDirectory` + 自写递归 | `java.io.File.listFiles` + 自写递归 |
 | 检索候选 | `workspace.findFiles`（**尊重** `.gitignore` / `files.exclude` / `search.exclude`） | 自写递归（**不读** ignore 规则，这是已知缺口） |
+| 文件枚举 `fs/glob` | `workspace.findFiles(RelativePattern(第一个工作区根))`，`\` 归一成 `/`，去重排序 | 自写 glob（`**`/`*`/`?`，大小写不敏感，跳过 `node_modules`/`build`/`dist`/`.gradle`/`.idea`/`vendor`/`target` 与点开头目录）；**截断时返回的是遍历序前缀，不是全局字典序前 N** |
 | `request/permission` | 面板审批卡片（允许一次 / 本轮同类都允许 / 改参数 / 拒绝），面板不可见时回落原生 modal；`read` 自动放行 | 原生 `DialogWrapper` 弹窗（同上四选一，带 diff 预览）；`read` 自动放行，弹窗起不来时 fail closed |
 | `fs/write` | ✅ `WorkspaceEdit` 或 `writeFile` + `baseVersion` 校验 + `conflict` | ✅ `Document.setText` + `WriteCommandAction`（进 undo 栈），`appliedVia: "psi"`，版本口径 `sha256:<hex>` |
 | `checkpoint/*` | ✅ 影子 git 仓库：`create` / `settle` / `list` / `restore`（命令「回滚到某个版本」） | ❌ 未实现，握手时如实声明 `checkpoint: false` |
-| 逻辑单测 | `extensions/vscode/test/file-ops.test.mjs`（12 例，真实临时目录） | `extensions/jetbrains/tools/FileOpsCheck.kt`（12 例，真实临时目录） |
+| 逻辑单测 | `extensions/vscode/test/file-ops.test.mjs`（含 4 例 glob，真实临时目录；`pnpm --filter vibecoding-vscode test` 共 34 例） | `extensions/jetbrains/tools/FileOpsCheck.kt`（20 项，真实临时目录） |
 | 写/审批逻辑单测 | `extensions/vscode/test/*.test.mjs`（含乐观锁与冲突） | `extensions/jetbrains/tools/WritePlanCheck.kt`（17 例：版本口径、换行归一、乐观锁、diff 预览、审批策略） |
 | 命令 | `pnpm --filter vibecoding-vscode test` | `bash scripts/check-file-ops.sh`、`bash scripts/check-write-plan.sh`（`pnpm check:jb` 内含） |
 
@@ -235,13 +270,18 @@ Core 不碰文件系统，git 只在壳里跑。
   Agent 写完能回滚、用户手改后只报冲突不覆盖、`hard` 才覆盖、只动快照涉及的文件、
   新建/删除文件的回滚、`list` 顺序与 `settled` 标记、未 settle 时一切当冲突、
   **用户自己的 `.git` 完全不受影响**、`.vibecoding` 与影子仓库自己被排除、空工作区不报错
-- `packages/core/test/e2e.test.ts`（21 例，真子进程 + 真 SSE + 假壳）：其中 8 例专测工具与回滚——
+- `packages/core/test/index.test.ts`（23 例）：标识符切分、BM25 排序与增量删除不发散、
+  切块行号与嵌套花括号、Python 缩进、Kotlin/TS 多声明、`CodeIndex` 构建/名称加权/kind 与 path 过滤/
+  `ensureBuilt` 只建一次/单文件增量刷新/文件被删/`maxFiles` 截断标记/进度阶段/未索引文件现读/读失败跳过
+- `packages/core/test/e2e.test.ts`（22 例，真子进程 + 真 SSE + 假壳）：其中 9 例专测工具与索引——
   成功往返（含 `tools` 下发、`tool_calls` 分片拼接、`role:tool` 回灌、三态事件）、
   未知工具不执行也不发 IPC、原地打转触发 `loopDetected`、端点拒收 `tools` 时降级为纯对话、
   **写文件走完整审批往返**（`fs/stat` → `fs/read` → `request/permission`（带 diff）→
   `fs/write`（带 `baseVersion`）→ 结果回灌）、**用户拒绝时全程没有一次 `fs/write`**、
   **写之前先 `checkpoint/create`、写完 `checkpoint/settle`、并推 `checkpoint` 事件**、
-  **建不出快照时连 `fs/write` 都不发**（模型收到"已阻止本轮写入"）
+  **建不出快照时连 `fs/write` 都不发**（模型收到"已阻止本轮写入"）、
+  **`find_symbol` 先发 `fs/glob`+`fs/read` 建索引、推 `indexStatus`（scanning→ready）、
+  再把带文件与行号的命中回灌给模型**
 - `packages/core/test/permission-broker.test.ts`（6 例）：approve/approveTurn/edit 透传、
   超时/抛错拒绝、结构不合法拒绝、`requestId` 不匹配拒绝、5 分钟超时真的传下去
 - `packages/core/test/permission.test.ts`（31 例）：路径逃逸、`.git` 写入、

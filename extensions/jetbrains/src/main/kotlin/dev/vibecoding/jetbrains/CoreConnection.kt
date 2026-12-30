@@ -257,6 +257,16 @@ class CoreConnection(
                 val eol = params.path("eol").takeIf { !it.isNull }?.asText() ?: "\n"
                 editor.write(path, content, baseVersion, eol)
             }
+            "fs/glob" -> {
+                val pattern = params?.path("pattern")?.takeIf { !it.isNull }?.asText()
+                    ?: throw IllegalArgumentException("fs/glob 缺少 pattern")
+                val limit = params?.path("limit")?.asInt(500) ?: 500
+                val r = FileOps.glob(editor.workspaceRoot(), pattern, limit)
+                mapper.createObjectNode().apply {
+                    putArray("files").also { arr -> r.files.forEach { arr.add(it) } }
+                    put("truncated", r.truncated)
+                }
+            }
             "fs/list" -> {
                 val depth = params?.path("depth")?.asInt(1) ?: 1
                 val limit = params?.path("limit")?.asInt(200) ?: 200

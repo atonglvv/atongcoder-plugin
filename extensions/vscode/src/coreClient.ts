@@ -7,7 +7,7 @@ import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
-import { isAbsolute, join, relative, sep } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 
 import {
   FrameDecoder,
@@ -17,6 +17,7 @@ import {
   type Diff,
   type EditorOp,
   type Event,
+  type FsGlobResult,
   type FsListResult,
   type FsReadResult,
   type FsSearchResult,
@@ -34,7 +35,7 @@ import {
 import * as vscode from 'vscode'
 
 import { CheckpointStore, type CheckpointHost } from './checkpoints.js'
-import { listDirectory, searchFiles, type FileOpsHost } from './fileOps.js'
+import { globFiles, listDirectory, searchFiles, type FileOpsHost } from './fileOps.js'
 
 export type Platform =
   | 'win32-x64'
@@ -357,6 +358,8 @@ export class CoreClient {
         return this.fsList(op) as Promise<FsListResult>
       case 'fs/search':
         return this.fsSearch(op) as Promise<FsSearchResult>
+      case 'fs/glob':
+        return this.fsGlob(op) as Promise<FsGlobResult>
       case 'checkpoint/create': {
         const store = await this.checkpointStore()
         const info = await store.create({ turnId: op.turnId, label: op.label })
@@ -597,12 +600,6 @@ export class CoreClient {
     return pathOrRel === '' || pathOrRel === '.' ? root : join(root, pathOrRel)
   }
 
-  /** 绝对路径 → 工作区相对路径（协议里工具侧统一用相对路径，跨机可读） */
-  private toWorkspaceRelative(absolute: string): string {
-    const rel = relative(this.workspaceRoot(), absolute).split(sep).join('/')
-    return rel === '' ? '.' : rel
-  }
-
   private fileOpsHost(): FileOpsHost {
     const self = this
     return {
@@ -640,8 +637,12 @@ export class CoreClient {
         const folder = vscode.workspace.workspaceFolders?.[0]
         if (!folder) throw new Error('没有打开的工作区文件夹，无法检索文件')
         const pattern = new vscode.RelativePattern(folder, options.glob ?? '**/*')
-        const uris = await vscode.workspace.findFiles(pattern, undefined, 2000)
-        return uris.map((u) => self.toWorkspaceRelative(u.fsPath)).filter((p) => !p.startsWith('../'))
+        // limit 只在 glob 枚举里显式传（多取 1 条判断截断）；检索维持原来的 2000 上限
+        const uris = await vscode.workspace.findFiles(pattern, undefined, options.limit ?? 2000)
+        // asRelativePath 给出工作区相对路径；Windows 上是反斜杠，协议里统一成 `/`
+        return uris
+          .map((u) => vscode.workspace.asRelativePath(u, false).split('\\').join('/'))
+          .filter((p) => !p.startsWith('../'))
       },
     }
   }
@@ -663,6 +664,10 @@ export class CoreClient {
     maxResults: number
   }): Promise<FsSearchResult> {
     return await searchFiles(this.fileOpsHost(), op)
+  }
+
+  private async fsGlob(op: { pattern: string; limit: number }): Promise<FsGlobResult> {
+    return await globFiles(this.fileOpsHost(), op.pattern, op.limit)
   }
 
   private async openShow(path: string, line?: number): Promise<{ ok: true }> {

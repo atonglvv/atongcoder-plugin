@@ -11,9 +11,10 @@ JetBrains IDEA 与 VS Code 的**自主改代码**插件（类 Cline / Devin 的�
 共享 TypeScript Core（独立子进程、编译成单二进制）+ 两个薄壳，中间是一条自己定义的
 stdio JSON-RPC 协议。团队项目，目标是从骨架长成正式产品。
 
-**当前状态：M1 进行中。** 模型接入 + Agent 循环 + 只读工具层 + `write_file` + checkpoint/回滚 已接通；
+**当前状态：M2 进行中（第一块代码索引 L1 已落地）。** 模型接入 + Agent 循环 + 只读工具层 +
+`write_file` + checkpoint/回滚 + **词法代码索引（`find_symbol`/`file_outline`，BM25，非语义检索）**已接通；
 **VS Code 侧**"读 → 提议改 → 人批准 → 落盘 → 不满意就回滚"这条链端到端跑通（冒烟测试五轮真跑）。
-还差：代码索引；JetBrains 侧写入与审批弹窗**没在真实 IDE 里人手点击过**（详见 §已知缺口）。
+仍缺：语义/向量检索；JetBrains 侧写入与审批弹窗**没在真实 IDE 里人手点击过**（详见 §已知缺口）。
 所以准确说法是"**VS Code 里能改代码（每次改动都要你点同意，改错能一键回滚），IDEA 里目前只能读**"。
 
 ## 2. 三条不能破的约束（破了就白做）
@@ -64,6 +65,7 @@ Gradle 跑不动时（沙箱/网络受限）：`scripts/check-kotlin.sh` 用 IDE
 | 方法分发、握手、能力声明 | `packages/core/src/server.ts` 的 `handle()` |
 | RPC 内核（id 配对、超时、反向调用） | `packages/core/src/rpc.ts`（`Peer` 类） |
 | Core 请求壳做编辑器操作 | `packages/core/src/editor-gateway.ts` |
+| 代码索引（切分/BM25/符号表） | `packages/core/src/index/`（`tokenize.ts` `bm25.ts` `chunker.ts` `code-index.ts`） |
 | 进程入口、stdout 纪律 | `packages/core/src/main.ts`（87 行） |
 | 五平台交叉编译 | `packages/core/scripts/pack.ts` 的 `TARGETS` |
 | 零原生模块护栏 | `packages/core/scripts/check-plain.ts` |
@@ -92,7 +94,8 @@ Gradle 跑不动时（沙箱/网络受限）：`scripts/check-kotlin.sh` 用 IDE
 | `request/editor`: JetBrains `terminal/run` | ❌ 返回 `-32001`（未实现） |
 | JetBrains 侧 provider 配置 | ✅ 设置页（端点/模型）+ 钥匙串（API Key）+ 握手后下发；**未在真机上点过**，逻辑有 `pnpm check:jb` 守着 |
 | 模型调用 | ✅ OpenAI 兼容（DeepSeek 为默认目录项）；真密钥往返未验证 |
-| 工具层（Core 内） | ✅ `read_file` `list_dir` `search_files` + `write_file` + 权限引擎 + `PermissionBroker` 已接进 turn 循环；e2e 覆盖往返/未知工具/原地打转/`write_file` 审批往返与拒绝不落盘，详见 [`docs/as-built/tools-and-permissions.md`](docs/as-built/tools-and-permissions.md) |
+| `request/editor`: `fs/glob` | ✅ 两端壳已实现（VS Code 走 `findFiles`；JetBrains 自写遍历，**不读** `.gitignore`），供索引枚举文件 |
+| 工具层（Core 内） | ✅ `read_file` `list_dir` `search_files` `find_symbol` `file_outline` + `write_file` + 权限引擎 + `PermissionBroker` 已接进 turn 循环；e2e 覆盖往返/未知工具/原地打转/`write_file` 审批往返与拒绝不落盘，详见 [`docs/as-built/tools-and-permissions.md`](docs/as-built/tools-and-permissions.md) |
 | 写类工具 `write_file` | ✅ 整文件覆盖 + diff 随审批请求下发 + `baseVersion` 乐观锁（审批期间被改则 conflict 失败）+ 换行风格沿用；`diffStats` 只数增删行，不做 LCS |
 | 审批 UI（VS Code） | ✅ 面板卡片：允许一次 / 本轮同类都允许（`destructive` 与强制询问不提供）/ 改参数（必须 JSON 对象，否则按拒绝）/ 拒绝；面板不可见回落原生 modal、面板关闭作废待批。**卡片 DOM 未在真机上点过**，冒烟只验证了消息与决策结果 |
 | 审批 UI（JetBrains） | ✅ 原生 `DialogWrapper`：允许一次 / 本轮同类都允许 / 改参数（JSON 校验）/ 拒绝，含 diff 预览；`read` 自动放行，`destructive` 不给批量；**弹窗未在真机上人手点过**（策略有断言） |
@@ -101,7 +104,7 @@ Gradle 跑不动时（沙箱/网络受限）：`scripts/check-kotlin.sh` 用 IDE
 | `request/permission` 往返 | ✅ Core 侧 `PermissionBroker`（5 分钟超时；超时/非法/`requestId` 不匹配一律拒绝），壳侧两端有最小应答 |
 | Agent 循环 | ✅ v1（模型 → 工具 → 回灌，最多 12 步；步数/重复/取消三道刹车） |
 | checkpoint / 回滚 | ✅ VS Code：每轮第一次改文件前自动建快照（影子 git 仓库，不碰用户 `.git`），本轮结束补记"写完之后"；命令「回滚到某个版本」按文件回滚，用户手改过的只报冲突不覆盖。11 例真 git 单测 + 冒烟真回滚；**JetBrains 无**（如实声明 `checkpoint: false`），**没有真机人手点击验证** |
-| 代码索引 | ❌ 完全没有 |
+| 代码索引（L1） | ✅ **词法**索引，不是语义检索：`fs/glob` 枚举 → `fs/read` 读文本 → 正则切符号块（function/class/method/interface/type/const/enum/module）+ BM25 排序 + 符号表；`index/build` 可显式重建，进度经 `indexStatus` 事件（scanning/ready/failed）推到两端壳；`find_symbol` / `file_outline` 两个只读工具，`write_file` 成功后自动 `refresh` 该文件。**只在内存里，不落盘**；`semanticIndex` 仍为 `false`（没有向量/嵌入） |
 
 **写代码前先确认真实状态**，别基于"应该有"的假设扩展。协议里定义了 ≠ Core 注册了。
 
@@ -206,7 +209,8 @@ export PATH="$HOME/.local/bin:/opt/homebrew/bin:$HOME/.bun/bin:$PATH"
    别在文档或对外的说法里把它当"已支持"
 7. M1：provider 接入 ✅ → 工具层（只读）✅ → VS Code 审批 UI + 渲染 ✅ → 写类工具 `write_file`
    ✅（VS Code 端到端可用）→ checkpoint / 回滚 ✅（仅 VS Code）→
-   ~~JetBrains 审批 UI + `fs/write`~~ ✅（回滚仍只有 VS Code 有）→ 代码索引（未做）
+   ~~JetBrains 审批 UI + `fs/write`~~ ✅（回滚仍只有 VS Code 有）→ 代码索引 L1 ✅
+   （词法符号 + BM25；向量/语义检索仍无）
 
 8. **JetBrains 侧的写与审批没有真机验证**：`fs/write` + 审批弹窗靠 ① `pnpm check:jb`
    （对真实 IDEA jar 全量编译）② `gradle --offline buildPlugin` 打包成功

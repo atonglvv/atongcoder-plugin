@@ -7,6 +7,29 @@
 
 ## [Unreleased]
 
+### 新增（M2 第一刀：Core 侧代码索引 L1）
+
+- **协议**：`EditorOp` 新增 `fs/glob`（`pattern` + `limit`，返回工作区相对路径的
+  `FsGlobResult{files, truncated}`）；`ToolName` 新增 `find_symbol` / `file_outline`
+  与 `FindSymbolArgs` / `FileOutlineArgs`；`capabilities` 新增可选 `codeIndex`
+- **Core 索引**（`packages/core/src/index/`，四块纯逻辑、零原生依赖）：
+  - `tokenize.ts`：标识符切分（camelCase / 缩写 / snake / 点号 / 路径），英文停用词丢弃，中文整段保留
+  - `bm25.ts`：倒排 + df 的 BM25（k1=1.2, b=0.75），支持按 id 替换、`removeByPrefix` 摘掉整个文件
+  - `chunker.ts`：13 种扩展名的声明正则 + 花括号配对（Python 走缩进）切出符号块，
+    父块延伸到自己的右花括号、子成员单独再出一份；**没有真解析器**，注释/字符串里的花括号会带偏，
+    一个符号一条声明行，已在代码注释里写明
+  - `code-index.ts`：按扩展名逐个 `fs/glob` 枚举（去重排序、`maxFiles=400`、`maxFileBytes=200KB`、
+    并发 8 个读），内存里建符号表；`refresh(path)` 单文件增量、`findSymbols` 带名称加权
+    （全等 +6 / 前缀 +3 / 包含 +1.5 / 全部词都在名字里 +2），无声明文件退化成文件级块
+- **Core 接线**：`index/build`（`force` 可重建，默认复用）、`indexStatus` 进度事件、
+  `capabilities.codeIndex = true`；`find_symbol` / `file_outline` 走 `ToolLayer`（risk 均为 `read`），
+  索引被 `maxFiles` 截断时在工具结果里如实报 `truncated`
+- **两端壳实现 `fs/glob`**：VS Code 走 `workspace.findFiles`（因此尊重 ignore 规则），
+  JetBrains 自写遍历（`**`/`*`/`?`，跳过 `node_modules`/`build`/`.gradle` 等，**仍不读** `.gitignore`）
+- 测试：Core 新增 `test/index.test.ts` 23 例（切分/BM25/切块/增量刷新/截断/进度）+
+  e2e「按符号检索」1 例（假壳回 `fs/glob`/`fs/read`，验证进度事件与回灌内容）；
+  VS Code 侧 4 例 glob 单测；JetBrains 侧 `FileOpsCheck.kt` 新增 8 项断言（共 20 项）
+
 ### 新增（M1 第一刀：只读工具层 + 权限引擎）
 
 - **协议**：`EditorOp` 新增 `fs/list`、`fs/search`；新增 `FsListResult` / `FsSearchResult`、

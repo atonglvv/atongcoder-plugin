@@ -493,12 +493,108 @@ describe('Core 端到端', () => {
         'list_dir',
         'write_file',
         'search_files',
+        'find_symbol',
+        'file_outline',
       ])
       const assistantMsg = second.messages.find((m) => Array.isArray(m['tool_calls']))
       expect(assistantMsg?.['role']).toBe('assistant')
       const toolMsg = second.messages.find((m) => m['role'] === 'tool')
       expect(toolMsg?.['tool_call_id']).toBe('call_1')
       expect(String(toolMsg?.['content'])).toContain('packages/core/src')
+    } finally {
+      await model.close()
+    }
+  })
+
+  it('按符号检索：find_symbol 先建索引（fs/glob + fs/read），命中带文件与行号', async () => {
+    const model = await startScriptedModel([
+      toolCallDeltas('call_s', 'find_symbol', JSON.stringify({ query: 'getUserProfile' })),
+      [{ content: '在 src/user.ts 第 5 行' }],
+    ])
+    try {
+      const c = makeClient()
+      await c.request(Methods.initialize, INIT_PARAMS)
+      await c.request(Methods.providerConfigure, {
+        provider: 'openai-compatible',
+        baseUrl: model.url,
+        apiKey: 'sk-e2e-test',
+        model: 'mock-coder',
+      })
+      const created = await c.request(Methods.sessionCreate, {})
+      const sessionId = (created['result'] as Json)['sessionId'] as string
+
+      const promptPromise = c.request(Methods.sessionPrompt, { sessionId, text: 'getUserProfile 在哪' })
+
+      const fileText = [
+        'export interface User {',
+        '  id: string',
+        '}',
+        '',
+        'export function getUserProfile(id: string): User {',
+        '  return { id }',
+        '}',
+      ].join('\n')
+
+      let globCalls = 0
+      let readCalls = 0
+      let sawTurnEnd = false
+      for (;;) {
+        const msg = await c.expectMessage(
+          (m) =>
+            m['method'] === Methods.requestEditor ||
+            (m['params'] != null && (m['params'] as Json)['type'] === 'turnEnd'),
+          '索引的 fs 反向调用或 turnEnd',
+        )
+        if (msg['method'] !== Methods.requestEditor) {
+          sawTurnEnd = true
+          break
+        }
+        const params = msg['params'] as Json
+        const op = params['op']
+        if (op === 'fs/glob') {
+          globCalls++
+          // 只让 *.ts 命中：验证 Core 是按扩展名逐个 glob，而不是把整棵树读进来
+          const hit = String(params['pattern']).endsWith('.ts')
+          c.respond(msg['id'], { files: hit ? ['src/user.ts'] : [], truncated: false })
+        } else if (op === 'fs/read') {
+          readCalls++
+          c.respond(msg['id'], {
+            text: fileText,
+            version: 'v1',
+            eol: '\n',
+            fromBuffer: true,
+            truncated: false,
+          })
+        } else {
+          c.respondError(msg['id'], -32001, `没料到索引会发 ${String(op)}`)
+          break
+        }
+      }
+
+      await promptPromise
+      expect(sawTurnEnd).toBe(true)
+      expect(globCalls).toBeGreaterThan(1)
+      expect(readCalls).toBeGreaterThanOrEqual(1)
+
+      // 索引进度必须被推到壳上（用户看得见"在建索引"，而不是以为卡住了）
+      const phases = c
+        .events()
+        .filter((e) => e['type'] === 'indexStatus')
+        .map((e) => String(e['phase']))
+      expect(phases).toContain('scanning')
+      expect(phases).toContain('ready')
+
+      // 回灌给模型的工具结果里要有文件与行号，否则它拿不到可用位置
+      const body = JSON.parse(model.requests.at(-1)!.body) as Json
+      const toolMsg = (body['messages'] as Array<Json>).find((m) => m['role'] === 'tool')
+      expect(String(toolMsg?.['content'])).toContain('src/user.ts')
+      expect(String(toolMsg?.['content'])).toContain('getUserProfile')
+
+      const statuses = c
+        .events()
+        .filter((e) => e['type'] === 'toolCall')
+        .map((e) => String(e['status']))
+      expect(statuses).toContain('done')
     } finally {
       await model.close()
     }

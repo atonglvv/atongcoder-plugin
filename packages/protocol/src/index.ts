@@ -79,6 +79,8 @@ export const CoreCapabilities = z.object({
   checkpoint: z.boolean(),
   mcpServer: z.boolean(),
   semanticIndex: z.boolean().optional(),
+  /** L1 代码索引（词法符号 + BM25）。与 semanticIndex（向量检索）是两件事，别混为一谈 */
+  codeIndex: z.boolean().optional(),
 })
 export type CoreCapabilities = z.infer<typeof CoreCapabilities>
 
@@ -293,6 +295,13 @@ export const EditorOp = z.discriminatedUnion('op', [
     glob: z.string().optional(),
     maxResults: z.number().int().min(1).max(500).default(100),
   }),
+  // 按 glob 列文件：索引要枚举工作区文件，而 fs/list 的深度/条数上限不适合做全量枚举。
+  // 和 fs/search 一样由壳用自己的实现（尊重 .gitignore / IDE 排除规则）。
+  z.object({
+    op: z.literal('fs/glob'),
+    pattern: z.string().min(1),
+    limit: z.number().int().min(1).max(5000).default(500),
+  }),
   z.object({ op: z.literal('fs/previewDiff'), diff: Diff }), // 只预览不落盘
   z.object({
     op: z.literal('terminal/run'),
@@ -381,6 +390,13 @@ export const FsSearchResult = z.object({
 })
 export type FsSearchResult = z.infer<typeof FsSearchResult>
 
+export const FsGlobResult = z.object({
+  /** 相对工作区根的路径，分隔符统一为 `/` */
+  files: z.array(z.string()),
+  truncated: z.boolean(),
+})
+export type FsGlobResult = z.infer<typeof FsGlobResult>
+
 export const TerminalResult = z.object({
   exitCode: z.number().int().nullable(),
   stdout: z.string(),
@@ -399,7 +415,15 @@ export type TerminalResult = z.infer<typeof TerminalResult>
 // 壳只负责把它展示出来并让用户决定。
 // ─────────────────────────────────────────────────────────────
 
-export const ToolName = z.enum(['read_file', 'list_dir', 'search_files', 'write_file'])
+export const ToolName = z.enum([
+  'read_file',
+  'list_dir',
+  'search_files',
+  'write_file',
+  // 符号级检索：L1 索引（词法切分 + 符号表 + BM25），不是语义检索
+  'find_symbol',
+  'file_outline',
+])
 export type ToolName = z.infer<typeof ToolName>
 
 export const ToolSpec = z.object({
@@ -438,6 +462,23 @@ export const SearchFilesArgs = z.object({
   glob: z.string().optional(),
 })
 export type SearchFilesArgs = z.infer<typeof SearchFilesArgs>
+
+export const FindSymbolArgs = z.object({
+  /** 符号名或自然语言关键词；标识符会先按 camelCase/snake_case 切开再匹配 */
+  query: z.string().min(1),
+  kind: z
+    .enum(['function', 'class', 'method', 'interface', 'type', 'const', 'enum', 'module'])
+    .optional(),
+  /** 只看某个文件/目录（相对路径前缀） */
+  path: z.string().optional(),
+  limit: z.number().int().min(1).max(50).default(10),
+})
+export type FindSymbolArgs = z.infer<typeof FindSymbolArgs>
+
+export const FileOutlineArgs = z.object({
+  path: z.string().min(1),
+})
+export type FileOutlineArgs = z.infer<typeof FileOutlineArgs>
 
 export const WriteFileArgs = z.object({
   path: z.string().min(1),

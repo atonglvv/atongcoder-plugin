@@ -33,7 +33,57 @@ object FileOps {
         val filesScanned: Int,
     )
 
+    /** `fs/glob` 的结果：files 相对工作区根、分隔符统一为斜杠 */
+    data class GlobResult(val files: List<String>, val truncated: Boolean)
+
     private val ALWAYS_SKIP = setOf(".git", ".hg", ".svn")
+
+    /** 构建产物 / 依赖目录：索引不需要它们，递归进去只会白花时间 */
+    private val SKIP_DIRS = setOf("node_modules", "build", "dist", ".gradle", ".idea", "vendor", "target")
+
+    /**
+     * 按 glob 枚举**文件**（不含目录）。
+     *
+     * 语义与检索里的 glob 一致：`**` 跨层、`*` 不跨 `/`、`?` 匹配单个非 `/` 字符；
+     * 额外做大小写不敏感匹配（macOS / Windows 上更贴近用户预期）。
+     * 跳过 VCS 目录与常见构建产物目录，隐藏项（`.` 开头）一律跳过——与 [list] 的默认值一致，
+     * 这样索引不会把 .git、node_modules、build 里的东西当源码。
+     *
+     * 达到 limit 立即停止遍历（不扫完整个仓库再截断），此时 truncated=true。
+     * 已知局限：
+     *   - 截断时返回的是"遍历顺序上先命中的 limit 条"，排序后不一定是全仓库字典序的前缀
+     *   - 与检索相同，不读 .gitignore / IDE exclusion 配置
+     */
+    fun glob(root: File, pattern: String, limit: Int): GlobResult {
+        if (limit <= 0) return GlobResult(emptyList(), false)
+        val regex = globToRegex(pattern, ignoreCase = true)
+        val files = mutableListOf<String>()
+        var truncated = false
+
+        fun walk(dir: File, rel: String) {
+            if (truncated) return
+            val children = dir.listFiles() ?: return
+            for (child in children.sortedBy { it.name }) {
+                if (truncated) return
+                val name = child.name
+                if (name.startsWith(".")) continue
+                if (ALWAYS_SKIP.contains(name) || SKIP_DIRS.contains(name)) continue
+                val childRel = if (rel.isEmpty()) name else "$rel/$name"
+                if (child.isDirectory) {
+                    walk(child, childRel)
+                } else if (regex.matches(childRel)) {
+                    if (files.size >= limit) {
+                        truncated = true
+                        return
+                    }
+                    files.add(childRel)
+                }
+            }
+        }
+
+        walk(root, "")
+        return GlobResult(files.sorted(), truncated)
+    }
     private const val MAX_FILES_SCANNED = 2000
     private const val MAX_FILE_BYTES = 2L * 1024 * 1024
     private const val MAX_PREVIEW_CHARS = 200
@@ -146,8 +196,11 @@ object FileOps {
         return File(root, path)
     }
 
-    /** 只支持 `**`、`*`、`?` 三种通配，够用且行为可预测 */
-    internal fun globToRegex(glob: String): Regex {
+    /**
+     * 只支持 `**`、`*`、`?` 三种通配，够用且行为可预测。
+     * ignoreCase 默认关闭，保持检索行为不变；`fs/glob` 传 true（见 [glob]）。
+     */
+    internal fun globToRegex(glob: String, ignoreCase: Boolean = false): Regex {
         val sb = StringBuilder()
         var i = 0
         while (i < glob.length) {
@@ -175,6 +228,6 @@ object FileOps {
                 }
             }
         }
-        return Regex("^$sb$")
+        return Regex("^$sb$", if (ignoreCase) setOf(RegexOption.IGNORE_CASE) else emptySet())
     }
 }

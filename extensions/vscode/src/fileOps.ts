@@ -19,8 +19,13 @@ export interface FileOpsHost {
   readDirectory(dir: string): Promise<DirEntry[]>
   /** 读文本文件（相对工作区根） */
   readFile(path: string): Promise<string>
-  /** 枚举候选文件（相对路径）；VS Code 侧走 findFiles，因此天然尊重 .gitignore */
-  findFiles(options: { glob?: string }): Promise<string[]>
+  /**
+   * 枚举候选文件（相对路径）；VS Code 侧走 findFiles，因此天然尊重
+   * .gitignore / files.exclude / search.exclude
+   *
+   * limit 是"最多取几条"，用于 glob 枚举时多取 1 条判断是否截断。
+   */
+  findFiles(options: { glob?: string; limit?: number }): Promise<string[]>
 }
 
 export interface ListInput {
@@ -156,4 +161,30 @@ export async function searchFiles(
   }
 
   return { matches, truncated, filesScanned }
+}
+
+/**
+ * 按 glob 枚举工作区文件（供代码索引全量枚举用）。
+ *
+ * 与 listDirectory 不同，这里**不在 Node 侧自己遍历**：直接交给宿主（VS Code 的
+ * workspace.findFiles），这样 `.gitignore` / `files.exclude` / `search.exclude`
+ * 的语义由 IDE 给出，也不会把 `.git`、`node_modules` 之类拖进来。
+ *
+ * 截断判断：多取 1 条（limit + 1），排序后如果超过了 limit 就说明还有，
+ * 多取的那 1 条不返回给调用方。
+ */
+export async function globFiles(
+  host: Pick<FileOpsHost, 'findFiles'>,
+  pattern: string,
+  limit: number,
+): Promise<{ files: string[]; truncated: boolean }> {
+  // Core 侧已校验 1..5000；这里再兜一层，避免调用方传 0 / 负数时多取逻辑失效
+  const safeLimit = Math.max(1, Math.floor(limit))
+  const found = await host.findFiles({ glob: pattern, limit: safeLimit + 1 })
+
+  // VS Code 在 Windows 上给的是反斜杠；协议统一用 `/`，否则 Core 侧拼路径会错
+  // 多根工作区里同一路径可能出现两次，去重后排序，保证结果稳定、可复现
+  const files = Array.from(new Set(found.map((p) => p.split('\\').join('/')))).sort()
+  const truncated = files.length > safeLimit
+  return { files: truncated ? files.slice(0, safeLimit) : files, truncated }
 }

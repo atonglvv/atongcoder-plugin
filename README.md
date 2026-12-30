@@ -153,13 +153,15 @@ pnpm run probe dist/core/vibecoding-core-darwin-arm64
 
 | 项目 | 状态 | 证据 |
 |---|---|---|
-| 帧格式（含逐字节半包、多字节字符、超长帧防护） | ✅ 7 项测试通过 | `packages/protocol/src/framing.test.ts` |
-| Core 端到端（握手 / 会话 / 反向调用 / 错误路径 / 退出） | ✅ 12 项测试通过 | `packages/core/test/e2e.test.ts` |
+| 帧格式（含逐字节半包、多字节字符、超长帧防护） | ✅ 10 项测试通过 | `packages/protocol/src/framing.test.ts` |
+| 协议契约 fixture | ✅ 27 项测试通过 | `packages/protocol/src/fixtures.test.ts` |
+| Core 端到端（握手 / 会话 / 反向调用 / 工具循环 / 错误路径 / 退出） | ✅ 22 项测试通过 | `packages/core/test/e2e.test.ts` |
+| 代码索引 L1（切分 / BM25 / 符号表 / 增量 / 截断） | ✅ 23 项测试通过 | `packages/core/test/index.test.ts` |
 | Core 二进制自检 | ✅ `--version` 正常，Mach-O arm64，133MB | `dist/core/vibecoding-core-darwin-arm64` |
 | VS Code 壳全链路 | ✅ 无头冒烟通过，退出码 0，无孤儿进程 | `extensions/vscode/test/smoke.mjs` |
 | Core 零原生模块护栏 | ✅ 通过 | `pnpm plain:check` |
 | 五平台交叉编译 | ✅ 产物均能生成（含 linux-arm64，133–155MB/个） | `pnpm core:pack` |
-| JetBrains 壳 | ✅ CI 打包通过（`kotlinc` 对真实 IDEA jar 全量编译 37 个 class + `buildPlugin`），产物 `jetbrains-plugin` 可下载 | CI `jetbrains` job + `scripts/check-kotlin.sh`、`check-file-ops.sh`、`check-write-plan.sh` |
+| JetBrains 壳 | ✅ CI 打包通过（`kotlinc` 对真实 IDEA jar 全量编译 39 个 class + `buildPlugin`），产物 `jetbrains-plugin` 可下载 | CI `jetbrains` job + `scripts/check-kotlin.sh`、`check-file-ops.sh`、`check-write-plan.sh` |
 | Windows / Linux 运行 | ✅ 真机跑通 `--version` + 握手 | CI `smoke-binary` job（三平台矩阵） |
 
 ## 已知缺口（都记录在案，不是遗漏）
@@ -181,12 +183,18 @@ pnpm run probe dist/core/vibecoding-core-darwin-arm64
 4. **`terminal/run` 两端都未实现**（M1）。当前会明确返回“未实现”，不会假装成功。
 5. **JetBrains 侧 `fs/previewDiff` / `open/show` 未实现**（返回 `-32001`）：
    改动不另开窗口，直接在审批弹窗里给逐行 diff 预览。
+6. **代码索引只是词法层（L1）**：正则切符号 + BM25 排序，没有向量/嵌入，
+   `semanticIndex` 仍为 `false`；没有真解析器（注释/字符串里的花括号会切歪）；
+   只在内存、不落盘，用户在 IDE 里手改文件不会自动刷新（只有 `write_file` 之后刷那一个文件）；
+   只在几百个文件的规模上验证过，`maxFiles` 默认 400。
+   另外 IDEA 侧 `fs/glob` 不读 `.gitignore`（靠硬编码跳过目录缓解）。
 
 ## 下一步（M1 收尾 → M2）
 
 1. 在真实 IDE 里手点一遍 JetBrains 的审批弹窗与写入（含 Ctrl+Z 是否真能撤回）——
    这是目前唯一"代码写了但没人看过效果"的部分。
-2. 代码索引（L1：纯 JS 切分 + BM25 + 符号表），让 Agent 不再靠全文检索瞎找。
+2. ~~代码索引（L1：纯 JS 切分 + BM25 + 符号表）~~ ✅（`find_symbol` / `file_outline`，`index/build`，进度事件可见；
+   仍是词法层，**没有**向量/语义检索，也只在内存里不落盘）。下一步是语义检索（L2）与落盘缓存。
 3. `terminal/run` 与诊断回灌（两端都还空着）。
 4. JetBrains 侧回滚点：IDEA 没有影子 git 仓库，需要另想办法（或明确长期不提供）。
 

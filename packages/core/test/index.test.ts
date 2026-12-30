@@ -1,0 +1,321 @@
+// L1 索引测试：词法切分 → BM25 → 符号块 → 索引整体。
+//
+// 这里刻意不 mock 语法解析：chunker 的输入就是真实源码字符串，
+// 断言的是"能不能把声明找出来并给出正确行号"，而不是某种内部实现。
+
+import { describe, expect, it } from 'vitest'
+
+import { Bm25Index } from '../src/index/bm25.js'
+import { langOf, outline } from '../src/index/chunker.js'
+import { CodeIndex, type IndexSource } from '../src/index/code-index.js'
+import { queryTokens, splitIdentifier, tokenize } from '../src/index/tokenize.js'
+
+describe('tokenize：标识符切分', () => {
+  it('camelCase 按词切，缩写也切开', () => {
+    expect(splitIdentifier('getUserProfileByID')).toEqual(['get', 'user', 'profile', 'by', 'id'])
+    expect(splitIdentifier('HTTPServer')).toEqual(['http', 'server'])
+    expect(splitIdentifier('parse2Json')).toEqual(['parse2', 'json'])
+  })
+
+  it('snake_case / 点号 / 路径都能切', () => {
+    expect(splitIdentifier('read_file')).toEqual(['read', 'file'])
+    expect(splitIdentifier('src/user-service.ts')).toEqual(['src', 'user', 'service', 'ts'])
+  })
+
+  it('单字符噪声被丢掉，纯数字保留', () => {
+    expect(splitIdentifier('a+b')).toEqual([])
+    expect(splitIdentifier('v2')).toEqual(['v2'])
+  })
+
+  it('停用词不进索引，中文整段保留', () => {
+    const tokens = tokenize('the value of buffer 读取文件')
+    expect(tokens).not.toContain('the')
+    expect(tokens).not.toContain('of')
+    expect(tokens).toContain('buffer')
+    expect(tokens.some((t) => t.startsWith('读取文件'))).toBe(true)
+  })
+
+  it('queryTokens 按字面去重但保持顺序', () => {
+    expect(queryTokens('user User user profile')).toEqual(['user', 'profile'])
+  })
+})
+
+describe('bm25：排序与增量', () => {
+  const docs = [
+    { id: 'a#1', tokens: ['user', 'profile', 'user'] },
+    { id: 'b#1', tokens: ['user', 'order'] },
+    { id: 'c#1', tokens: ['payment', 'gateway'] },
+  ]
+
+  it('词频高的排前面，不相关的查不到', () => {
+    const idx = new Bm25Index()
+    for (const d of docs) idx.add(d)
+    const hits = idx.search(['user'], 10)
+    expect(hits.map((h) => h.id)).toEqual(['a#1', 'b#1'])
+    expect(idx.search(['nonexistent'])).toEqual([])
+  })
+
+  it('同一 id 重复 add 是替换而不是累加', () => {
+    const idx = new Bm25Index()
+    idx.add({ id: 'a#1', tokens: ['user', 'user', 'user'] })
+    idx.add({ id: 'a#1', tokens: ['user'] })
+    expect(idx.size).toBe(1)
+    // 词频被重置：`user` 只算 1 次，分数不该比新加的 2 次文档还高
+    idx.add({ id: 'b#1', tokens: ['user', 'user'] })
+    expect(idx.search(['user'])[0]?.id).toBe('b#1')
+  })
+
+  it('remove / removeByPrefix 之后词表与 df 都收敛（不会留下幽灵命中）', () => {
+    const idx = new Bm25Index()
+    for (const d of docs) idx.add(d)
+    idx.remove('c#1')
+    expect(idx.size).toBe(2)
+    expect(idx.search(['payment'])).toEqual([])
+
+    idx.removeByPrefix('a#')
+    expect(idx.size).toBe(1)
+    expect(idx.search(['user']).map((h) => h.id)).toEqual(['b#1'])
+    expect(idx.has('a#1')).toBe(false)
+  })
+})
+
+describe('chunker：符号块切分', () => {
+  it('TypeScript：函数 / 类 / 接口 / 箭头函数都认，行号对得上', () => {
+    const src = [
+      'import { x } from "y"', // 1
+      '', // 2
+      'export function getUserProfile(id: string): User {', // 3
+      '  return { id }', // 4
+      '}', // 5
+      '', // 6
+      'export class UserService {', // 7
+      '  run() {', // 8
+      '    return 1', // 9
+      '  }', // 10
+      '}', // 11
+      '', // 12
+      'export interface User {', // 13
+      '  id: string', // 14
+      '}', // 15
+      '', // 16
+      'export const parseUser = (raw: string) => {', // 17
+      '  return raw', // 18
+      '}', // 19
+    ].join('\n')
+    const chunks = outline('src/user.ts', src)
+    const byName = new Map(chunks.map((c) => [c.name, c]))
+    expect(byName.get('getUserProfile')).toMatchObject({ kind: 'function', startLine: 3, endLine: 5 })
+    expect(byName.get('UserService')).toMatchObject({ kind: 'class', startLine: 7, endLine: 11 })
+    expect(byName.get('User')).toMatchObject({ kind: 'interface', startLine: 13, endLine: 15 })
+    expect(byName.get('parseUser')).toMatchObject({ kind: 'function', startLine: 17, endLine: 19 })
+  })
+
+  it('花括号里嵌套的对象不会提前截断块', () => {
+    const src = ['function a() {', '  const o = { x: { y: 1 } }', '  return o', '}'].join('\n')
+    expect(outline('a.ts', src)[0]).toMatchObject({ name: 'a', startLine: 1, endLine: 4 })
+  })
+
+  it('Kotlin：class / fun / object 都认', () => {
+    const src = [
+      'package dev.x', // 1
+      '', // 2
+      'class EditorGateway(private val p: Int) {', // 3
+      '  fun write(path: String): Boolean {', // 4
+      '    return true', // 5
+      '  }', // 6
+      '}', // 7
+      '', // 8
+      'object WritePlan {', // 9
+      '  fun decide(): Int = 1', // 10
+      '}', // 11
+    ].join('\n')
+    const chunks = outline('EditorGateway.kt', src)
+    const names = chunks.map((c) => c.name)
+    expect(names).toContain('EditorGateway')
+    // 父块延伸到自己的右花括号，子成员单独再出一份
+    expect(chunks.find((c) => c.name === 'EditorGateway')).toMatchObject({ startLine: 3, endLine: 7 })
+    expect(chunks.find((c) => c.name === 'write')).toMatchObject({ startLine: 4, endLine: 6 })
+    expect(chunks.find((c) => c.name === 'WritePlan')?.kind).toBe('module')
+  })
+
+  it('Python：靠缩进判断块结尾', () => {
+    const src = [
+      'def a():', // 1
+      '    x = 1', // 2
+      '    return x', // 3
+      '', // 4
+      'def b():', // 5
+      '    return 2', // 6
+    ].join('\n')
+    const chunks = outline('m.py', src)
+    expect(chunks[0]).toMatchObject({ name: 'a', startLine: 1, endLine: 3 })
+    expect(chunks[1]).toMatchObject({ name: 'b', startLine: 5, endLine: 6 })
+  })
+
+  it('没有声明的文件返回空数组；不认识的语言也不猜', () => {
+    expect(outline('a.ts', 'const x = 1\n')).toEqual([])
+    expect(outline('README.md', '# hi')).toEqual([])
+    expect(langOf('a.unknown')).toBeUndefined()
+    expect(langOf('a.kt')).toBe('kotlin')
+  })
+})
+
+/** 假壳：文件内容驻留内存，读一次记一次数 */
+function fakeSource(files: Record<string, string>) {
+  const reads: string[] = []
+  const source: IndexSource = {
+    async glob(pattern: string, limit: number) {
+      const ext = pattern.replace('**/*.', '')
+      const matched = Object.keys(files).filter((p) => p.endsWith(`.${ext}`)).sort()
+      return { files: matched.slice(0, limit), truncated: matched.length > limit }
+    },
+    async read(path: string) {
+      reads.push(path)
+      return { text: files[path] ?? '', version: `v:${path}` }
+    },
+  }
+  return { source, reads }
+}
+
+const project = (): Record<string, string> => ({
+  'src/user.ts': [
+    'export interface User {', // 1
+    '  id: string', // 2
+    '}', // 3
+    '', // 4
+    'export function getUserProfile(id: string): User {', // 5
+    '  return { id }', // 6
+    '}', // 7
+    '', // 8
+    'export function deleteUser(id: string): void {', // 9
+    '  // 这里只是提到 profile 这个词，不该排在真声明前面', // 10
+    '}', // 11
+  ].join('\n'),
+  'src/payment.ts': [
+    'export class PaymentGateway {', // 1
+    '  charge(amount: number): void {', // 2
+    '    // profile 与 user 只是正文里出现', // 3
+    '  }', // 4
+    '}', // 5
+  ].join('\n'),
+  'src/util.py': ['def helper():', '    return 1'].join('\n'),
+})
+
+describe('CodeIndex：构建、检索、增量', () => {
+  it('构建后能按符号名定位到文件与行号', async () => {
+    const { source } = fakeSource(project())
+    const index = new CodeIndex(source)
+    const stats = await index.build()
+    expect(stats.files).toBe(3)
+    expect(stats.symbols).toBeGreaterThanOrEqual(4)
+    expect(stats.truncatedGlob).toBe(false)
+
+    const hits = index.findSymbols('getUserProfile')
+    expect(hits[0]).toMatchObject({ path: 'src/user.ts', name: 'getUserProfile', startLine: 5 })
+    expect(hits[0]?.line).toContain('getUserProfile')
+  })
+
+  it('名称命中优先于正文里提到同一批词', async () => {
+    const { source } = fakeSource(project())
+    const index = new CodeIndex(source)
+    await index.build()
+    const hits = index.findSymbols('user profile')
+    expect(hits[0]?.name).toBe('getUserProfile')
+    // PaymentGateway 正文里也有 user/profile，但只能排在真声明之后
+    const gateway = hits.findIndex((h) => h.name === 'PaymentGateway')
+    expect(gateway === -1 || gateway > 0).toBe(true)
+  })
+
+  it('kind / path 过滤生效', async () => {
+    const { source } = fakeSource(project())
+    const index = new CodeIndex(source)
+    await index.build()
+    expect(index.findSymbols('payment', { kind: 'function' })).toEqual([])
+    expect(index.findSymbols('payment', { kind: 'class' })[0]?.name).toBe('PaymentGateway')
+    // pathPrefix 只是限定范围，正文命中仍算命中；换成该文件里完全没有的词才该为空
+    expect(index.findSymbols('helper', { pathPrefix: 'src/payment.ts' })).toEqual([])
+    expect(index.findSymbols('helper', { pathPrefix: 'src/util.py' })[0]?.name).toBe('helper')
+  })
+
+  it('ensureBuilt 只真的构建一次（第二次不再读文件）', async () => {
+    const { source, reads } = fakeSource(project())
+    const index = new CodeIndex(source)
+    await index.ensureBuilt()
+    const first = reads.length
+    await index.ensureBuilt()
+    expect(reads.length).toBe(first)
+    expect(index.built).toBe(true)
+  })
+
+  it('单文件增量刷新：旧符号消失，新符号能被搜到', async () => {
+    // 用可变对象喂假壳：refresh 之后读到的必须是新内容
+    const files = project()
+    const { source } = fakeSource(files)
+    const index = new CodeIndex(source)
+    await index.build()
+    expect(index.findSymbols('getUserProfile')[0]?.name).toBe('getUserProfile')
+
+    // 模拟 write_file 之后：文件内容换了
+    files['src/user.ts'] = 'export function createUser(): void {}\n'
+    await index.refresh('src/user.ts')
+    // 别的文件的正文里仍可能提到 user/profile，所以按"名字"断言：真声明必须消失
+    expect(index.findSymbols('getUserProfile').some((h) => h.name === 'getUserProfile')).toBe(false)
+    expect(index.findSymbols('createUser')[0]?.name).toBe('createUser')
+    // 别的文件不受影响
+    expect(index.findSymbols('PaymentGateway')[0]?.path).toBe('src/payment.ts')
+
+  })
+
+  it('文件被删：refresh 只摘掉它，不抛错', async () => {
+    const files = project()
+    const { source } = fakeSource(files)
+    const index = new CodeIndex(source)
+    await index.build()
+    const before = index.snapshot.symbols
+    delete files['src/util.py']
+    await expect(index.refresh('src/util.py')).resolves.toEqual({ updated: true })
+    expect(index.snapshot.symbols).toBeLessThan(before)
+  })
+
+  it('超过 maxFiles 时如实标记 truncated，并且只读前 N 个', async () => {
+    const { source, reads } = fakeSource(project())
+    const index = new CodeIndex(source, { maxFiles: 2 })
+    const stats = await index.build()
+    expect(stats.files).toBe(2)
+    expect(stats.truncatedGlob).toBe(true)
+    expect(reads.length).toBe(2)
+  })
+
+  it('进度回调覆盖 scanning 与 ready 两个阶段', async () => {
+    const { source } = fakeSource(project())
+    const phases: string[] = []
+    const index = new CodeIndex(source, { onProgress: (p) => phases.push(p.phase) })
+    await index.build()
+    expect(phases[0]).toBe('scanning')
+    expect(phases.at(-1)).toBe('ready')
+  })
+
+  it('outlineOf 对未索引文件现读一次也能给出符号', async () => {
+    const { source } = fakeSource(project())
+    const index = new CodeIndex(source)
+    const out = await index.outlineOf('src/payment.ts')
+    expect(out.indexed).toBe(false)
+    expect(out.symbols.map((s) => s.name)).toContain('PaymentGateway')
+  })
+
+  it('读失败的文件被跳过，不影响整次构建', async () => {
+    const source: IndexSource = {
+      async glob() {
+        return { files: ['src/ok.ts', 'src/broken.ts'], truncated: false }
+      },
+      async read(path: string) {
+        if (path === 'src/broken.ts') throw new Error('permission denied')
+        return { text: 'export function ok(): void {}', version: 'v1' }
+      },
+    }
+    const index = new CodeIndex(source)
+    const stats = await index.build()
+    expect(stats.files).toBe(1)
+    expect(index.findSymbols('ok')[0]?.path).toBe('src/ok.ts')
+  })
+})

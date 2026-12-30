@@ -13,6 +13,7 @@ import {
   type CheckpointInfo,
   type CheckpointRestoreResult,
   type EditorOp,
+  type FsGlobResult,
   type FsListResult,
   type FsReadResult,
   type FsSearchResult,
@@ -50,6 +51,11 @@ export class EditorGateway {
     includeHidden: boolean
   }): Promise<FsListResult> {
     return (await this.invoke({ op: 'fs/list', ...input })) as FsListResult
+  }
+
+  /** 按 glob 列工作区文件：索引枚举文件用（壳负责尊重 .gitignore / IDE 排除规则） */
+  async fsGlob(pattern: string, limit: number): Promise<FsGlobResult> {
+    return (await this.invoke({ op: 'fs/glob', pattern, limit })) as FsGlobResult
   }
 
   async fsSearch(input: {
