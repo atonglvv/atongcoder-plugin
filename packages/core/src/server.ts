@@ -28,11 +28,26 @@ import {
 } from '@vibecoding/protocol'
 
 import { EditorGateway } from './editor-gateway.js'
+import { PermissionBroker } from './permission-broker.js'
+import { PermissionEngine } from './permission.js'
 import { ProviderRegistry } from './provider/registry.js'
-import { ProviderError, streamChat, type ChatMessage } from './provider/openai.js'
+import {
+  ProviderError,
+  streamChat,
+  type ChatMessage,
+  type ToolCall,
+  type ToolCallDelta,
+  type ToolDef,
+} from './provider/openai.js'
 import { composeUserMessage, estimateCost, systemPrompt } from './prompt.js'
 import { RpcError, type Peer } from './rpc.js'
+import { TOOL_CATALOG, ToolLayer, type ToolOutcome } from './tools.js'
 import { CORE_VERSION } from './version.js'
+
+/** 一轮里最多跑多少个「模型→工具」来回。超过就停：宁可少做事，也不能无限烧钱 */
+const MAX_TOOL_STEPS = 12
+/** 同名同参数的调用重复到这个次数就判定原地打转 */
+const LOOP_REPEAT_LIMIT = 3
 
 interface Session {
   id: string
@@ -219,9 +234,10 @@ export class AgentServer {
   /**
    * 一轮对话：真的调模型，真的流式回显。
    *
-   * 这一轮没有工具调用、没有 Agent 循环——那是下一步。M1 这一步的验收标准是
-   * 「一句话进去，字一个个出来，取消能真断」。所有失败路径都要有错误码，
-   * 不能只有一个"失败了"，不然用户和我们都不知道该改哪儿。
+   * 循环结构：模型 → （可选）工具调用 → 工具结果回灌 → 模型 …… 直到模型不再要工具。
+   * 三条刹车：步数上限（MAX_TOOL_STEPS）、同参重复（LOOP_REPEAT_LIMIT）、用户取消。
+   * 每次工具调用都要走权限引擎，拒绝时**不发 IPC**（见 tools.ts）。
+   * 失败路径一律带错误码——只有一个"失败了"的话，用户和我们都不知道该改哪儿。
    */
   private async runTurn(
     turnId: string,
@@ -252,64 +268,250 @@ export class AgentServer {
       session.provider = resolved.provider
       session.messages.push({ role: 'user', content: composeUserMessage(text, context) })
 
-      const messages: ChatMessage[] = [
-        { role: 'system', content: systemPrompt(this.requireInit()) },
-        ...session.messages,
-      ]
-
-      let assistant = ''
-      let reasoning = ''
-      let stopReason: 'endTurn' | 'cancelled' | 'error' = 'endTurn'
-      let usage: { input: number; output: number; cacheRead: number } | undefined
-
-      const stream = streamChat({
-        baseUrl: resolved.baseUrl,
-        apiKey: resolved.apiKey,
-        model: resolved.model,
-        messages,
-        signal,
-        maxTokens: resolved.caps.maxOutput,
+      const permission = new PermissionEngine({
+        workspaceRoots: this.requireInit().workspaceRoots,
+        mode: session.mode,
       })
+      const tools = new ToolLayer(this.editor, permission, new PermissionBroker(this.peer))
+      const toolDefs: ToolDef[] = TOOL_CATALOG.map((t) => ({
+        type: 'function' as const,
+        function: { name: t.name, description: t.description, parameters: t.params },
+      }))
 
-      for await (const chunk of stream) {
-        if (chunk.reasoning) {
-          reasoning += chunk.reasoning
-          this.emit({ type: 'reasoning', turnId, partId: nextPartId(), part: chunk.reasoning })
+      let stopReason: 'endTurn' | 'cancelled' | 'error' | 'maxSteps' | 'loopDetected' = 'endTurn'
+      const totals = { input: 0, output: 0, cacheRead: 0 }
+      let sawUsage = false
+      const repeat = new Map<string, number>()
+
+      /** 端点明确拒收 tools 时降级为纯对话（只降一次），并把这件事如实告诉用户 */
+      let useTools = true
+
+      for (let step = 1; ; step++) {
+        if (signal.aborted) {
+          stopReason = 'cancelled'
+          break
         }
-        if (chunk.text) {
-          assistant += chunk.text
-          this.emit({ type: 'text', turnId, partId: nextPartId(), part: chunk.text })
-        }
-        if (chunk.usage) usage = chunk.usage
-        if (chunk.finishReason === 'length') {
-          // 被 max_tokens 截断：这不是正常结束，必须说出来
+        if (step > MAX_TOOL_STEPS) {
+          stopReason = 'maxSteps'
           this.emit({
             type: 'error',
             turnId,
-            code: 'PROVIDER_CONTEXT_OVERFLOW',
-            retryable: true,
-            detail: '输出达到 max_tokens 上限被截断',
-            hint: '让模型分步输出，或换 maxOutput 更大的模型',
+            code: 'INTERNAL',
+            retryable: false,
+            detail: `本轮已执行 ${MAX_TOOL_STEPS} 步工具调用，强制停止`,
+            hint: '把任务拆小，或明确告诉模型分几步做',
+          })
+          break
+        }
+
+        let assistant = ''
+        const calls = new Map<number, { id: string; name: string; args: string }>()
+        const options = {
+          baseUrl: resolved.baseUrl,
+          apiKey: resolved.apiKey,
+          model: resolved.model,
+          messages: [
+            { role: 'system' as const, content: systemPrompt(this.requireInit()) },
+            ...session.messages,
+          ],
+          signal,
+          maxTokens: resolved.caps.maxOutput,
+          ...(useTools ? { tools: toolDefs } : {}),
+        }
+        try {
+          const stream = streamChat(options)
+          // 有些兼容端点在收到 tools 时直接 4xx。这时不该让整轮对话失败：
+          // 关掉工具重问一次，并明确告知"本轮没有工具可用"。
+          for await (const chunk of stream) {
+            if (chunk.reasoning) {
+              this.emit({ type: 'reasoning', turnId, partId: nextPartId(), part: chunk.reasoning })
+            }
+            if (chunk.text) {
+              assistant += chunk.text
+              this.emit({ type: 'text', turnId, partId: nextPartId(), part: chunk.text })
+            }
+            if (chunk.toolCalls) {
+              for (const delta of chunk.toolCalls) accumulateCall(calls, delta)
+            }
+            if (chunk.usage) {
+              sawUsage = true
+              totals.input += chunk.usage.input
+              totals.output += chunk.usage.output
+              totals.cacheRead += chunk.usage.cacheRead
+            }
+            if (chunk.finishReason === 'length') {
+              this.emit({
+                type: 'error',
+                turnId,
+                code: 'PROVIDER_CONTEXT_OVERFLOW',
+                retryable: true,
+                detail: '输出达到 max_tokens 上限被截断',
+                hint: '让模型分步输出，或换 maxOutput 更大的模型',
+              })
+            }
+          }
+        } catch (err) {
+          if (useTools && assistant === '' && calls.size === 0 && isToolsRejected(err)) {
+            useTools = false
+            step -= 1 // 降级重试不算新的一步
+            this.emit({
+              type: 'error',
+              turnId,
+              code: 'INTERNAL',
+              retryable: false,
+              detail: `端点不接受工具调用参数（${err instanceof Error ? err.message : String(err)}），本轮已降级为纯对话`,
+              hint: '换一个支持 function calling 的模型，或继续用纯对话模式',
+            })
+            continue
+          }
+          throw err
+        }
+
+        if (calls.size === 0) {
+          // 模型没有要工具：这一轮就是最终回答
+          session.messages.push({ role: 'assistant', content: assistant })
+          break
+        }
+
+        // 带工具调用的 assistant 消息必须原样进历史，否则下一轮模型看不到自己调过什么
+        const ordered = [...calls.entries()].sort((a, b) => a[0] - b[0]).map(([, c]) => c)
+        const toolCalls: ToolCall[] = ordered.map((c) => ({
+          id: c.id,
+          type: 'function' as const,
+          function: { name: c.name, arguments: c.args },
+        }))
+        session.messages.push({
+          role: 'assistant',
+          content: assistant === '' ? null : assistant,
+          tool_calls: toolCalls,
+        })
+
+        for (const call of ordered) {
+          const args = parseToolArgs(call.args)
+          const key = `${call.name}:${JSON.stringify(args ?? call.args)}`
+          const seen = (repeat.get(key) ?? 0) + 1
+          repeat.set(key, seen)
+          if (seen > LOOP_REPEAT_LIMIT) {
+            stopReason = 'loopDetected'
+            this.emit({
+              type: 'error',
+              turnId,
+              code: 'LOOP_DETECTED',
+              retryable: false,
+              detail: `同一调用重复 ${seen} 次：${call.name} ${key.slice(0, 120)}`,
+              hint: '模型在原地打转，已停止本轮',
+            })
+            break
+          }
+
+          const risk = TOOL_CATALOG.find((t) => t.name === call.name)?.risk ?? 'read'
+          this.emit({
+            type: 'toolCall',
+            turnId,
+            callId: call.id,
+            tool: call.name,
+            argsPreview: previewArgs(args ?? call.args),
+            risk,
+            status: 'pending',
+          })
+
+          if (!isKnownTool(call.name)) {
+            const outcome = {
+              status: 'failed' as const,
+              error: `未知工具：${call.name}`,
+            }
+            session.messages.push({
+              role: 'tool',
+              tool_call_id: call.id,
+              content: JSON.stringify({ error: outcome.error }),
+            })
+            this.emit({
+              type: 'toolCall',
+              turnId,
+              callId: call.id,
+              tool: call.name,
+              argsPreview: previewArgs(args ?? call.args),
+              risk,
+              status: 'failed',
+              resultPreview: outcome.error,
+            })
+            continue
+          }
+
+          const startedAt = Date.now()
+          if (args === null) {
+            const outcome: ToolOutcome = {
+              status: 'failed',
+              preview: '参数不是合法 JSON',
+              error: '参数不是合法 JSON',
+              risk,
+            }
+            this.emitToolOutcome(turnId, call.id, call.name, outcome, startedAt, null)
+            session.messages.push({
+              role: 'tool',
+              tool_call_id: call.id,
+              content: JSON.stringify({ error: outcome.error, hint: 'arguments 必须是 JSON 对象' }),
+            })
+            continue
+          }
+
+          this.emit({
+            type: 'toolCall',
+            turnId,
+            callId: call.id,
+            tool: call.name,
+            argsPreview: previewArgs(args),
+            risk,
+            status: 'running',
+          })
+
+          const outcome = await tools.invoke({
+            tool: call.name,
+            args,
+            turnId,
+            callId: call.id,
+            onAsk: () => {
+              this.emit({
+                type: 'toolCall',
+                turnId,
+                callId: call.id,
+                tool: call.name,
+                argsPreview: previewArgs(args),
+                risk,
+                status: 'awaitingApproval',
+              })
+            },
+          })
+
+          this.emitToolOutcome(turnId, call.id, call.name, outcome, startedAt, args)
+          session.messages.push({
+            role: 'tool',
+            tool_call_id: call.id,
+            content: toolResultContent(outcome),
           })
         }
+
+        if (stopReason !== 'endTurn') break
       }
 
-      session.messages.push({ role: 'assistant', content: assistant })
+      if (stopReason === 'cancelled') {
+        this.emit({ type: 'turnEnd', turnId, stopReason: 'cancelled' })
+        return
+      }
 
-      if (usage) {
+      if (sawUsage) {
         this.emit({
           type: 'tokenUsage',
           turnId,
-          input: usage.input,
-          output: usage.output,
-          cacheRead: usage.cacheRead,
+          input: totals.input,
+          output: totals.output,
+          cacheRead: totals.cacheRead,
           cacheWrite: 0,
-          costUsd: estimateCost({ pricing: resolved.pricing }, usage),
+          costUsd: estimateCost({ pricing: resolved.pricing }, totals),
         })
       }
 
       this.emit({ type: 'turnEnd', turnId, stopReason })
-      void reasoning
     } catch (err) {
       if (err instanceof ProviderError) {
         if (err.code === 'CANCELLED') {
@@ -338,6 +540,33 @@ export class AgentServer {
       this.emit({ type: 'turnEnd', turnId, stopReason: 'error' })
     } finally {
       this.inflight.delete(turnId)
+    }
+  }
+
+  /** 单次工具结果 → toolCall 事件的终态（done / denied / failed） */
+  private emitToolOutcome(
+    turnId: string,
+    callId: string,
+    tool: string,
+    outcome: ToolOutcome,
+    startedAt: number,
+    args: Record<string, unknown> | null,
+  ): void {
+    const base = {
+      type: 'toolCall' as const,
+      turnId,
+      callId,
+      tool,
+      argsPreview: previewArgs(args),
+      risk: outcome.risk,
+      durationMs: Date.now() - startedAt,
+    }
+    if (outcome.status === 'done') {
+      this.emit({ ...base, status: 'done', resultPreview: outcome.preview })
+    } else if (outcome.status === 'denied') {
+      this.emit({ ...base, status: 'denied', resultPreview: outcome.reason })
+    } else {
+      this.emit({ ...base, status: 'failed', resultPreview: outcome.error })
     }
   }
 
@@ -433,4 +662,67 @@ export class AgentServer {
   private emit(evt: Event): void {
     this.peer.notify(Methods.event, evt)
   }
+}
+
+// ── 工具调用的零碎处理 ────────────────────────────────────
+
+function accumulateCall(
+  calls: Map<number, { id: string; name: string; args: string }>,
+  delta: ToolCallDelta,
+): void {
+  const current = calls.get(delta.index) ?? { id: '', name: '', args: '' }
+  if (delta.id && current.id === '') current.id = delta.id
+  if (delta.name) current.name += delta.name
+  if (delta.argumentsDelta) current.args += delta.argumentsDelta
+  calls.set(delta.index, current)
+}
+
+/** 模型给的 arguments 是字符串，解析失败必须如实失败，不能猜 */
+function parseToolArgs(raw: string): Record<string, unknown> | null {
+  if (raw.trim() === '') return {}
+  try {
+    const parsed = JSON.parse(raw)
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null
+    return parsed as Record<string, unknown>
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 端点是不是明确拒收了 tools 参数？
+ * 只在 400/422 这种"请求体不被接受"上判——500/超时/限流都不该降级，
+ * 那些重试或换模型能解决，降级只会把真问题藏起来。
+ */
+function isToolsRejected(err: unknown): boolean {
+  return (
+    err instanceof ProviderError &&
+    (err.status === 400 || err.status === 422) &&
+    /tool|function/i.test(err.message)
+  )
+}
+
+function isKnownTool(name: string): name is (typeof TOOL_CATALOG)[number]['name'] {
+  return TOOL_CATALOG.some((t) => t.name === name)
+}
+
+const MAX_ARGS_PREVIEW = 200
+
+function previewArgs(args: Record<string, unknown> | string | null): string {
+  const text = typeof args === 'string' ? args : JSON.stringify(args)
+  const oneLine = text.replace(/\s+/g, ' ').trim()
+  return oneLine.length <= MAX_ARGS_PREVIEW ? oneLine : `${oneLine.slice(0, MAX_ARGS_PREVIEW)}…`
+}
+
+/**
+ * 工具结果回灌给模型的格式。
+ * 失败与拒绝也要明确写出来——模型看到"被拒绝"才会换个做法，
+ * 看到空字符串只会沉默地再试一次。
+ */
+function toolResultContent(outcome: ToolOutcome): string {
+  if (outcome.status === 'done') return JSON.stringify(outcome.result)
+  if (outcome.status === 'denied') {
+    return JSON.stringify({ error: 'denied', reason: outcome.reason, ruleHits: outcome.ruleHits })
+  }
+  return JSON.stringify({ error: outcome.error })
 }

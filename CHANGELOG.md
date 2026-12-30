@@ -25,16 +25,39 @@
 - 测试：权限 30 例 + 工具 11 例（假壳，无需模型）；壳侧列目录/检索各 12 例，
   用**真实临时目录**跑真逻辑（`pnpm --filter vibecoding-vscode test`、`scripts/check-file-ops.sh`）
 
-> 注意：工具层**还没接进 turn 循环**，所以"Agent 自己读代码"这条链路目前仍跑不通；
-> 壳侧的 `fs/list` / `fs/search` 已就绪但还没有调用方。详见
+> 同一批提交里紧接着落地了下面的"Agent 循环"，因此这条链路现在**通了**（Core 侧）。
+
+### 新增（M1 第二刀：Agent 循环 + 审批通道）
+
+- **Agent 循环**（`packages/core/src/server.ts`）：模型带 `tools` 请求；
+  收到 `tool_calls` 就经 `ToolLayer` 执行、把结果以 `role: 'tool'` 回灌，再问模型，最多 12 步。
+  `assistant` 只调工具时 `content` 是 `null`；带 `tool_calls` 的消息原样进历史
+- **三道刹车**：步数上限（`turnEnd(maxSteps)`）、同名同参重复 3 次（`LOOP_DETECTED` →
+  `turnEnd(loopDetected)`）、用户取消（`turnEnd(cancelled)`）
+- **Provider 客户端**（`provider/openai.ts`）：请求体支持 `tools` / `tool_choice`，
+  流式解析 `delta.tool_calls`（按 index 拼 name 与 arguments 分片）
+- **`PermissionBroker`**（`packages/core/src/permission-broker.ts`）：`request/permission`
+  往返，5 分钟超时（等真人，不套用 RPC 默认 60s）；超时 / 抛错 / 返回结构不合法 /
+  `requestId` 不匹配**一律拒绝**。`Peer.call` 因此支持按调用覆盖超时
+- **`toolCall` 事件**：`pending →（需问人时）awaitingApproval → running → done|denied|failed`，
+  带 `argsPreview` / `resultPreview` / `durationMs`；未知工具名不执行、不发 IPC
+- **修复**：`normalizePath('.')` 曾折成 `/`，于是 `list_dir` 的默认路径 `.`
+  被判成"逃出工作区"（真实 bug，已加回归测试）
+- **端点拒收 `tools` 时降级**：`ProviderError` 现在带 HTTP `status`；
+  400/422 且错误信息与 tool/function 相关时，关掉工具重问一次并明确告知"本轮已降级为纯对话"
+  （不降级 500 / 超时 / 限流——那些是真故障，藏起来只会更难查）
+- 测试：Core 89 例（新增 e2e 4 例工具循环 + `PermissionBroker` 6 例 + 路径回归 2 例）
+
+> 注意：两端壳**还没有审批 UI、也没有渲染 `toolCall` 事件**；JetBrains 侧对非只读操作
+> 目前直接拒绝。写类工具、checkpoint、回滚全部未做，详见
 > [`docs/as-built/tools-and-permissions.md`](docs/as-built/tools-and-permissions.md)。
 
 ### 计划中（M1 剩余）
 
+- 两端审批 UI（单次 / 本轮批量 / 改参数）+ `toolCall` 事件渲染
 - 写类工具 `write_file`（diff 预览 + `baseVersion` 乐观锁 + checkpoint）
-- `request/permission` 往返与两端审批 UI（单次 / 本轮批量 / 改参数）
 - Checkpoint 与回滚（shadow git dir）
-- Agent 循环 v1 + 诊断反馈闭环
+- 诊断反馈闭环
 
 ## [0.1.0] - 2026-12-29 **未发布**
 

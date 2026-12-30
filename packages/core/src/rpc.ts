@@ -68,13 +68,16 @@ export class Peer {
     this.notificationHandler = handler
   }
 
-  /** Core → 壳 的请求，等待对端响应 */
-  call(method: string, params: unknown): Promise<unknown> {
+  /**
+   * Core → 壳 的请求，等待对端响应。
+   * `opts.timeoutMs` 用于「等人」这类天然更慢的往返（审批），不能套用默认 60s。
+   */
+  call(method: string, params: unknown, opts?: { timeoutMs?: number }): Promise<unknown> {
     if (this.closed) {
       return Promise.reject(new RpcError(RpcErrorCodes.peerUnavailable, '对端已关闭'))
     }
     const id = this.nextId++
-    const timeoutMs = this.opts.callTimeoutMs ?? 60_000
+    const timeoutMs = opts?.timeoutMs ?? this.opts.callTimeoutMs ?? 60_000
 
     return new Promise<unknown>((resolve, reject) => {
       const timer =

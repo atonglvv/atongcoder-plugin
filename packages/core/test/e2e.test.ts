@@ -83,6 +83,62 @@ async function startMockModel(opts: {
   }
 }
 
+
+/**
+ * 脚本化假模型：第 n 次请求回第 n 组 delta，用来演「先调工具、再根据结果回答」。
+ * 真实 SSE 分片——审的就是 Core 有没有把分片拼对。
+ */
+async function startScriptedModel(turns: Array<Array<Record<string, unknown>>>): Promise<{
+  url: string
+  requests: Array<{ headers: Record<string, unknown>; body: string }>
+  close: () => Promise<void>
+}> {
+  const { createServer } = await import('node:http')
+  const requests: Array<{ headers: Record<string, unknown>; body: string }> = []
+  let served = 0
+  const server = createServer((req, res) => {
+    let body = ''
+    req.on('data', (chunk: Buffer) => {
+      body += chunk.toString('utf8')
+    })
+    req.on('end', () => {
+      requests.push({ headers: req.headers as Record<string, unknown>, body })
+      const deltas = turns[Math.min(served, turns.length - 1)] ?? []
+      served++
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      for (const delta of deltas) {
+        res.write(`data: ${JSON.stringify({ choices: [{ delta }] })}\n\n`)
+      }
+      res.write('data: [DONE]\n\n')
+      res.end()
+    })
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const port = (server.address() as { port: number }).port
+  return {
+    url: `http://127.0.0.1:${port}`,
+    requests,
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.closeAllConnections?.()
+        server.close(() => resolve())
+      }),
+  }
+}
+
+/** 一个工具调用分两片到达：name+前半段 arguments，再补后半段 */
+function toolCallDeltas(id: string, name: string, args: string): Array<Record<string, unknown>> {
+  const half = Math.ceil(args.length / 2)
+  return [
+    {
+      tool_calls: [
+        { index: 0, id, type: 'function', function: { name, arguments: args.slice(0, half) } },
+      ],
+    },
+    { tool_calls: [{ index: 0, function: { arguments: args.slice(half) } }] },
+  ]
+}
+
 class TestClient {
   readonly child: ChildProcessWithoutNullStreams
   private readonly decoder = new FrameDecoder()
@@ -363,6 +419,230 @@ describe('Core 端到端', () => {
       expect(body.messages.at(-1)?.content).toBe('打个招呼')
     } finally {
       await model.close()
+    }
+  })
+
+
+  it('Agent 自己读代码：模型要工具 → Core 经壳执行 → 结果回灌 → 最终回答', async () => {
+    const model = await startScriptedModel([
+      toolCallDeltas('call_1', 'list_dir', '{"path":"packages/core","depth":1}'),
+      [{ content: '目录里有 src 和 test' }],
+    ])
+    try {
+      const c = makeClient()
+      await c.request(Methods.initialize, INIT_PARAMS)
+      await c.request(Methods.providerConfigure, {
+        provider: 'openai-compatible',
+        baseUrl: model.url,
+        apiKey: 'sk-e2e-test',
+        model: 'mock-coder',
+      })
+      const created = await c.request(Methods.sessionCreate, {})
+      const sessionId = (created['result'] as Json)['sessionId'] as string
+
+      // 这一轮会卡在反向调用上，先不 await
+      const promptPromise = c.request(Methods.sessionPrompt, { sessionId, text: '看看 core 目录' })
+
+      const editorReq = await c.expectMessage(
+        (m) => m['method'] === Methods.requestEditor,
+        'fs/list 反向调用',
+      )
+      const op = (editorReq['params'] as Json)['op'] as string
+      // 只读工具在 act 模式下不需要问人：先证明"没多问一句"，再看内容对不对
+      expect(op).toBe('fs/list')
+      const listParams = (editorReq['params'] as Json)['path']
+      expect(String(listParams)).toContain('packages/core')
+
+      c.respond(editorReq['id'], {
+        entries: [
+          { path: 'packages/core/src', isDirectory: true },
+          { path: 'packages/core/test', isDirectory: true },
+        ],
+        truncated: false,
+      })
+
+      await promptPromise
+      const end = await c.expectMessage(
+        (m) => m['params'] != null && (m['params'] as Json)['type'] === 'turnEnd',
+        'turnEnd',
+      )
+      expect((end['params'] as Json)['stopReason']).toBe('endTurn')
+
+      // toolCall 事件要能驱动 UI：pending/running/done 三态都得出现
+      const statuses = c
+        .events()
+        .filter((e) => e['type'] === 'toolCall')
+        .map((e) => String(e['status']))
+      expect(statuses).toContain('pending')
+      expect(statuses).toContain('running')
+      expect(statuses).toContain('done')
+
+      const texts = c
+        .events()
+        .filter((e) => e['type'] === 'text')
+        .map((e) => String(e['part']))
+      expect(texts.join('')).toBe('目录里有 src 和 test')
+
+      // 第二次请求必须带上工具定义，以及 assistant.tool_calls + role:tool 的完整往返
+      const second = JSON.parse(model.requests.at(-1)!.body) as {
+        tools?: Array<{ function: { name: string } }>
+        messages: Array<Record<string, unknown>>
+      }
+      expect(second.tools?.map((t) => t.function.name)).toEqual([
+        'read_file',
+        'list_dir',
+        'search_files',
+      ])
+      const assistantMsg = second.messages.find((m) => Array.isArray(m['tool_calls']))
+      expect(assistantMsg?.['role']).toBe('assistant')
+      const toolMsg = second.messages.find((m) => m['role'] === 'tool')
+      expect(toolMsg?.['tool_call_id']).toBe('call_1')
+      expect(String(toolMsg?.['content'])).toContain('packages/core/src')
+    } finally {
+      await model.close()
+    }
+  })
+
+  it('模型点不存在的工具：不执行、不回壳，把错误如实回灌给它', async () => {
+    const model = await startScriptedModel([
+      toolCallDeltas('call_x', 'rm_rf', '{"path":"/"}'),
+      [{ content: '好，我不该那么做' }],
+    ])
+    try {
+      const c = makeClient()
+      await c.request(Methods.initialize, INIT_PARAMS)
+      await c.request(Methods.providerConfigure, {
+        provider: 'openai-compatible',
+        baseUrl: model.url,
+        apiKey: 'sk-e2e-test',
+        model: 'mock-coder',
+      })
+      const created = await c.request(Methods.sessionCreate, {})
+      const sessionId = (created['result'] as Json)['sessionId'] as string
+      await c.request(Methods.sessionPrompt, { sessionId, text: '删点东西' })
+      await c.expectMessage(
+        (m) => m['params'] != null && (m['params'] as Json)['type'] === 'turnEnd',
+        'turnEnd',
+      )
+
+      const failed = c.events().find((e) => e['type'] === 'toolCall' && e['status'] === 'failed')
+      expect(failed?.['tool']).toBe('rm_rf')
+      // 没有真去问壳 = 危险工具连 IPC 都发不出去
+      expect(c.events().filter((e) => e['type'] === 'toolCall').map((e) => e['status'])).not.toContain(
+        'running',
+      )
+
+      const second = JSON.parse(model.requests.at(-1)!.body) as {
+        messages: Array<Record<string, unknown>>
+      }
+      const toolMsg = second.messages.find((m) => m['role'] === 'tool')
+      expect(String(toolMsg?.['content'])).toContain('未知工具')
+    } finally {
+      await model.close()
+    }
+  })
+
+  it('原地打转会停下（loopDetected），不会无限烧 token', async () => {
+    const same = toolCallDeltas('call_loop', 'list_dir', '{"path":"."}')
+    const model = await startScriptedModel([same, same, same, same, same])
+    try {
+      const c = makeClient()
+      await c.request(Methods.initialize, INIT_PARAMS)
+      await c.request(Methods.providerConfigure, {
+        provider: 'openai-compatible',
+        baseUrl: model.url,
+        apiKey: 'sk-e2e-test',
+        model: 'mock-coder',
+      })
+      const created = await c.request(Methods.sessionCreate, {})
+      const sessionId = (created['result'] as Json)['sessionId'] as string
+      const promptPromise = c.request(Methods.sessionPrompt, { sessionId, text: '一直列目录' })
+
+      // 前 3 次（= 重复上限）真的执行，第 4 次判定原地打转、直接停
+      for (let i = 0; i < 3; i++) {
+        const editorReq = await c.expectMessage(
+          (m) => m['method'] === Methods.requestEditor,
+          `fs/list 第 ${i + 1} 次`,
+        )
+        c.respond(editorReq['id'], { entries: [], truncated: false })
+      }
+
+      await promptPromise
+      const end = await c.expectMessage(
+        (m) => m['params'] != null && (m['params'] as Json)['type'] === 'turnEnd',
+        'turnEnd',
+      )
+      expect((end['params'] as Json)['stopReason']).toBe('loopDetected')
+      const err = c.events().find((e) => e['type'] === 'error')
+      expect(err?.['code']).toBe('LOOP_DETECTED')
+    } finally {
+      await model.close()
+    }
+  })
+
+
+  it('端点拒收 tools 参数时降级为纯对话，而不是整轮失败', async () => {
+    // 真实世界里不少"OpenAI 兼容"端点收到 tools 直接 400。这里演那一种
+    const { createServer } = await import('node:http')
+    const bodies: string[] = []
+    const server = createServer((req, res) => {
+      let body = ''
+      req.on('data', (c: Buffer) => {
+        body += c.toString('utf8')
+      })
+      req.on('end', () => {
+        bodies.push(body)
+        if (body.includes('"tools"')) {
+          res.writeHead(400, { 'content-type': 'application/json' })
+          res.end(JSON.stringify({ error: { message: 'tools is not supported' } }))
+          return
+        }
+        res.writeHead(200, { 'content-type': 'text/event-stream' })
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: '我只能纯聊天' } }] })}
+
+`)
+        res.write('data: [DONE]\n\n')
+        res.end()
+      })
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const port = (server.address() as { port: number }).port
+    try {
+      const c = makeClient()
+      await c.request(Methods.initialize, INIT_PARAMS)
+      await c.request(Methods.providerConfigure, {
+        provider: 'openai-compatible',
+        baseUrl: `http://127.0.0.1:${port}`,
+        apiKey: 'sk-e2e-test',
+        model: 'no-tools',
+      })
+      const created = await c.request(Methods.sessionCreate, {})
+      const sessionId = (created['result'] as Json)['sessionId'] as string
+      await c.request(Methods.sessionPrompt, { sessionId, text: '帮我改代码' })
+
+      const end = await c.expectMessage(
+        (m) => m['params'] != null && (m['params'] as Json)['type'] === 'turnEnd',
+        'turnEnd',
+      )
+      expect((end['params'] as Json)['stopReason']).toBe('endTurn')
+
+      // 降级这件事必须说出来，不能悄悄变成"模型不会用工具"
+      const err = c.events().find((e) => e['type'] === 'error')
+      expect(String(err?.['detail'])).toContain('降级为纯对话')
+      expect(
+        c
+          .events()
+          .filter((e) => e['type'] === 'text')
+          .map((e) => String(e['part']))
+          .join(''),
+      ).toBe('我只能纯聊天')
+
+      expect(bodies.length).toBe(2)
+      expect(bodies[0]).toContain('"tools"')
+      expect(bodies[1]).not.toContain('"tools"')
+    } finally {
+      server.closeAllConnections?.()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
     }
   })
 

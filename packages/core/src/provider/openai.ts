@@ -11,9 +11,35 @@ import type { ErrorCode } from '@vibecoding/protocol'
 import { chatCompletionsUrl } from './catalog.js'
 import { SseParser } from './sse.js'
 
+export interface ToolCall {
+  id: string
+  type: 'function'
+  function: { name: string; arguments: string }
+}
+
 export interface ChatMessage {
-  role: 'system' | 'user' | 'assistant'
-  content: string
+  role: 'system' | 'user' | 'assistant' | 'tool'
+  /**
+   * assistant 只发起工具调用时 content 会是 null——不是空串。
+   * 用 '' 冒充会让部分端点把历史当成"说了句空话"，行为不稳定。
+   */
+  content: string | null
+  tool_calls?: ToolCall[]
+  tool_call_id?: string
+}
+
+/** 交给模型的工具定义（OpenAI function calling 的形状） */
+export interface ToolDef {
+  type: 'function'
+  function: { name: string; description: string; parameters: Record<string, unknown> }
+}
+
+/** 流里的 tool_calls 是分片到达的：同一 index 的 name/arguments 要自己拼 */
+export interface ToolCallDelta {
+  index: number
+  id?: string
+  name?: string
+  argumentsDelta?: string
 }
 
 export interface Usage {
@@ -30,6 +56,8 @@ export interface StreamChunk {
   /** 结束原因，通常是 'stop' / 'length' */
   finishReason?: string
   usage?: Usage
+  /** 工具调用分片 */
+  toolCalls?: ToolCallDelta[]
   /** 收到 [DONE] */
   done?: boolean
 }
@@ -40,6 +68,8 @@ export class ProviderError extends Error {
     readonly retryable: boolean,
     message: string,
     readonly hint?: string,
+    /** HTTP 状态码（有的话）。用来区分"端点明确不收这个请求体"与"端点挂了" */
+    readonly status?: number,
   ) {
     super(message)
     this.name = 'ProviderError'
@@ -54,6 +84,9 @@ export interface StreamOptions {
   signal?: AbortSignal
   maxTokens?: number
   temperature?: number
+  /** 非空时请求带上 tools；模型可能返回 tool_calls 而不是正文 */
+  tools?: ToolDef[]
+  toolChoice?: 'auto' | 'none'
   /** 让服务端在最后一个块里带 usage；DeepSeek/OpenAI 都支持，不支持的端点会忽略 */
   includeUsage?: boolean
 }
@@ -68,6 +101,10 @@ export async function* streamChat(opts: StreamOptions): AsyncGenerator<StreamChu
   if (opts.maxTokens !== undefined) body.max_tokens = opts.maxTokens
   if (opts.temperature !== undefined) body.temperature = opts.temperature
   if (opts.includeUsage !== false) body.stream_options = { include_usage: true }
+  if (opts.tools && opts.tools.length > 0) {
+    body.tools = opts.tools
+    body.tool_choice = opts.toolChoice ?? 'auto'
+  }
 
   let res: Response
   try {
@@ -172,6 +209,19 @@ function parseEvent(data: string): StreamChunk | null {
       chunk.reasoning = delta.reasoning_content
     }
     if (typeof choice.finish_reason === 'string') chunk.finishReason = choice.finish_reason
+    if (Array.isArray(delta.tool_calls)) {
+      const calls: ToolCallDelta[] = []
+      for (const raw of delta.tool_calls) {
+        const c = raw as Record<string, unknown>
+        const fn = (c.function ?? {}) as Record<string, unknown>
+        const delta: ToolCallDelta = { index: num(c.index) }
+        if (typeof c.id === 'string' && c.id !== '') delta.id = c.id
+        if (typeof fn.name === 'string' && fn.name !== '') delta.name = fn.name
+        if (typeof fn.arguments === 'string' && fn.arguments !== '') delta.argumentsDelta = fn.arguments
+        calls.push(delta)
+      }
+      if (calls.length > 0) chunk.toolCalls = calls
+    }
   }
 
   const usage = obj.usage as Record<string, unknown> | undefined
@@ -192,47 +242,49 @@ function parseEvent(data: string): StreamChunk | null {
 async function httpError(res: Response): Promise<ProviderError> {
   const detail = await safeBody(res)
   const code = mapStatus(res.status, detail)
+  const withStatus = (err: ProviderError): ProviderError =>
+    new ProviderError(err.code, err.retryable, err.message, err.hint, res.status)
 
   if (code === 'PROVIDER_AUTH') {
-    return new ProviderError(
+    return withStatus(new ProviderError(
       code,
       false,
       `鉴权失败（HTTP ${res.status}）：${detail}`,
       '检查 API Key 是否有效/是否填错端点。密钥只存在内存里，改完重新配置即可',
-    )
+    ))
   }
   if (code === 'PROVIDER_RATE_LIMIT') {
     const retryAfter = res.headers.get('retry-after')
-    return new ProviderError(
+    return withStatus(new ProviderError(
       code,
       true,
       `被限流（HTTP ${res.status}）：${detail}`,
       retryAfter ? `服务端建议 ${retryAfter}s 后重试` : '稍后重试，或换更小的模型',
-    )
+    ))
   }
   if (code === 'PROVIDER_QUOTA') {
     // 402 是"钱的问题"，不是"服务挂了"。混进 UNAVAILABLE 会让人误以为是暂时故障、
     // 反复重试——而重试一万次也不会变出余额。
-    return new ProviderError(
+    return withStatus(new ProviderError(
       code,
       false,
       `额度不足（HTTP ${res.status}）：${detail}`,
       '账户余额/配额用尽：到提供方控制台充值，或换一个 key 或端点。重试无用',
-    )
+    ))
   }
   if (code === 'PROVIDER_CONTEXT_OVERFLOW') {
-    return new ProviderError(
+    return withStatus(new ProviderError(
       code,
       false,
       `上下文超长：${detail}`,
       '缩短上下文（少带文件/少带历史），或换上下文更大的模型',
-    )
+    ))
   }
-  return new ProviderError(
+  return withStatus(new ProviderError(
     code,
     res.status >= 500,
     `模型端点返回 HTTP ${res.status}：${detail}`,
-  )
+  ))
 }
 
 function mapStatus(status: number, detail: string): ErrorCode {

@@ -15,6 +15,9 @@ function engine(mode: 'plan' | 'act' | 'yolo' = 'act'): PermissionEngine {
 describe('normalizePath', () => {
   it('消掉 . 与 ..，并统一分隔符', () => {
     expect(normalizePath('a/./b/../c')).toBe('a/c')
+    // 相对 "." 必须保持相对：折成 "/" 会让它看起来逃出了工作区
+    expect(normalizePath('.')).toBe('.')
+    expect(normalizePath('./')).toBe('.')
     expect(normalizePath('a\\b\\c')).toBe('a/b/c')
     expect(normalizePath('/repo//src/')).toBe('/repo/src')
   })
@@ -33,6 +36,11 @@ describe('resolveWorkspacePath', () => {
 
   it('空路径 = 工作区根', () => {
     expect(resolveWorkspacePath(undefined, [ROOT])).toMatchObject({ ok: true, path: '/repo' })
+  })
+
+  it('"." 与 "./" 也是工作区根（list_dir 默认就传这个）', () => {
+    expect(resolveWorkspacePath('.', [ROOT])).toMatchObject({ ok: true, path: '/repo' })
+    expect(resolveWorkspacePath('./', [ROOT])).toMatchObject({ ok: true, path: '/repo' })
   })
 
   it('拒绝对工作区外的绝对路径', () => {

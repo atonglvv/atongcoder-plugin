@@ -89,6 +89,8 @@ export interface ToolInvocation {
   args: Record<string, unknown>
   turnId: string
   callId: string
+  /** 即将弹审批时通知上层（UI 由 toolCall 事件驱动，需要知道现在是"等人"还是"在跑"） */
+  onAsk?: () => void
 }
 
 /** 预览文本要短：它会进 toolCall 事件与 UI，也会进下一轮上下文 */
@@ -176,6 +178,7 @@ export class ToolLayer {
       args,
       turnId: input.turnId,
       callId: input.callId,
+      ...(input.onAsk === undefined ? {} : { onAsk: input.onAsk }),
     })
   }
 
@@ -250,6 +253,7 @@ export interface GateContext {
   args: Record<string, unknown>
   turnId: string
   callId: string
+  onAsk?: () => void
 }
 
 /**
@@ -284,6 +288,7 @@ export async function gateToolCall(ctx: GateContext): Promise<GateResult> {
       }
     }
 
+    ctx.onAsk?.()
     const decision = await ctx.approver.approve({
       requestId: `${ctx.callId}:${attempt}`,
       turnId: ctx.turnId,

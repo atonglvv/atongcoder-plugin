@@ -82,7 +82,12 @@ export function normalizePath(p: string): string {
   const head = absolute ? '/' : ''
   const tail = segments.join('/')
   // Windows 盘符保留在首段里（C:/... → 首段 "C:"）
-  return `${head}${tail}`.replace(/\/$/, '') || '/'
+  const joined = `${head}${tail}`
+  // 相对路径归一后可能什么都不剩（"." 就是工作区根本身）。
+  // 这里绝不能折成 "/"——那会把"当前目录"悄悄变成文件系统根，
+  // 于是相对路径 "." 会被判成"逃出工作区"（曾是真实 bug）。
+  if (joined === '') return absolute ? '/' : '.'
+  return joined.replace(/\/$/, '') || '/'
 }
 
 function isInside(child: string, parent: string): boolean {
