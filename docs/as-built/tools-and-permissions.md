@@ -16,9 +16,10 @@
 命令 `Vibecoding: 回滚到某个版本` 能把 Agent 动过的文件恢复回去，
 用户手改过的文件只报冲突、不覆盖。证据是 11 例真 git 单测 + 冒烟里的真回滚。
 
-JetBrains 侧仍然只有只读：`request/permission` 对 `read` 自动放行、其余直接拒绝，
-所以**在 IDEA 里 `write_file` 会被壳自己挡掉**（fail closed，安全但不完整）；
-JetBrains 也如实声明 `capabilities.checkpoint = false`，那边没有回滚点。
+JetBrains 侧现在也有写能力了：`request/permission` 弹原生审批框（允许一次 / 本轮同类都允许 /
+改参数 / 拒绝，带 diff 预览），`fs/write` 走 `Document.setText` + `WriteCommandAction`，
+**写入进 IDEA 的 undo 栈**，用户 Ctrl+Z 撤得回来。代价是它没有影子 git 仓库，
+所以 JetBrains 如实声明 `capabilities.checkpoint = false`：那边**没有回滚点**，只能靠 undo。
 
 ## 2. 已经存在的代码
 
@@ -182,9 +183,12 @@ Core 不碰文件系统，git 只在壳里跑。
 
 ## 5. 还没做的事（不要当成已完成）
 
-- ❌ **JetBrains 侧没有任何审批 UI 与 `fs/write` 实现**：`request/permission` 对 `read`
-  自动放行、其余直接 deny（理由是"M0 尚未实现 JetBrains 侧审批 UI"）。
-  于是 **IDEA 里 `write_file` 一定被拒**——安全，但功能上等于不能用
+- ❌ **JetBrains 侧的审批弹窗与写入没有在真实 IDE 里人手点击过**：
+  能证明的是 ① 全量 Kotlin 编译通过（对真实 IDEA jar）② `gradle buildPlugin` 打包成功
+  ③ 版本号口径 / 换行归一 / 乐观锁 / diff 预览 / 审批策略都有断言（17 例）。
+  **不能**证明的是弹窗在真机上布局好看、`WriteCommandAction` 在真工程里确实进了 undo 栈
+- ❌ **JetBrains 侧写入只改缓冲区，不替你保存**：写完后文件在 IDEA 里是脏的，
+  什么时候落盘由用户决定（这是刻意的——IDE 里替用户保存等于抢方向盘）
 - ❌ **VS Code 审批卡片没做真机交互验证**：卡片渲染、按钮、改参数的 JSON 编辑框
   都是 webview 里的 DOM，冒烟测试只能验证"消息收发 + 决策结果"，
   不能验证"按钮点下去真的好看好用"
@@ -205,11 +209,12 @@ Core 不碰文件系统，git 只在壳里跑。
 |---|---|---|
 | 列目录 | `workspace.fs.readDirectory` + 自写递归 | `java.io.File.listFiles` + 自写递归 |
 | 检索候选 | `workspace.findFiles`（**尊重** `.gitignore` / `files.exclude` / `search.exclude`） | 自写递归（**不读** ignore 规则，这是已知缺口） |
-| `request/permission` | 面板审批卡片（允许一次 / 本轮同类都允许 / 改参数 / 拒绝），面板不可见时回落原生 modal；`read` 自动放行 | 只读自动放行，其余直接 deny（无 UI） |
-| `fs/write` | ✅ `WorkspaceEdit` 或 `writeFile` + `baseVersion` 校验 + `conflict` | ❌ 未实现（Core 调用会收到 `未实现` 错误，权限层已先拒） |
+| `request/permission` | 面板审批卡片（允许一次 / 本轮同类都允许 / 改参数 / 拒绝），面板不可见时回落原生 modal；`read` 自动放行 | 原生 `DialogWrapper` 弹窗（同上四选一，带 diff 预览）；`read` 自动放行，弹窗起不来时 fail closed |
+| `fs/write` | ✅ `WorkspaceEdit` 或 `writeFile` + `baseVersion` 校验 + `conflict` | ✅ `Document.setText` + `WriteCommandAction`（进 undo 栈），`appliedVia: "psi"`，版本口径 `sha256:<hex>` |
 | `checkpoint/*` | ✅ 影子 git 仓库：`create` / `settle` / `list` / `restore`（命令「回滚到某个版本」） | ❌ 未实现，握手时如实声明 `checkpoint: false` |
 | 逻辑单测 | `extensions/vscode/test/file-ops.test.mjs`（12 例，真实临时目录） | `extensions/jetbrains/tools/FileOpsCheck.kt`（12 例，真实临时目录） |
-| 命令 | `pnpm --filter vibecoding-vscode test` | `bash scripts/check-file-ops.sh`（`pnpm check:jb` 内含） |
+| 写/审批逻辑单测 | `extensions/vscode/test/*.test.mjs`（含乐观锁与冲突） | `extensions/jetbrains/tools/WritePlanCheck.kt`（17 例：版本口径、换行归一、乐观锁、diff 预览、审批策略） |
+| 命令 | `pnpm --filter vibecoding-vscode test` | `bash scripts/check-file-ops.sh`、`bash scripts/check-write-plan.sh`（`pnpm check:jb` 内含） |
 
 两端刻意保持的行为约定：
 

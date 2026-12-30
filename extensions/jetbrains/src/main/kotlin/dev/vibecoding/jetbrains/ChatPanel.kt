@@ -58,6 +58,7 @@ class ChatPanelView(private val project: Project) : Disposable {
         connection = CoreConnection(
             onEvent = { evt -> pushEvent(evt) },
             onLog = { line -> log.info(line) },
+            projectProvider = { project },
         )
 
         if (JBCefApp.isSupported()) {
@@ -91,7 +92,7 @@ class ChatPanelView(private val project: Project) : Disposable {
         }
 
         when (node.path("type").asText()) {
-            "ready" -> pushStatus("ready", "M0 骨架：协议已通，模型尚未接入")
+            "ready" -> pushStatus("ready", "已就绪（首次点击发送时启动 Core）")
             "prompt" -> {
                 val text = node.path("text").asText("").trim()
                 if (text.isEmpty()) return
@@ -209,7 +210,16 @@ class ChatPanelView(private val project: Project) : Disposable {
 
   window.__vibecodingEvent = function (evt) {
     if (evt.type === 'text') line(evt.part);
-    else if (evt.type === 'toolCall') line(evt.tool + '(' + evt.argsPreview + ') ' + evt.status, 'tool');
+    else if (evt.type === 'toolCall') {
+      // 状态机顺序固定：pending → [awaitingApproval → approved] → running → done|denied|failed
+      var label = { pending: '准备中', awaitingApproval: '等待你批准…', approved: '已批准',
+                    running: '执行中…', done: '完成', denied: '已拒绝', failed: '失败' }[evt.status] || evt.status;
+      var text = evt.tool + ' ' + label;
+      if (evt.argsPreview) text += ' · ' + evt.argsPreview;
+      if (evt.status === 'done' && evt.resultPreview) text += '\n  ' + evt.resultPreview;
+      if (evt.status === 'failed' && evt.resultPreview) text += '\n  ' + evt.resultPreview;
+      line(text, 'tool');
+    }
     else if (evt.type === 'error') {
       var text = '错误 [' + evt.code + '] ' + evt.detail;
       // hint 是"下一步该怎么办"，比错误码本身更有用，不能吞掉
@@ -218,6 +228,7 @@ class ChatPanelView(private val project: Project) : Disposable {
     }
     else if (evt.type === 'turnEnd') line('— 本轮结束（' + evt.stopReason + '）—', 'status');
     else if (evt.type === 'indexStatus' && evt.message) line('索引：' + evt.message, 'status');
+    else if (evt.type === 'checkpoint' && evt.message) line('↩ ' + evt.message, 'status');
   };
 
   window.__vibecodingStatus = function (s) {

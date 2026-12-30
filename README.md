@@ -159,35 +159,36 @@ pnpm run probe dist/core/vibecoding-core-darwin-arm64
 | VS Code 壳全链路 | ✅ 无头冒烟通过，退出码 0，无孤儿进程 | `extensions/vscode/test/smoke.mjs` |
 | Core 零原生模块护栏 | ✅ 通过 | `pnpm plain:check` |
 | 五平台交叉编译 | ✅ 产物均能生成（含 linux-arm64，133–155MB/个） | `pnpm core:pack` |
-| JetBrains 壳 | ✅ CI 打包通过，产物 `jetbrains-plugin` 可下载 | CI `jetbrains` job（`buildPlugin`）+ `scripts/check-kotlin.sh` |
+| JetBrains 壳 | ✅ CI 打包通过（`kotlinc` 对真实 IDEA jar 全量编译 37 个 class + `buildPlugin`），产物 `jetbrains-plugin` 可下载 | CI `jetbrains` job + `scripts/check-kotlin.sh`、`check-file-ops.sh`、`check-write-plan.sh` |
 | Windows / Linux 运行 | ✅ 真机跑通 `--version` + 握手 | CI `smoke-binary` job（三平台矩阵） |
 
 ## 已知缺口（都记录在案，不是遗漏）
 
-1. **JetBrains 插件「能否被加载、面板能否显示」仍未在真机确认**。
-   CI 已证明 `buildPlugin` 能产出 zip（依赖解析到 `idea:idea:2026.1`、Kotlin 编译通过），
-   但 CI 是 ubuntu 无头环境，**jar 能打出来 ≠ IDE 里能装上并正常渲染 JCEF 面板**。
-   结论只能来自一次真机 `./gradlew runIde`（或把 zip 拖进 IDEA 装一次）。
-   注意网上的 IntelliJ 插件教程大多是 Gradle 插件 **1.x**，照抄必失败：
+1. **JetBrains 插件已能在真机加载并渲染面板**（2026-12-29 在 IDEA 2026.1.4 上手工装
+   `buildPlugin` 产物验证过双向链路），但 **M1 新增的审批弹窗与 `fs/write` 还没在真机上
+   点过**：能证明的只有编译、打包，以及 17 例纯逻辑断言（版本口径/乐观锁/换行/审批策略）。
+   另外记一个坑：网上的 IntelliJ 插件教程大多是 Gradle 插件 **1.x**，照抄必失败——
    插件 id 已是 `org.jetbrains.intellij.platform`（2.20.1）、需要 Gradle 9.0+、
-   依赖写法是 `intellijPlatform { intellijIdea(version) }`——2025.3 起 JetBrains
+   依赖写法是 `intellijPlatform { intellijIdea(version) }`；2025.3 起 JetBrains
    不再单独发布 Community(IC) 包，`create("IC", ...)` 会报 "no longer published"。
 2. **Windows / macOS 上的「真机运行」仍只覆盖到 Core 二进制**：CI 的 `smoke-binary`
    已在三平台跑通 `--version` + 协议握手，但两端壳（VS Code 扩展 / IDEA 插件）
    在这些平台上的**交互行为**没有自动化验证。扩展与插件的 GUI 冒烟需要真机或带显示的环境。
-3. **JetBrains 侧 `fs/write` 故意未实现**。M0 只做只读操作是有意的：
-   JetBrains 的写入必须走 PSI + `WriteCommandAction` 才能进 undo 栈，
-   偷偷落盘会毁掉用户的撤销历史。宁可明确拒绝（返回 `-32001`）。
+3. **JetBrains 侧 `fs/write` 只改缓冲区、不替你保存**：写入走 `Document.setText` +
+   `WriteCommandAction`（进 undo 栈，Ctrl+Z 能撤回），写完后文件在 IDEA 里是脏的，
+   落盘时机由用户决定。**IDEA 侧也没有回滚点**（握手如实声明 `checkpoint: false`），
+   回滚目前只有 VS Code 有。
 4. **`terminal/run` 两端都未实现**（M1）。当前会明确返回“未实现”，不会假装成功。
-5. **VS Code 端 `fs/write` 已实现但未被调用**（M0 无写入路径），逻辑含乐观锁与冲突返回，
-   等 M1 接上工具层时一起测。
+5. **JetBrains 侧 `fs/previewDiff` / `open/show` 未实现**（返回 `-32001`）：
+   改动不另开窗口，直接在审批弹窗里给逐行 diff 预览。
 
-## 下一步（M1）
+## 下一步（M1 收尾 → M2）
 
-1. Core 接入第一个模型供应商（流式 + tool calling），先 OpenAI 兼容协议，能覆盖 DeepSeek / Ollama / LM Studio。
-2. 工具层：`read_file` / `write_file` / `list_dir` / `run_command`，全部经 `request/editor`。
-3. 权限审批 UI 两端落地（`ALWAYS_ASK` 已在协议层硬编码，`destructive` 任何模式都必须问）。
-4. Checkpoint：shadow git dir（`GIT_DIR` + `GIT_WORKSPACE`），恢复时冲突必须交回用户决定。
+1. 在真实 IDE 里手点一遍 JetBrains 的审批弹窗与写入（含 Ctrl+Z 是否真能撤回）——
+   这是目前唯一"代码写了但没人看过效果"的部分。
+2. 代码索引（L1：纯 JS 切分 + BM25 + 符号表），让 Agent 不再靠全文检索瞎找。
+3. `terminal/run` 与诊断回灌（两端都还空着）。
+4. JetBrains 侧回滚点：IDEA 没有影子 git 仓库，需要另想办法（或明确长期不提供）。
 
 ## 与其他文档的关系
 

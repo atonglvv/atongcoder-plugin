@@ -343,3 +343,10 @@ jobs:
         env:
           VIBECODING_KOTLINC: ${{ runner.temp }}/kt/kotlinc/bin/kotlinc
         run: bash scripts/check-file-ops.sh
+
+      # 写文件前的纯逻辑（版本号口径 / 换行归一 / 乐观锁 / diff 预览 / 审批策略）。
+      # 这些写错不会抛异常，只会改坏用户文件，所以必须有断言守着。
+      - name: Kotlin write plan + approval policy
+        env:
+          VIBECODING_KOTLINC: ${{ runner.temp }}/kt/kotlinc/bin/kotlinc
+        run: bash scripts/check-write-plan.sh

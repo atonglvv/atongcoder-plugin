@@ -72,9 +72,41 @@
   冒烟续写两轮——写并被批准（断言真实 diff、真实落盘内容、完整状态机）、
   写并被拒绝（断言零落盘、停在 `denied`）
 
-> 注意：**JetBrains 侧仍然没有审批 UI，也没有 `fs/write`**，所以 IDEA 里 `write_file` 会被
-> 壳自己拒掉（fail closed）。回滚只在 VS Code 侧可用，边界见
+> 注意：写下这条时 JetBrains 侧**还没有**审批 UI 与 `fs/write`，IDEA 里 `write_file` 会被
+> 壳自己拒掉（fail closed）——这一点已由下方的「第五刀」补上。回滚仍只在 VS Code 侧可用，边界见
 > [`docs/as-built/tools-and-permissions.md`](docs/as-built/tools-and-permissions.md) §5。
+
+### 新增（M1 第五刀：JetBrains 审批弹窗与 fs/write）
+
+- **JetBrains 审批 UI**（`ApprovalDialog.kt`）：原生 `DialogWrapper`，四种结论——允许一次 /
+  本轮同类都允许 / 改参数 / 拒绝。默认按钮是**拒绝**（不经意的回车不该变成"同意改我的文件"）；
+  `destructive` 或带了强制询问原因时不提供"本轮同类都允许"；有 diff 就在弹窗里逐行预览
+  （这才撑得住握手时声明的 `diffPreview: true`）；改参数必须是 **JSON 对象**，`doValidate()`
+  当场拦下非法输入；弹窗起不来就 fail closed（按拒绝处理，而不是默认放行）
+- **`fs/write`（`EditorGateway.kt`）**：`Document.setText` + `WriteCommandAction`，
+  **写入进 IDEA 的 undo 栈**，用户 Ctrl+Z 撤得回来（这正是此前它一直拒绝实现写的原因）；
+  `appliedVia: "psi"`，写完后文件是"未保存的脏缓冲区"，落盘时机留给用户
+- **乐观锁**：版本口径 `sha256:<hex>`（与 `fs/read` 完全一致），文件不存在是 `sha256:missing`；
+  `baseVersion` 对不上就返回 `ok:false, conflict:true` 加当前版本，**绝不覆盖**；
+  内容没变时返回 `noChange` 且不动 undo 栈。**新建文件的坑**单独处理：原文件不存在时
+  版本按 `missing` 算，否则"新建一个空文件"会被误判成冲突
+- **相对路径解析**：协议里的 `path` 可能是相对的，一律按工作区根解析——
+  直接 `File("src/a.ts")` 会相对 IDE 进程的 CWD，真机上表现为"文件明明存在却报不存在"
+- **换行归一**（`WritePlan.normalizeEol`）：先折成 LF 再按文件原换行重放，
+  避免 LF→CRLF 时叠出 `\r\r\n`；混合换行与孤立 CR 都归一
+- **`toolCall` 渲染（JetBrains）**：JCEF 面板里按状态输出中文行
+  （准备中 / 等待你批准 / 已批准 / 执行中 / 完成 / 已拒绝 / 失败），完成与失败附带结果预览
+- **测试**：新增 `extensions/jetbrains/tools/WritePlanCheck.kt`（17 例断言：版本口径、
+  missing 语义、乐观锁放行/冲突/新建、noChange、LF↔CRLF 与混合换行不产生 `\r\r`、
+  diff 预览的有改动/无改动/截断/新建，以及审批策略：只有 `read` 自动放行、
+  `destructive` 不给批量、选择到决策名的映射），由
+  `bash scripts/check-write-plan.sh` 执行，已接进 `pnpm check:jb` 与 CI 的 `jetbrains` job
+- **验证到哪一步**：对真实 IDEA jar 全量 Kotlin 编译通过（37 个 class）、
+  `gradle --offline buildPlugin` 打包成功、17 例断言全绿；
+  **没有**在真实 IDE 里手点弹窗、也没在真工程里确认过 Ctrl+Z 的实际表现——
+  这条缺口写在 `AGENTS.md` §10 与 `docs/as-built/tools-and-permissions.md` §5
+- **仍然是缺口**：JetBrains 侧没有回滚点（如实声明 `checkpoint: false`），
+  写入只改缓冲区不替用户保存；`fs/previewDiff`、`open/show` 在 IDEA 侧仍返回 `-32001`
 
 ### 新增（M1 第四刀：checkpoint 与回滚）
 

@@ -35,6 +35,8 @@ pnpm verify          # = typecheck + build + plain:check + 所有测试 + VS Cod
 | 契约：零原生模块 | `packages/core/scripts/check-plain.ts` | 规则集 | Core 里没有 fs/child_process/IDE API 依赖 |
 | 冒烟：壳链路 | `extensions/vscode/test/smoke.mjs` | 1 条链路 | 壳取设置+密钥 → 下发 provider 配置 → 真流式 SSE → 事件到 webview |
 | 逻辑：JetBrains 配置判定 | `extensions/jetbrains/tools/ProviderConfigCheck.kt`（`pnpm check:jb`） | 14 | 没 key 该不该下发、apiKey 省略 vs 空串、未知 provider 回落（kotlinc 直跑） |
+| 逻辑：JetBrains 文件枚举/检索 | `extensions/jetbrains/tools/FileOpsCheck.kt`（`pnpm check:jb`） | 12 | 真实临时目录上的递归、深度/条数上限、忽略规则、正则与非法正则 |
+| 逻辑：JetBrains 写入与审批 | `extensions/jetbrains/tools/WritePlanCheck.kt`（`bash scripts/check-write-plan.sh`，也含在 `pnpm check:jb`） | 17 | 版本口径 `sha256:<hex>`/`missing`、乐观锁放行/冲突/新建、noChange、LF↔CRLF 与混合换行、diff 预览（改动/无改动/截断/新建）、审批策略（只有 read 自动放行、destructive 不给批量） |
 | 本地≈CI：宿主机二进制 | `pnpm preflight`（= verify + `core:pack:host` + `probe:host`） | 1 | 与 CI verify job 对齐，避免"本地绿 CI 红" |
 | 分发：真实二进制 | `scripts/probe-binary.mjs` | 每平台 1 次 | 编译产物**在目标平台**能启动、应答、并完成一次真模型往返 |
 
@@ -57,6 +59,13 @@ Kotlin 侧没有单测框架（引入 JUnit + 平台测试框架的成本远高�
 所以把最容易被写错的判断——"该不该下发配置""apiKey 该省略还是发空串""未知 provider 怎么回落"
 ——抽成不依赖 IDE API 的 `ProviderConfig`，再用 kotlinc 编译 `ProviderConfigCheck.kt` 直接跑。
 覆盖面限于纯逻辑；**设置页渲染、钥匙串读写、配置下发是否真的生效，仍只能靠真机手工验证**。
+
+同一条路子用在写入上（`WritePlanCheck.kt`）：把版本号口径、换行归一、乐观锁、
+diff 预览、审批策略抽成不碰 IDE API 的 `WritePlan` / `ApprovalPolicy`。
+这几处写错了**不会抛异常，只会改坏用户的文件**，所以必须有断言。
+`ApprovalDialog` / `EditorGateway` 里剩下的都是 IDE 调用本身，只由
+`scripts/check-kotlin.sh`（对真实 IDEA jar 全量编译）与 `gradle buildPlugin` 覆盖——
+**弹窗长什么样、Ctrl+Z 是否真能撤回，仍未经真机人手验证**。
 
 ### Core e2e 覆盖的 13 条路径
 

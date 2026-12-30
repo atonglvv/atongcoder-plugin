@@ -139,14 +139,15 @@ CancelParams { sessionId, turnId? }
 |---|---|---|
 | `fs/read` | ✅ 优先未保存 buffer | ✅ 已实现 |
 | `fs/stat` | ✅ | ✅ |
-| `fs/write` | ✅ 有实现（未接调用方） | ❌ 返回 `-32001`（需 PSI 才能进 undo 栈） |
-| `fs/previewDiff` | ✅ | ❌ |
+| `fs/write` | ✅ 有实现（未接调用方） | ✅ 走 `Document.setText` + `WriteCommandAction`（进 undo 栈）；乐观锁比的是缓冲区内容 |
+| `fs/previewDiff` | ✅ | ❌（改动不另开窗口，直接在审批弹窗里给 diff 预览） |
 | `open/show` | ✅ | ❌ |
 | `terminal/run` | ❌ | ❌ |
 | `diagnostics/get` | ❌ | ❌ |
 
-写能力的差异是刻意保留的：JetBrains 上一旦实现错误的写入方式（直接落盘），
-会破坏用户的 undo 历史，代价远大于"这个功能暂时没有"。
+JetBrains 侧的写**只能**经 `WriteCommandAction` + `Document` 完成：直接 `File.writeText`
+会绕开 undo 栈，用户按 Ctrl+Z 撤不回来（这正是此前它一直拒绝 `fs/write` 的原因）。
+写完之后文件在 IDEA 里是"未保存的脏缓冲区"，落盘时机由用户决定，`appliedVia` 如实标成 `psi`。
 
 ## 6. `event` 通知（Core → 壳）
 

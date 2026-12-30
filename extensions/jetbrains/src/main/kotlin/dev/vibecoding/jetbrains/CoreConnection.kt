@@ -19,8 +19,12 @@ import java.util.concurrent.atomic.AtomicLong
 class CoreConnection(
     private val onEvent: (JsonNode) -> Unit,
     private val onLog: (String) -> Unit,
+    projectProvider: () -> com.intellij.openapi.project.Project? = { null },
 ) {
     private val mapper = ObjectMapper()
+
+    /** fs 系列 op 的真实实现（读缓冲区、写走 undo 栈）都在这里 */
+    private val editor = EditorGateway(projectProvider) { workspaceRoots }
     private val nextId = AtomicLong(1)
     private val pending = ConcurrentHashMap<Long, CompletableFuture<JsonNode>>()
 
@@ -220,17 +224,15 @@ class CoreConnection(
                 }
             }
             "request/permission" -> {
-                // M0：read 自动放行，其它一律拒绝并让用户在面板确认（M1 接真实审批 UI）
-                val risk = node.get("params")?.path("risk")?.asText().orEmpty()
-                val requestId = node.get("params")?.path("requestId")?.asText().orEmpty()
-                val decision = mapper.createObjectNode().apply {
-                    put("requestId", requestId)
-                    if (risk == "read") {
-                        put("decision", "approve")
-                    } else {
-                        put("decision", "deny")
-                        put("reason", "M0 尚未实现 JetBrains 侧审批 UI")
-                    }
+                val decision = try {
+                    askPermission(node.get("params"))
+                } catch (e: Exception) {
+                    // 弹窗起不来就 fail closed：宁可让用户看到"被拒绝"，也不能默认放行
+                    onLog("审批弹窗失败，按拒绝处理: ${e.message}")
+                    deny(
+                        node.get("params")?.path("requestId")?.asText().orEmpty(),
+                        "审批界面出错（${e.message}），已按拒绝处理",
+                    )
                 }
                 respondResult(idNode, decision)
             }
@@ -239,38 +241,27 @@ class CoreConnection(
     }
 
     /**
-     * M0 只实现只读操作。
-     * fs/write 必须走 PSI + WriteCommandAction 才能进入 undo 栈，M1 再做——
-     * 在此之前宁可明确拒绝，也不要偷偷落盘破坏用户的撤销历史。
+     * `fs/…`。读、写都在这里；写入走 [EditorGateway] → WriteCommandAction，进 undo 栈。
+     * 未实现的 op 一律抛 [UnsupportedOperationException]（回给 Core 是 `-32001`），
+     * 不假装成功——壳骗 Core 一次，Agent 就会拿着假结果继续往下走。
      */
     private fun handleEditorOp(op: String, params: JsonNode?): JsonNode {
         val path = params?.path("path")?.asText().orEmpty()
         return when (op) {
-            "fs/stat" -> {
-                val f = File(path)
-                mapper.createObjectNode().apply {
-                    put("exists", f.exists())
-                    put("isFile", f.isFile)
-                    put("isDirectory", f.isDirectory)
-                    if (f.exists()) put("size", f.length())
-                }
-            }
-            "fs/read" -> {
-                val f = File(path)
-                val text = f.readText()
-                mapper.createObjectNode().apply {
-                    put("text", text)
-                    put("version", "sha256:${sha256(text)}")
-                    put("eol", if (text.contains("\r\n")) "\r\n" else "\n")
-                    put("fromBuffer", false)
-                    put("truncated", false)
-                }
+            "fs/stat" -> editor.stat(path)
+            "fs/read" -> editor.read(path)
+            "fs/write" -> {
+                val content = params?.path("content")?.asText()
+                    ?: throw IllegalArgumentException("fs/write 缺少 content")
+                val baseVersion = params.path("baseVersion").asText()
+                val eol = params.path("eol").takeIf { !it.isNull }?.asText() ?: "\n"
+                editor.write(path, content, baseVersion, eol)
             }
             "fs/list" -> {
                 val depth = params?.path("depth")?.asInt(1) ?: 1
                 val limit = params?.path("limit")?.asInt(200) ?: 200
                 val includeHidden = params?.path("includeHidden")?.asBoolean(false) ?: false
-                val r = FileOps.list(workspaceRoot(), path, depth, limit, includeHidden)
+                val r = FileOps.list(editor.workspaceRoot(), path, depth, limit, includeHidden)
                 mapper.createObjectNode().apply {
                     putArray("entries").also { arr ->
                         r.entries.forEach { e ->
@@ -291,7 +282,7 @@ class CoreConnection(
                 val caseSensitive = params?.path("caseSensitive")?.asBoolean(false) ?: false
                 val glob = params?.path("glob")?.takeIf { !it.isNull }?.asText()
                 val maxResults = params?.path("maxResults")?.asInt(100) ?: 100
-                val r = FileOps.search(workspaceRoot(), query, isRegex, caseSensitive, glob, maxResults)
+                val r = FileOps.search(editor.workspaceRoot(), query, isRegex, caseSensitive, glob, maxResults)
                 mapper.createObjectNode().apply {
                     putArray("matches").also { arr ->
                         r.matches.forEach { m ->
@@ -311,10 +302,88 @@ class CoreConnection(
         }
     }
 
-    private fun workspaceRoot(): File {
-        val root = workspaceRoots.firstOrNull()
-            ?: throw IllegalStateException("没有工作区根，无法列目录/检索")
-        return File(root)
+    /**
+     * `request/permission` 的落点：read 自动放行，其余弹原生审批框。
+     *
+     * 为什么要切 EDT：DialogWrapper 只能在 EDT 上建，而这条调用来自读帧线程。
+     * 等真人最长 5 分钟由 Core 侧的 PermissionBroker 负责超时（超时即拒绝）。
+     */
+    private fun askPermission(params: JsonNode?): JsonNode {
+        val requestId = params?.path("requestId")?.asText().orEmpty()
+        if (params == null) return deny(requestId, "Core 没有下发审批请求参数")
+        val risk = params.path("risk").asText("write")
+        val forceAsk = params.path("forceAskReason").takeIf { !it.isNull }?.asText()
+
+        // 读文件不该打断用户；但凡带了强制询问原因，一律照问（与 Core 的 ALWAYS_ASK 双重保障）
+        if (ApprovalPolicy.autoApprove(risk, forceAsk)) {
+            onLog("[perm] 自动放行 read: ${params.path("tool").asText()}")
+            return approve(requestId)
+        }
+
+        val app = com.intellij.openapi.application.ApplicationManager.getApplication()
+            ?: return deny(requestId, "当前环境没有 IDE 应用实例，无法询问用户")
+
+        var choice: ApprovalChoice? = null
+        var failure: Throwable? = null
+        val run = Runnable {
+            try {
+                choice = ApprovalDialog(projectFor(), params).ask()
+            } catch (t: Throwable) {
+                failure = t
+            }
+        }
+        if (app.isDispatchThread) run.run() else app.invokeAndWait(run)
+        failure?.let { throw it }
+
+        return when (val c = choice ?: ApprovalChoice.Deny("审批没有产生结论")) {
+            is ApprovalChoice.ApproveOne -> {
+                onLog("[perm] 用户允许一次: $risk")
+                approve(requestId)
+            }
+
+            is ApprovalChoice.ApproveTurn -> {
+                onLog("[perm] 用户允许本轮同类操作: $risk")
+                mapper.createObjectNode().apply {
+                    put("requestId", requestId)
+                    put("decision", "approveTurn")
+                }
+            }
+
+            is ApprovalChoice.Edit -> {
+                val edited = try {
+                    mapper.readTree(c.argsJson)
+                } catch (e: Exception) {
+                    return deny(requestId, "改后的参数不是合法 JSON，已按拒绝处理")
+                }
+                if (!edited.isObject) return deny(requestId, "改后的参数不是 JSON 对象，已按拒绝处理")
+                onLog("[perm] 用户改参数后放行: $risk")
+                mapper.createObjectNode().apply {
+                    put("requestId", requestId)
+                    put("decision", "edit")
+                    set<JsonNode>("args", edited)
+                }
+            }
+
+            is ApprovalChoice.Deny -> {
+                onLog("[perm] 用户拒绝: ${c.reason}")
+                deny(requestId, c.reason)
+            }
+        }
+    }
+
+    private fun projectFor(): com.intellij.openapi.project.Project? =
+        com.intellij.openapi.project.ProjectManager.getInstanceIfCreated()
+            ?.openProjects?.firstOrNull()
+
+    private fun approve(requestId: String): JsonNode = mapper.createObjectNode().apply {
+        put("requestId", requestId)
+        put("decision", "approve")
+    }
+
+    private fun deny(requestId: String, reason: String): JsonNode = mapper.createObjectNode().apply {
+        put("requestId", requestId)
+        put("decision", "deny")
+        put("reason", reason)
     }
 
     private fun respondResult(id: JsonNode, result: JsonNode) {
@@ -338,11 +407,6 @@ class CoreConnection(
             }
         }
         write(proc, msg)
-    }
-
-    private fun sha256(text: String): String {
-        val digest = java.security.MessageDigest.getInstance("SHA-256")
-        return digest.digest(text.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
     }
 
     companion object {
