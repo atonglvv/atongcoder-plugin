@@ -15,10 +15,18 @@
   终端命令黑名单、敏感文件询问、`destructive` 必问、`plan|act|yolo` 模式、本轮批量放行
 - **Core 工具层**（`packages/core/src/tools.ts`）：`read_file` / `list_dir` / `search_files`
   经 `request/editor` 执行；判定为 deny 时**不发任何 IPC**；无审批通道时**失败关闭**
-- 测试：权限 30 例 + 工具 11 例，全部用假壳跑，不需要模型和 API key
+- **两端壳实现 `fs/list` / `fs/search`**：VS Code 侧（`fileOps.ts`）用 `workspace.fs` +
+  `workspace.findFiles`（因此尊重 `.gitignore` / IDE 排除规则），JetBrains 侧（`FileOps.kt`）
+  用 `java.io.File` 自写递归（**不读** ignore 规则，已记为已知缺口）；
+  列目录目录在前、`.git` 永不展开、隐藏项计数；检索跳过二进制、行/列号从 1 起、
+  正则写错明确报错；两端行为上限常量一致
+- 修正：JetBrains 壳握手里的 `clientVersion` 一直硬编码为 `0.0.1`（产品版本已是 0.1.0），
+  改成 `CLIENT_VERSION` 常量并纳入 `pnpm check:version`
+- 测试：权限 30 例 + 工具 11 例（假壳，无需模型）；壳侧列目录/检索各 12 例，
+  用**真实临时目录**跑真逻辑（`pnpm --filter vibecoding-vscode test`、`scripts/check-file-ops.sh`）
 
-> 注意：上面这些**还没接进 turn 循环**，两端壳也还没实现 `fs/list` / `fs/search`，
-> 所以"Agent 自己读代码"这条链路目前还跑不通。详见
+> 注意：工具层**还没接进 turn 循环**，所以"Agent 自己读代码"这条链路目前仍跑不通；
+> 壳侧的 `fs/list` / `fs/search` 已就绪但还没有调用方。详见
 > [`docs/as-built/tools-and-permissions.md`](docs/as-built/tools-and-permissions.md)。
 
 ### 计划中（M1 剩余）

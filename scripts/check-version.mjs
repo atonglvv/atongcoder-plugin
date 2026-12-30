@@ -8,7 +8,8 @@
 //
 // 校验范围（产品版本必须是同一个数）：
 //   根 package.json / packages/core / extensions/vscode /
-//   extensions/jetbrains 的 pluginVersion / Core 的 CORE_VERSION / CHANGELOG 最新版本标题
+//   extensions/jetbrains 的 pluginVersion / JetBrains 的 CLIENT_VERSION /
+//   Core 的 CORE_VERSION / CHANGELOG 最新版本标题
 //
 // 刻意**不**比较协议版本：它是另一套独立编号（只在协议不兼容时 bump 主版本），
 // 拿它跟产品版本对齐是错的。这里只校验它格式合法、且与 Core 支持列表一致。
@@ -46,6 +47,18 @@ if (!pluginVersion) {
   fail('extensions/jetbrains/gradle.properties 缺少 pluginVersion')
 } else {
   sources['extensions/jetbrains pluginVersion'] = pluginVersion
+}
+
+// JetBrains 壳在握手时上报的 clientVersion：以前是手写字面量，漂过一次
+const coreConnKt = readFileSync(
+  join(ROOT, 'extensions/jetbrains/src/main/kotlin/dev/vibecoding/jetbrains/CoreConnection.kt'),
+  'utf8',
+)
+const jbClientVersion = /CLIENT_VERSION\s*=\s*"([^"]+)"/.exec(coreConnKt)?.[1]
+if (!jbClientVersion) {
+  fail('JetBrains CoreConnection.kt 缺少 CLIENT_VERSION')
+} else {
+  sources['JetBrains CLIENT_VERSION'] = jbClientVersion
 }
 
 const versionTs = readFileSync(join(ROOT, 'packages/core/src/version.ts'), 'utf8')

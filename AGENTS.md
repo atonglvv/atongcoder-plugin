@@ -87,7 +87,7 @@ Gradle 跑不动时（沙箱/网络受限）：`scripts/check-kotlin.sh` 用 IDE
 | JetBrains 侧 provider 配置 | ✅ 设置页（端点/模型）+ 钥匙串（API Key）+ 握手后下发；**未在真机上点过**，逻辑有 `pnpm check:jb` 守着 |
 | 模型调用 | ✅ OpenAI 兼容（DeepSeek 为默认目录项）；真密钥往返未验证 |
 | 工具层（Core 内） | ⚠️ 只读三件套 `read_file` `list_dir` `search_files` + 权限引擎已实现且有测试，但**未接进 turn 循环**，见 [`docs/as-built/tools-and-permissions.md`](docs/as-built/tools-and-permissions.md) |
-| `request/editor`: `fs/list` `fs/search` | ❌ 两端壳都未实现 |
+| `request/editor`: `fs/list` `fs/search` | ✅ 两端壳已实现（VS Code 走 `findFiles` 因而尊重 ignore 规则；JetBrains 走 `java.io.File`，**不读** `.gitignore`），逻辑各自有真跑测试；⚠️ 但 Core 还没把工具调用发出来（未接进 turn 循环），端到端仍不通 |
 | `request/permission` 往返 / 审批 UI | ❌ 未实现（Core 侧 `gateToolCall` 无通道时失败关闭） |
 | Agent 循环 / checkpoint / 索引 | ❌ 完全没有 |
 

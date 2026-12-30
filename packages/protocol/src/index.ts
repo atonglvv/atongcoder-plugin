@@ -234,7 +234,8 @@ export const EditorOp = z.discriminatedUnion('op', [
   }),
   z.object({ op: z.literal('fs/stat'), path: z.string() }),
   // 只读：列目录 / 全文检索。都由壳执行（Core 没有 fs），
-  // 这样搜索结果也能尊重 IDE 的排除规则（.gitignore、VCS ignore、IDE 索引范围）。
+  // 这样搜索结果能否尊重排除规则（.gitignore、IDE 索引范围）取决于壳的实现：
+  //   VS Code 侧走 findFiles 因而尊重；JetBrains 侧目前自写递归，**不读** ignore 规则。
   z.object({
     op: z.literal('fs/list'),
     path: z.string(),

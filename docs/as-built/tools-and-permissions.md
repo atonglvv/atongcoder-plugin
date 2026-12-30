@@ -58,9 +58,29 @@ Core 里已经有一份**可测试的只读工具层 + 权限判定引擎**；
 
 - ❌ `ToolLayer` / `TOOL_CATALOG` **没有接进** `server.ts` 的 turn 循环，模型看不到这些工具
 - ❌ 没有 `PermissionBroker`：`request/permission` 往返（Core → 壳 → 用户）未实现
-- ❌ 两端壳未实现 `fs/list`、`fs/search`（VS Code 与 JetBrains 都还是 `unsupportedOp`）
+- ⚠️ 两端壳已实现 `fs/list`、`fs/search`，但还没人调用它们：`ToolLayer` 未接进 turn 循环，
+  所以 end-to-end 不通（实现见 §2.4、§6）
 - ❌ 审批 UI（单次 / 本轮批量 / 改参数）两端都没有
 - ❌ 写类工具（`write_file`）、checkpoint、回滚都还没有
+
+## 5.1 壳侧实现（`fs/list` / `fs/search`）
+
+| | VS Code | JetBrains |
+|---|---|---|
+| 列目录 | `workspace.fs.readDirectory` + 自写递归 | `java.io.File.listFiles` + 自写递归 |
+| 检索候选 | `workspace.findFiles`（**尊重** `.gitignore` / `files.exclude` / `search.exclude`） | 自写递归（**不读** ignore 规则，这是已知缺口） |
+| 逻辑单测 | `extensions/vscode/test/file-ops.test.mjs`（12 例，真实临时目录） | `extensions/jetbrains/tools/FileOpsCheck.kt`（12 例，真实临时目录） |
+| 命令 | `pnpm --filter vibecoding-vscode test` | `bash scripts/check-file-ops.sh`（`pnpm check:jb` 内含） |
+
+两端刻意保持的行为约定：
+
+- 列目录：目录排在文件前；`.git` / `.hg` / `.svn` **永不展开**（`includeHidden` 也不）；
+  隐藏项默认跳过但计入 `hiddenSkipped`；到 `limit` 截断并置 `truncated`
+- 检索：按 grep 语义**会**命中隐藏文件（搜 `.env`、`.github` 是常态）；
+  跳过二进制（头部含 NUL）、单文件 >2MB 跳过、最多扫 2000 个文件；
+  行号与列号从 1 开始；正则写错直接报错，不静默返回空
+- 上限写死在同一组常量里（VS Code 侧 `fileOps.ts`，JetBrains 侧 `FileOps.kt`），
+  协议里的 `limit` / `maxResults` 只在这组上限**之内**生效
 
 ## 6. 测试
 
@@ -69,5 +89,8 @@ Core 里已经有一份**可测试的只读工具层 + 权限判定引擎**；
 - `packages/core/test/tools.test.ts`（11 例）：只读三件套经壳执行、参数非法不发 IPC、
   deny 时不发 IPC、无审批通道失败关闭、approve/deny/approveTurn/edit 四种决策、审批循环上限
 - `packages/protocol/src/framing.test.ts`：新 op 的默认值与边界、工具入参 schema
+- `extensions/vscode/test/file-ops.test.mjs`（12 例）与
+  `extensions/jetbrains/tools/FileOpsCheck.kt`（12 例）：两端列目录/检索的真逻辑
 
-全部只依赖假壳（`Peer` 桩），不需要真模型、不需要真 API key。
+Core 侧的测试只依赖假壳（`Peer` 桩），不需要真模型、不需要真 API key；
+壳侧的两个测试用真实临时目录，不需要启动 IDE。

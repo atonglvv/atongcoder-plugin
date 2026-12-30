@@ -31,8 +31,13 @@ class CoreConnection(
     var coreVersion: String = "unknown"
         private set
 
+    /** 工作区根：`fs/list`、`fs/search` 收到的相对路径都相对第一个根解析 */
+    @Volatile
+    private var workspaceRoots: List<String> = emptyList()
+
     /** 启动 Core 并完成握手。返回 null 表示成功，否则返回给用户看的错误文案。 */
     fun start(workspaceRoots: List<String>, platform: String): String? {
+        this.workspaceRoots = workspaceRoots
         val binary = resolveBinary(platform)
             ?: return buildString {
                 append("找不到 Core 可执行文件。已查找：\n")
@@ -67,7 +72,7 @@ class CoreConnection(
             putObject("client").apply {
                 put("name", "jetbrains")
                 put("ideVersion", "2026.1")
-                put("clientVersion", "0.0.1")
+                put("clientVersion", CLIENT_VERSION)
                 put("platform", platform)
                 putArray("workspaceRoots").also { arr -> workspaceRoots.forEach { arr.add(it) } }
             }
@@ -258,8 +263,55 @@ class CoreConnection(
                     put("truncated", false)
                 }
             }
-            else -> throw UnsupportedOperationException("M0 尚未实现编辑器操作: $op")
+            "fs/list" -> {
+                val depth = params?.path("depth")?.asInt(1) ?: 1
+                val limit = params?.path("limit")?.asInt(200) ?: 200
+                val includeHidden = params?.path("includeHidden")?.asBoolean(false) ?: false
+                val r = FileOps.list(workspaceRoot(), path, depth, limit, includeHidden)
+                mapper.createObjectNode().apply {
+                    putArray("entries").also { arr ->
+                        r.entries.forEach { e ->
+                            arr.addObject().apply {
+                                put("path", e.path)
+                                put("isDirectory", e.isDirectory)
+                                e.size?.let { put("size", it) }
+                            }
+                        }
+                    }
+                    put("truncated", r.truncated)
+                    put("hiddenSkipped", r.hiddenSkipped)
+                }
+            }
+            "fs/search" -> {
+                val query = params?.path("query")?.asText().orEmpty()
+                val isRegex = params?.path("isRegex")?.asBoolean(false) ?: false
+                val caseSensitive = params?.path("caseSensitive")?.asBoolean(false) ?: false
+                val glob = params?.path("glob")?.takeIf { !it.isNull }?.asText()
+                val maxResults = params?.path("maxResults")?.asInt(100) ?: 100
+                val r = FileOps.search(workspaceRoot(), query, isRegex, caseSensitive, glob, maxResults)
+                mapper.createObjectNode().apply {
+                    putArray("matches").also { arr ->
+                        r.matches.forEach { m ->
+                            arr.addObject().apply {
+                                put("path", m.path)
+                                put("line", m.line)
+                                put("column", m.column)
+                                put("preview", m.preview)
+                            }
+                        }
+                    }
+                    put("truncated", r.truncated)
+                    put("filesScanned", r.filesScanned)
+                }
+            }
+            else -> throw UnsupportedOperationException("尚未实现编辑器操作: $op")
         }
+    }
+
+    private fun workspaceRoot(): File {
+        val root = workspaceRoots.firstOrNull()
+            ?: throw IllegalStateException("没有工作区根，无法列目录/检索")
+        return File(root)
     }
 
     private fun respondResult(id: JsonNode, result: JsonNode) {
@@ -295,6 +347,12 @@ class CoreConnection(
         private const val PLUGIN_ID = "dev.vibecoding"
 
         const val PROTOCOL_VERSION = "0.1.0"
+
+        /**
+         * 壳自己的版本。以前这里是手写的 "0.0.1"，产品版本改到 0.1.0 后它悄悄漂了——
+         * 声明成一个常量并纳入 `pnpm check:version`，才不会继续漂。
+         */
+        const val CLIENT_VERSION = "0.1.0"
 
         /**
          * 平台串必须与协议枚举一致。

@@ -7,11 +7,20 @@ import { build, context } from 'esbuild'
 
 const watch = process.argv.includes('--watch')
 
+/**
+ * 两个产物：
+ *   out/extension.cjs  —— 扩展本体（VS Code 扩展宿主是 CJS）
+ *   out/fileOps.cjs    —— 列目录/检索的可测试单元，用 node --test 直接测逻辑本身
+ *                          （它只 import 类型，运行时零依赖）
+ */
 /** @type {import('esbuild').BuildOptions} */
 const options = {
-  entryPoints: ['src/extension.ts'],
+  entryPoints: ['src/extension.ts', 'src/fileOps.ts'],
   bundle: true,
-  outfile: 'out/extension.cjs',
+  outdir: 'out',
+  // entryPoints 两个，outbase 保证输出 out/extension.cjs 与 out/fileOps.cjs
+  outExtension: { '.js': '.cjs' },
+  entryNames: '[name]',
   // 扩展宿主是 CJS：格式必须是 cjs，platform 必须是 node
   format: 'cjs',
   platform: 'node',

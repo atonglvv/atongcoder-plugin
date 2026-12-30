@@ -6,7 +6,7 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { isAbsolute, join, relative, sep } from 'node:path'
 
 import {
   FrameDecoder,
@@ -16,7 +16,9 @@ import {
   type Diff,
   type EditorOp,
   type Event,
+  type FsListResult,
   type FsReadResult,
+  type FsSearchResult,
   type FsStatResult,
   type FsWriteResult,
   type InitializeParams,
@@ -27,6 +29,8 @@ import {
   type ProviderEntry,
 } from '@vibecoding/protocol'
 import * as vscode from 'vscode'
+
+import { listDirectory, searchFiles, type FileOpsHost } from './fileOps.js'
 
 export type Platform =
   | 'win32-x64'
@@ -316,6 +320,10 @@ export class CoreClient {
         return this.openShow(op.path, op.line)
       case 'fs/previewDiff':
         return this.previewDiff(op.diff)
+      case 'fs/list':
+        return this.fsList(op) as Promise<FsListResult>
+      case 'fs/search':
+        return this.fsSearch(op) as Promise<FsSearchResult>
       default:
         // terminal/run、diagnostics/get 留到 M1，明确拒绝而不是假装成功
         throw new Error(`M0 尚未实现编辑器操作: ${op.op}`)
@@ -431,6 +439,92 @@ export class CoreClient {
   private normalizeEol(content: string, eol: '\n' | '\r\n'): string {
     const lf = content.replace(/\r\n/g, '\n')
     return eol === '\r\n' ? lf.replace(/\n/g, '\r\n') : lf
+  }
+
+  // ── 列目录 / 检索（M1 工具层的壳侧实现）───────────────
+  //
+  // 实现放在 fileOps.ts 里，因为那部分能用真实临时目录在 Node 中测试；
+  // 这里只做 VS Code 能力适配。
+
+  /** 工作区根：多根时用第一个（与 Core 侧权限引擎的约定一致） */
+  private workspaceRoot(): string {
+    const folder = vscode.workspace.workspaceFolders?.[0]
+    if (!folder) throw new Error('没有打开的工作区文件夹，无法读取文件')
+    return folder.uri.fsPath
+  }
+
+  private toAbsolute(pathOrRel: string): string {
+    if (isAbsolute(pathOrRel)) return pathOrRel
+    const root = this.workspaceRoot()
+    return pathOrRel === '' || pathOrRel === '.' ? root : join(root, pathOrRel)
+  }
+
+  /** 绝对路径 → 工作区相对路径（协议里工具侧统一用相对路径，跨机可读） */
+  private toWorkspaceRelative(absolute: string): string {
+    const rel = relative(this.workspaceRoot(), absolute).split(sep).join('/')
+    return rel === '' ? '.' : rel
+  }
+
+  private fileOpsHost(): FileOpsHost {
+    const self = this
+    return {
+      async readDirectory(dir) {
+        const uri = self.uri(self.toAbsolute(dir))
+        const children = await vscode.workspace.fs.readDirectory(uri)
+        return await Promise.all(
+          children.map(async ([name, type]) => {
+            const entry: { name: string; isDirectory: boolean; size?: number } = {
+              name,
+              isDirectory: (type & vscode.FileType.Directory) !== 0,
+            }
+            if ((type & vscode.FileType.File) !== 0) {
+              try {
+                entry.size = (await vscode.workspace.fs.stat(vscode.Uri.joinPath(uri, name))).size
+              } catch {
+                // 拿不到大小不影响列目录，忽略
+              }
+            }
+            return entry
+          }),
+        )
+      },
+      async readFile(path) {
+        const bytes = await vscode.workspace.fs.readFile(self.uri(self.toAbsolute(path)))
+        return Buffer.from(bytes).toString('utf8')
+      },
+      /**
+       * 用 findFiles 而不是自己遍历整棵树：这样 .gitignore / files.exclude /
+       * search.exclude 的语义由 VS Code 给出，我们不用再实现一遍（也实现不对）。
+       */
+      async findFiles(options) {
+        // 限定在第一个工作区根内找：多根工作区里 `**/*` 会跨根，
+        // 拿回来的相对路径会变成 `../另一个仓/x`，对模型毫无意义
+        const folder = vscode.workspace.workspaceFolders?.[0]
+        if (!folder) throw new Error('没有打开的工作区文件夹，无法检索文件')
+        const pattern = new vscode.RelativePattern(folder, options.glob ?? '**/*')
+        const uris = await vscode.workspace.findFiles(pattern, undefined, 2000)
+        return uris.map((u) => self.toWorkspaceRelative(u.fsPath)).filter((p) => !p.startsWith('../'))
+      },
+    }
+  }
+
+  private async fsList(op: {
+    path: string
+    depth: number
+    limit: number
+    includeHidden: boolean
+  }): Promise<FsListResult> {
+    return await listDirectory(this.fileOpsHost(), op)
+  }
+
+  private async fsSearch(op: {
+    query: string
+    isRegex: boolean
+    caseSensitive: boolean
+    glob?: string
+    maxResults: number
+  }): Promise<FsSearchResult> {
+    return await searchFiles(this.fileOpsHost(), op)
   }
 
   private async openShow(path: string, line?: number): Promise<{ ok: true }> {

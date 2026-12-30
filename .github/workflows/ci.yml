@@ -336,3 +336,10 @@ jobs:
         env:
           VIBECODING_KOTLINC: ${{ runner.temp }}/kt/kotlinc/bin/kotlinc
         run: bash scripts/check-protocol-fixtures.sh
+
+      # FileOps 是纯 Kotlin 逻辑（不依赖 IDE API），用真实临时目录跑 12 项断言。
+      # Kotlin 侧没有单测框架，这里是唯一能证明"列目录/检索没写错"的地方。
+      - name: Kotlin file ops
+        env:
+          VIBECODING_KOTLINC: ${{ runner.temp }}/kt/kotlinc/bin/kotlinc
+        run: bash scripts/check-file-ops.sh
