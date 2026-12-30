@@ -35,6 +35,11 @@
         "command": "vibecoding.setApiKey",
         "title": "设置 API Key",
         "category": "Vibecoding"
+      },
+      {
+        "command": "vibecoding.restoreCheckpoint",
+        "title": "回滚到某个版本",
+        "category": "Vibecoding"
       }
     ],
     "configuration": {
@@ -91,7 +96,7 @@
     "watch": "node esbuild.mjs --watch",
     "typecheck": "tsc --noEmit",
     "package": "node ../../scripts/package-vscode.mjs",
-    "test": "node esbuild.mjs && node --test test/file-ops.test.mjs test/approval.test.mjs"
+    "test": "node esbuild.mjs && node --test test/file-ops.test.mjs test/approval.test.mjs test/checkpoints.test.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",

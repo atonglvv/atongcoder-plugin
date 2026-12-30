@@ -14,7 +14,9 @@
 // 运行前置：pnpm --filter vibecoding-vscode build && pnpm core:pack darwin-arm64
 
 import { createServer } from 'node:http'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 
@@ -23,6 +25,15 @@ const EXT_ROOT = join(HERE, '..')
 
 const require = createRequire(import.meta.url)
 const NodeModule = require('node:module')
+
+// ── 真工作区 ─────────────────────────────────────────────
+// 用真临时目录 + 真文件，而不是全 stub：checkpoint 要跑真 git、真读写磁盘，
+// 内存里的假文件会让"回滚"变成一句空话。用完删掉。
+const WS_ROOT = mkdtempSync(join(tmpdir(), 'vibe-smoke-'))
+const SMOKE_FILE = join(WS_ROOT, 'src', 'server.ts')
+mkdirSync(join(WS_ROOT, 'src'), { recursive: true })
+// globalStorage 在真 VS Code 里位于工作区之外，这里也放外面，别让影子仓库落进快照
+const STORAGE_DIR = mkdtempSync(join(tmpdir(), 'vibe-smoke-storage-'))
 
 // ── 本地假模型端点 ───────────────────────────────────────
 // 用真 HTTP + 真 SSE：要验证的正是"壳把 URL 交给 Core 后，Core 真的发出请求并解析流"。
@@ -98,6 +109,7 @@ const MOCK_URL = `http://127.0.0.1:${mockModel.address().port}`
 
 const SMOKE_FILE_TEXT = 'export const answer = 42\n// smoke: 反向读取\n'
 const SMOKE_NEW_TEXT = 'export const answer = 43\n// smoke: 反向读取\n'
+writeFileSync(SMOKE_FILE, SMOKE_FILE_TEXT, 'utf8')
 /** 壳真正落盘的内容（fs/write 或 WorkspaceEdit 的最终结果都记这里） */
 const written = []
 
@@ -164,13 +176,23 @@ const vscodeStub = {
       return panel
     },
     showWarningMessage: async () => '允许',
+    showInformationMessage: async (msg) => {
+      outputs.push(`[info] ${msg}`)
+      return undefined
+    },
+    showErrorMessage: async (msg) => {
+      outputs.push(`[error] ${msg}`)
+      return undefined
+    },
+    // 回滚命令用：直接选第一条（最新的那份）
+    showQuickPick: async (items) => items[0],
     showTextDocument: async () => ({
       selection: null,
       revealRange: () => {},
     }),
   },
   workspace: {
-    workspaceFolders: [{ uri: { fsPath: process.cwd() }, name: 'ws', index: 0 }],
+    workspaceFolders: [{ uri: { fsPath: WS_ROOT }, name: 'ws', index: 0 }],
     textDocuments: [],
     getConfiguration: () => ({
       get: (key, dflt) => {
@@ -181,14 +203,22 @@ const vscodeStub = {
         return dflt
       },
     }),
+    // 真读写磁盘（FileType.File = 1）：checkpoint 的影子仓库要用真内容
     fs: {
-      // FileType.File = 1：write_file 会先 fs/stat，返回"目录"会被直接拒
-      stat: async () => ({ type: 1, size: SMOKE_FILE_TEXT.length }),
-      // read_file 工具会读这个文件：内容固定，断言才能确定
-      readFile: async () => Buffer.from(SMOKE_FILE_TEXT, 'utf8'),
-      writeFile: async (uri, bytes) => {
-        written.push({ path: String(uri), text: Buffer.from(bytes).toString('utf8') })
+      stat: async (uri) => {
+        const s = statSync(uri.fsPath)
+        return { type: s.isDirectory() ? 2 : 1, size: s.size }
       },
+      readFile: async (uri) => Buffer.from(readFileSync(uri.fsPath)),
+      writeFile: async (uri, bytes) => {
+        const text = Buffer.from(bytes).toString('utf8')
+        writeFileSync(uri.fsPath, text, 'utf8')
+        written.push({ path: uri.fsPath, text })
+      },
+      delete: async (uri) => {
+        rmSync(uri.fsPath, { force: true })
+      },
+      createDirectory: async () => {},
     },
     openTextDocument: async () => ({
       uri: { fsPath: '', toString: () => '' },
@@ -241,6 +271,7 @@ console.log('✓ 扩展入口加载成功:', Object.keys(ext).join(', '))
 const secrets = new Map([['vibecoding.apiKey', 'sk-smoke-test']])
 const context = {
   extensionUri: { fsPath: EXT_ROOT },
+  globalStorageUri: { fsPath: STORAGE_DIR },
   subscriptions: [],
   secrets: {
     get: async (k) => secrets.get(k),
@@ -397,7 +428,30 @@ for (const want of ['awaitingApproval', 'approved', 'running', 'done']) {
 }
 console.log(`✓ 写入轮审批状态机完整：${writeStatuses.join(' → ')}`)
 
-// ── 第四轮：同一条流水线，但用户点「拒绝」→ 一次都不落盘 ────────────────
+// 写入之前必须先有回滚点：壳侧影子仓库真的建了，且 webview 收到了 checkpoint 事件
+if (!outputs.some((l) => l.includes('[checkpoint] 已建快照'))) {
+  fail('壳没有在写之前建回滚点（日志里找不到 checkpoint）')
+}
+const ckptEvt = posted
+  .slice(beforeWriteTurn)
+  .find((m) => m.kind === 'event' && m.event?.type === 'checkpoint')
+if (!ckptEvt) fail('webview 没收到 checkpoint 事件，用户不知道这一轮可以回滚')
+console.log('✓ 写之前已建回滚点，checkpoint 事件已转发到 webview')
+
+// ── 第四轮：回滚命令 → 文件回到 Agent 动手前（真 git、真文件）───────────
+// 这是回滚唯一的端到端证据：命令 → Core → 壳 → 影子仓库 → 真磁盘。
+if (!commands.has('vibecoding.restoreCheckpoint')) fail('未注册回滚命令')
+await commands.get('vibecoding.restoreCheckpoint')()
+const rolledBack = readFileSync(SMOKE_FILE, 'utf8')
+if (rolledBack !== SMOKE_FILE_TEXT) {
+  fail(`回滚后文件内容不对，期望「${SMOKE_FILE_TEXT}」，实际「${rolledBack}」`)
+}
+if (!outputs.some((l) => l.includes('[info]') && l.includes('已恢复'))) {
+  fail(`回滚结果没有告诉用户：${outputs.filter((l) => l.includes('[info]')).join(' | ')}`)
+}
+console.log('✓ 回滚命令把文件恢复成 Agent 动手前的内容（真 git 影子仓库）')
+
+// ── 第五轮：同一条流水线，但用户点「拒绝」→ 一次都不落盘 ────────────────
 written.length = 0
 const beforeDenyTurn = posted.length
 webviewMessageHandler({ type: 'prompt', text: '别改一下 src/server.ts' })
@@ -426,7 +480,9 @@ if (!denyStatuses.includes('denied')) fail(`拒绝轮没有 denied 状态：${de
 if (denyStatuses.includes('running')) fail('拒绝之后还在执行，权限闸门形同虚设')
 console.log(`✓ 用户拒绝后零落盘，状态机：${denyStatuses.join(' → ')}`)
 
-// 收尸：必须能干净退出，不留孤儿进程
+// 收尸：必须能干净退出，不留孤儿进程，临时工作区也不留在磁盘上
+rmSync(WS_ROOT, { recursive: true, force: true })
+rmSync(STORAGE_DIR, { recursive: true, force: true })
 ext.deactivate()
 await new Promise((r) => setTimeout(r, 800))
 mockModel.close()
@@ -435,5 +491,7 @@ const stubMessages = outputs.filter((l) => l.includes('[client]'))
 console.log('✓ 客户端日志条数:', stubMessages.length)
 for (const l of stubMessages) console.log('   ' + l)
 
-console.log('\n✅ VS Code 壳冒烟测试通过：spawn → 握手 → 下发配置 → prompt → 真流式 SSE → 事件转 webview')
+console.log(
+  '\n✅ VS Code 壳冒烟测试通过：spawn → 握手 → 下发配置 → prompt → 真流式 SSE → 事件转 webview → 写前建快照 → 回滚',
+)
 process.exit(0)

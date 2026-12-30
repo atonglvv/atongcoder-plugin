@@ -10,6 +10,7 @@
 
 import {
   CancelParams,
+  CheckpointRestoreParams,
   InitializeParams,
   InitializeResult,
   Methods,
@@ -21,12 +22,15 @@ import {
   SessionCreateResult,
   SUPPORTED_PROTOCOL_VERSIONS,
   PROTOCOL_VERSION,
+  type CheckpointInfo,
+  type CheckpointRestoreResult,
   type ContextItem,
   type Event,
   type ProviderConfigureResult,
   type ProviderProbeResult,
 } from '@vibecoding/protocol'
 
+import { CheckpointError, TurnCheckpoint } from './checkpoint.js'
 import { EditorGateway } from './editor-gateway.js'
 import { PermissionBroker } from './permission-broker.js'
 import { PermissionEngine } from './permission.js'
@@ -67,6 +71,8 @@ interface InitState {
     diffPreview: boolean
     terminal: boolean
     diagnostics: boolean
+    /** 壳是否实现了 checkpoint/*（决定写之前能不能建回滚点） */
+    checkpoint: boolean
   }
 }
 
@@ -101,11 +107,41 @@ export class AgentServer {
         return this.providerConfigure(rawParams)
       case Methods.providerProbe:
         return this.providerProbe(rawParams)
+      case Methods.checkpointList:
+        return this.checkpointList(rawParams)
+      case Methods.checkpointRestore:
+        return this.checkpointRestore(rawParams)
       case Methods.shutdown:
         return this.shutdown()
       default:
         throw new RpcError(RpcErrorCodes.methodNotFound, `未知方法: ${method}`)
     }
+  }
+
+  // ── checkpoint 查询 / 回滚（执行仍在壳里，Core 只做转发与校验）──────
+
+  private async checkpointList(rawParams: unknown): Promise<CheckpointInfo[]> {
+    this.requireInit()
+    const limit = Number((rawParams as { limit?: unknown } | undefined)?.limit ?? 20)
+    if (!this.init?.capabilities.checkpoint) {
+      throw new RpcError(RpcErrorCodes.unsupportedOp, '当前 IDE 壳未实现 checkpoint，没有可回滚的版本')
+    }
+    const safeLimit = Number.isFinite(limit) ? Math.min(Math.max(Math.trunc(limit), 1), 200) : 20
+    return await this.editor.checkpointList(safeLimit)
+  }
+
+  private async checkpointRestore(rawParams: unknown): Promise<CheckpointRestoreResult> {
+    this.requireInit()
+    const params = CheckpointRestoreParams.safeParse(rawParams)
+    if (!params.success) {
+      throw new RpcError(RpcErrorCodes.invalidParams, 'checkpoint/restore 参数不合法', {
+        issues: params.error.issues,
+      })
+    }
+    if (!this.init?.capabilities.checkpoint) {
+      throw new RpcError(RpcErrorCodes.unsupportedOp, '当前 IDE 壳未实现 checkpoint，无法回滚')
+    }
+    return await this.editor.checkpointRestore(params.data.checkpointId, params.data.strategy)
   }
 
   // ── 握手 ──────────────────────────────────────────────
@@ -131,6 +167,7 @@ export class AgentServer {
         diffPreview: p.capabilities.diffPreview,
         terminal: p.capabilities.terminal,
         diagnostics: p.capabilities.diagnostics,
+        checkpoint: p.capabilities.checkpoint === true,
       },
     }
 
@@ -167,7 +204,8 @@ export class AgentServer {
   private coreCaps() {
     return {
       streaming: true,
-      checkpoint: false, // M0 未实现，如实声明 false
+      // 只有壳真的实现了才有回滚点；JetBrains 侧没有，就如实说没有
+      checkpoint: this.init?.capabilities.checkpoint ?? false,
       mcpServer: false,
       semanticIndex: false,
     }
@@ -273,6 +311,19 @@ export class AgentServer {
         mode: session.mode,
       })
       const tools = new ToolLayer(this.editor, permission, new PermissionBroker(this.peer))
+      const checkpoint = new TurnCheckpoint(
+        this.editor,
+        turnId,
+        this.requireInit().capabilities.checkpoint,
+        (info) =>
+          this.emit({
+            type: 'checkpoint',
+            turnId,
+            filesChanged: info.filesChanged,
+            added: info.added,
+            removed: info.removed,
+          }),
+      )
       const toolDefs: ToolDef[] = TOOL_CATALOG.map((t) => ({
         type: 'function' as const,
         function: { name: t.name, description: t.description, parameters: t.params },
@@ -404,7 +455,9 @@ export class AgentServer {
             break
           }
 
-          const risk = TOOL_CATALOG.find((t) => t.name === call.name)?.risk ?? 'read'
+          const spec = TOOL_CATALOG.find((t) => t.name === call.name)
+          const risk = spec?.risk ?? 'read'
+          const mutates = spec?.mutates === true
           this.emit({
             type: 'toolCall',
             turnId,
@@ -468,6 +521,24 @@ export class AgentServer {
             })
           }
 
+          // 会改文件的工具：先确保有回滚点。建不出来就**不写**（fail closed），
+          // 而不是"先写下去、回滚以后再说"——那时已经晚了。
+          if (mutates) {
+            try {
+              await checkpoint.beforeWrite()
+            } catch (err) {
+              const detail = err instanceof CheckpointError ? err.message : (err as Error).message
+              const outcome: ToolOutcome = { status: 'failed', preview: detail, error: detail, risk }
+              this.emitToolOutcome(turnId, call.id, call.name, outcome, startedAt, args)
+              session.messages.push({
+                role: 'tool',
+                tool_call_id: call.id,
+                content: toolResultContent(outcome),
+              })
+              continue
+            }
+          }
+
           const outcome = await tools.invoke({
             tool: call.name,
             args,
@@ -487,6 +558,19 @@ export class AgentServer {
         }
 
         if (stopReason !== 'endTurn') break
+      }
+
+      // 取消也要 settle：那之前可能已经写进去几个文件了
+      const settleError = await checkpoint.settle()
+      if (settleError) {
+        this.emit({
+          type: 'error',
+          turnId,
+          code: 'INTERNAL',
+          retryable: false,
+          detail: `写入已完成，但没能记下"写完之后"的快照：${settleError}`,
+          hint: '回滚这份快照时会把所有差异当冲突，不会擅自覆盖你的文件',
+        })
       }
 
       if (stopReason === 'cancelled') {

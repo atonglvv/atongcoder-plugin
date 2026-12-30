@@ -10,6 +10,8 @@
 import {
   Methods,
   RpcErrorCodes,
+  type CheckpointInfo,
+  type CheckpointRestoreResult,
   type EditorOp,
   type FsListResult,
   type FsReadResult,
@@ -79,6 +81,31 @@ export class EditorGateway {
       timeoutMs: input.timeoutMs ?? 120_000,
       maxOutputBytes: 65_536,
     })) as TerminalResult
+  }
+
+  // ── checkpoint（壳侧影子仓库）─────────────────────
+
+  /** 给本轮建一份"动手之前"的快照 */
+  async checkpointCreate(input: { turnId: string; label: string }): Promise<CheckpointInfo> {
+    return (await this.invoke({ op: 'checkpoint/create', ...input })) as CheckpointInfo
+  }
+
+  /** 补拍"写完之后"的状态；没有它，回滚时分不清谁改的文件 */
+  async checkpointSettle(checkpointId: string): Promise<void> {
+    await this.invoke({ op: 'checkpoint/settle', checkpointId })
+  }
+
+  async checkpointList(limit: number): Promise<CheckpointInfo[]> {
+    const res = (await this.invoke({ op: 'checkpoint/list', limit })) as CheckpointInfo[] | { items?: CheckpointInfo[] }
+    // 壳可能直接返回数组，也可能包一层 { items }：两种都认，别让格式差异炸掉整条链
+    return Array.isArray(res) ? res : (res.items ?? [])
+  }
+
+  async checkpointRestore(
+    checkpointId: string,
+    strategy: 'hard' | 'merge',
+  ): Promise<CheckpointRestoreResult> {
+    return (await this.invoke({ op: 'checkpoint/restore', checkpointId, strategy })) as CheckpointRestoreResult
   }
 
   private async invoke(op: EditorOp): Promise<unknown> {

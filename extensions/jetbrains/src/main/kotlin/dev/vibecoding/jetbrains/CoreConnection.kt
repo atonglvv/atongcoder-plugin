@@ -81,6 +81,9 @@ class CoreConnection(
                 put("terminal", true)
                 put("diagnostics", true)
                 put("psiAwareEdit", true) // JetBrains 独有能力：结构化改写
+                // 回滚点还没在 JetBrains 侧实现（没有影子仓库、也没有写入通道），
+                // 如实声明 false：Core 会因此不假装本轮"可回滚"。
+                put("checkpoint", false)
             }
         }
 

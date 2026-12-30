@@ -11,10 +11,10 @@ JetBrains IDEA 与 VS Code 的**自主改代码**插件（类 Cline / Devin 的�
 共享 TypeScript Core（独立子进程、编译成单二进制）+ 两个薄壳，中间是一条自己定义的
 stdio JSON-RPC 协议。团队项目，目标是从骨架长成正式产品。
 
-**当前状态：M1 进行中。** 模型接入 + Agent 循环 + 只读工具层 + `write_file` 已接通；
-**VS Code 侧**"读 → 提议改 → 人批准 → 落盘"这条链端到端跑通（冒烟测试四轮真跑）。
-还差：JetBrains 侧审批 UI 与 `fs/write`、checkpoint / 回滚。
-所以准确说法是"**VS Code 里能改代码（每次改动都要你点同意），IDEA 里目前只能读**"。
+**当前状态：M1 进行中。** 模型接入 + Agent 循环 + 只读工具层 + `write_file` + checkpoint/回滚 已接通；
+**VS Code 侧**"读 → 提议改 → 人批准 → 落盘 → 不满意就回滚"这条链端到端跑通（冒烟测试五轮真跑）。
+还差：JetBrains 侧审批 UI 与 `fs/write`、代码索引。
+所以准确说法是"**VS Code 里能改代码（每次改动都要你点同意，改错能一键回滚），IDEA 里目前只能读**"。
 
 ## 2. 三条不能破的约束（破了就白做）
 
@@ -83,7 +83,9 @@ Gradle 跑不动时（沙箱/网络受限）：`scripts/check-kotlin.sh` 用 IDE
 | `initialize` `shutdown` `session/create` `session/prompt` | ✅ 已实现（prompt = 真实调模型 + 流式回显 + Agent 工具循环，最多 12 步） |
 | `session/cancel` | ✅ 真实中断（abort 网络流 → `turnEnd{stopReason:'cancelled'}`） |
 | `provider/list` `provider/configure` `provider/probe` | ✅ 已实现（密钥只在 Core 内存，不回显、不落盘） |
-| `session/load` `permission/respond` `index/*` `checkpoint/*` | ❌ 未注册 → `methodNotFound` |
+| `checkpoint/list` `checkpoint/restore` | ✅ 已注册（校验参数；壳没声明 `checkpoint` 能力时回 `unsupportedOp`，不假装有） |
+| `request/editor`: `checkpoint/create` `checkpoint/settle` `checkpoint/list` `checkpoint/restore` | ✅ VS Code 壳（影子 git 仓库）；JetBrains 未实现 |
+| `session/load` `permission/respond` `index/*` | ❌ 未注册 → `methodNotFound` |
 | `request/editor`: VS Code `fs/read` `fs/write` `fs/stat` `fs/previewDiff` `open/show` | ✅ |
 | `request/editor`: JetBrains `fs/stat` `fs/read` | ✅ |
 | `request/editor`: JetBrains `fs/write` `terminal/run` | ❌ 返回 `-32001`（**刻意**：需 PSI 才能进 undo 栈） |
@@ -97,7 +99,8 @@ Gradle 跑不动时（沙箱/网络受限）：`scripts/check-kotlin.sh` 用 IDE
 | `request/editor`: `fs/list` `fs/search` | ✅ 两端壳已实现（VS Code 走 `findFiles` 因而尊重 ignore 规则；JetBrains 走 `java.io.File`，**不读** `.gitignore`），逻辑各有真跑测试；Core 侧已由工具循环发出这些调用 |
 | `request/permission` 往返 | ✅ Core 侧 `PermissionBroker`（5 分钟超时；超时/非法/`requestId` 不匹配一律拒绝），壳侧两端有最小应答 |
 | Agent 循环 | ✅ v1（模型 → 工具 → 回灌，最多 12 步；步数/重复/取消三道刹车） |
-| checkpoint / 回滚 / 索引 | ❌ 完全没有 |
+| checkpoint / 回滚 | ✅ VS Code：每轮第一次改文件前自动建快照（影子 git 仓库，不碰用户 `.git`），本轮结束补记"写完之后"；命令「回滚到某个版本」按文件回滚，用户手改过的只报冲突不覆盖。11 例真 git 单测 + 冒烟真回滚；**JetBrains 无**（如实声明 `checkpoint: false`），**没有真机人手点击验证** |
+| 代码索引 | ❌ 完全没有 |
 
 **写代码前先确认真实状态**，别基于"应该有"的假设扩展。协议里定义了 ≠ Core 注册了。
 
@@ -201,6 +204,7 @@ export PATH="$HOME/.local/bin:/opt/homebrew/bin:$HOME/.bun/bin:$PATH"
 6. Windows / Linux 的包**没在真机装过**：多平台产物能打出来，但能否装、能否跑未知。
    别在文档或对外的说法里把它当"已支持"
 7. M1：provider 接入 ✅ → 工具层（只读）✅ → VS Code 审批 UI + 渲染 ✅ → 写类工具 `write_file`
-   ✅（VS Code 端到端可用）→ **JetBrains 审批 UI + `fs/write`（未做）** → checkpoint / 回滚（未做）
+   ✅（VS Code 端到端可用）→ checkpoint / 回滚 ✅（仅 VS Code）→
+   **JetBrains 审批 UI + `fs/write` + 回滚（未做）** → 代码索引（未做）
 
 细化现状见 [`docs/vibecoding-plan/02-路线图.md`](docs/vibecoding-plan/02-路线图.md) 的「实际进度」表。

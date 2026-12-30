@@ -16,7 +16,7 @@ const watch = process.argv.includes('--watch')
  */
 /** @type {import('esbuild').BuildOptions} */
 const options = {
-  entryPoints: ['src/extension.ts', 'src/fileOps.ts', 'src/approval.ts'],
+  entryPoints: ['src/extension.ts', 'src/fileOps.ts', 'src/approval.ts', 'src/checkpoints.ts'],
   bundle: true,
   outdir: 'out',
   // entryPoints 两个，outbase 保证输出 out/extension.cjs 与 out/fileOps.cjs

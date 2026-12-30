@@ -66,6 +66,11 @@ export const ClientCapabilities = z.object({
   terminal: z.boolean(),
   diagnostics: z.boolean(),
   psiAwareEdit: z.boolean().optional(), // JetBrains 独有：走 PSI 的结构化改写
+  /**
+   * 壳是否实现了 `checkpoint/*`。Core 拿它决定"写之前要不要建回滚点"——
+   * 不能假设壳支持，JetBrains 侧目前就不支持。
+   */
+  checkpoint: z.boolean().optional(),
 })
 export type ClientCapabilities = z.infer<typeof ClientCapabilities>
 
@@ -219,6 +224,42 @@ export type PermissionDecision = z.infer<typeof PermissionDecision>
 //    ① 未保存 buffer 只在壳里 ② 写必须进 IDE 的 undo 栈 ③ 终端要用户可见可中断
 // ─────────────────────────────────────────────────────────────
 
+// ─────────────────────────────────────────────────────────────
+// 5.0 Checkpoint 快照（Agent 的准入证）——实体由壳维护，Core 只转发
+// ─────────────────────────────────────────────────────────────
+
+export const CheckpointInfo = z.object({
+  id: z.string(),
+  turnId: z.string(),
+  createdAt: z.string(), // ISO 8601
+  label: z.string(),
+  filesChanged: z.number().int(),
+  added: z.number().int(),
+  removed: z.number().int(),
+  /**
+   * 是否已经拍到"Agent 写完之后"的状态。
+   * 只有拍过才分得清"Agent 写的"和"用户后来手改的"；没拍过时回滚一律按冲突处理。
+   */
+  settled: z.boolean().default(false),
+  /** "动手之前"那棵树的提交 sha（壳内部用，Core 原样转发） */
+  before: z.string().optional(),
+})
+export type CheckpointInfo = z.infer<typeof CheckpointInfo>
+
+export const CheckpointRestoreParams = z.object({
+  checkpointId: z.string(),
+  strategy: z.enum(['hard', 'merge']).default('merge'),
+})
+export type CheckpointRestoreParams = z.infer<typeof CheckpointRestoreParams>
+
+export const CheckpointRestoreResult = z.object({
+  ok: z.boolean(),
+  restored: z.array(z.string()),
+  /** 用户在 checkpoint 之后又手改过的文件：绝不静默覆盖，交回用户决定 */
+  conflicts: z.array(z.object({ path: z.string(), ours: z.string(), theirs: z.string() })),
+})
+export type CheckpointRestoreResult = z.infer<typeof CheckpointRestoreResult>
+
 export const EditorOp = z.discriminatedUnion('op', [
   z.object({
     op: z.literal('fs/read'),
@@ -262,6 +303,24 @@ export const EditorOp = z.discriminatedUnion('op', [
   }),
   z.object({ op: z.literal('diagnostics/get'), paths: z.array(z.string()) }),
   z.object({ op: z.literal('open/show'), path: z.string(), line: z.number().int().optional() }),
+  // 影子仓库（shadow git dir）由壳维护：Core 没有 fs，也不该直接 spawn git。
+  // 壳负责把快照与回滚做真：VS Code 侧已实现，JetBrains 侧尚未。
+  z.object({
+    op: z.literal('checkpoint/create'),
+    turnId: z.string(),
+    label: z.string().default(''),
+  }),
+  z.object({
+    op: z.literal('checkpoint/list'),
+    limit: z.number().int().min(1).max(200).default(20),
+  }),
+  // Agent 写完（本轮结束）补拍"写完之后"的状态；没有它就没法区分谁改的文件
+  z.object({ op: z.literal('checkpoint/settle'), checkpointId: z.string().min(1) }),
+  z.object({
+    op: z.literal('checkpoint/restore'),
+    checkpointId: z.string().min(1),
+    strategy: z.enum(['hard', 'merge']).default('merge'),
+  }),
 ])
 export type EditorOp = z.infer<typeof EditorOp>
 
@@ -349,6 +408,11 @@ export const ToolSpec = z.object({
   risk: Risk,
   /** 交给模型的 JSON Schema（function calling 的 parameters） */
   params: z.record(z.string(), z.unknown()),
+  /**
+   * 会不会改动工作区文件。Core 用它决定"写之前必须先有回滚点"，
+   * 而不是靠工具名猜（猜错一次就可能留下回不去的改动）。
+   */
+  mutates: z.boolean().optional(),
 })
 export type ToolSpec = z.infer<typeof ToolSpec>
 
@@ -518,35 +582,6 @@ export const ModelInfo = z.object({
     .optional(),
 })
 export type ModelInfo = z.infer<typeof ModelInfo>
-
-// ─────────────────────────────────────────────────────────────
-// 8. Checkpoint（Agent 的准入证，不是可选功能）
-// ─────────────────────────────────────────────────────────────
-
-export const CheckpointInfo = z.object({
-  id: z.string(),
-  turnId: z.string(),
-  createdAt: z.string(), // ISO 8601
-  label: z.string(),
-  filesChanged: z.number().int(),
-  added: z.number().int(),
-  removed: z.number().int(),
-})
-export type CheckpointInfo = z.infer<typeof CheckpointInfo>
-
-export const CheckpointRestoreParams = z.object({
-  checkpointId: z.string(),
-  strategy: z.enum(['hard', 'merge']).default('merge'),
-})
-export type CheckpointRestoreParams = z.infer<typeof CheckpointRestoreParams>
-
-export const CheckpointRestoreResult = z.object({
-  ok: z.boolean(),
-  restored: z.array(z.string()),
-  /** 用户在 checkpoint 之后又手改过的文件：绝不静默覆盖，交回用户决定 */
-  conflicts: z.array(z.object({ path: z.string(), ours: z.string(), theirs: z.string() })),
-})
-export type CheckpointRestoreResult = z.infer<typeof CheckpointRestoreResult>
 
 // ─────────────────────────────────────────────────────────────
 // 9. JSON-RPC 信封（与帧格式分离：帧负责切分，信封负责语义）

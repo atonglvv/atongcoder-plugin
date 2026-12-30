@@ -73,13 +73,47 @@
   写并被拒绝（断言零落盘、停在 `denied`）
 
 > 注意：**JetBrains 侧仍然没有审批 UI，也没有 `fs/write`**，所以 IDEA 里 `write_file` 会被
-> 壳自己拒掉（fail closed）。checkpoint / 回滚仍未做，详见
+> 壳自己拒掉（fail closed）。回滚只在 VS Code 侧可用，边界见
 > [`docs/as-built/tools-and-permissions.md`](docs/as-built/tools-and-permissions.md) §5。
+
+### 新增（M1 第四刀：checkpoint 与回滚）
+
+- **影子 git 仓库**（`extensions/vscode/src/checkpoints.ts`）：`gitDir` 落在扩展的
+  globalStorage 里，每次操作显式 `--git-dir … --work-tree <工作区根>`，
+  **不建分支、不改 HEAD、不读用户 git 身份**（`commit-tree` + 固定 identity 环境变量）；
+  测试断言用户自己的 `.git` HEAD 与 reflog 全程不变
+- **一轮两次提交**：`refs/vibecoding/before/<turnId>-<毫秒>`（动手之前）与
+  `refs/vibecoding/after/…`（`settle` 补记）。只有 before 不够——回滚要判断
+  "现在的文件还是 Agent 写完时的样子吗"，没有 after 就分不清谁改的
+- **`TurnCheckpoint`**（`packages/core/src/checkpoint.ts`）：本轮第一次**会改文件**的工具
+  （`ToolSpec.mutates`）调用前建快照；同一轮复用一份（并发写入共享同一个 promise）；
+  **建不出快照就放弃这次写入**（fail closed，不发 `fs/write`，模型收到"已阻止本轮写入"）；
+  本轮结束（含被取消）补 settle，settle 失败只回报原因、不把已写好的文件判为失败
+- **回滚**（`checkpoint/restore`，默认 `merge`）：只处理这份快照涉及的文件；
+  当前内容 == "写完之后"的快照内容才恢复，用户手改过或快照未 settle 一律进
+  `conflicts` 且**不覆盖**；`hard` 才无条件覆盖；Agent 新建的文件回滚时删除（走回收站）
+- **命令「Vibecoding: 回滚到某个版本」**（VS Code）：QuickPick 列出可回滚的版本，
+  回滚后用提示说明恢复了几个文件、哪些因手改被跳过
+- 协议：`checkpoint/create|settle|list|restore` 四个 op、`CheckpointInfo`（新增
+  `settled` / `before`）、`checkpoint` 事件、`ClientCapabilities.checkpoint`、
+  `ToolSpec.mutates`；Core 新增 `checkpoint/list` / `checkpoint/restore` 两个方法
+- **修掉两个真 bug**（都被这次的真文件冒烟暴露出来）：
+  ① 协议里的**相对路径**曾被直接丢给 `vscode.Uri.file`，真机上会变成 `file:src/x.ts`，
+  读写全部 ENOENT——现在统一按工作区根解析；
+  ② 影子仓库若被配到工作区内（globalStorage 在仓库里时），`git add` 会把自己吞进快照并
+  报 `invalid object …hooks/applypatch-msg.sample`——现在显式排除自身
+- 测试：Core 110 例（新增 `TurnCheckpoint` 8 例 + e2e 2 例：写前建快照/写完 settle/推事件、
+  建不出快照时零 `fs/write`）；VS Code 30 例（新增真 git 11 例）；冒烟新增一轮**真回滚**
+  （真临时工作区 + 真文件 + 真 git，断言文件内容真的回到 Agent 动手前）
+
+> 边界：回滚**只回滚 Agent 这一轮动过的文件**，不是整仓时间旅行；冲突目前只报告、
+> 没有逐文件挑拣 UI；**JetBrains 侧没有回滚点**（握手如实声明 `checkpoint: false`）；
+> 回滚命令还没在真机 IDE 里人手点过。
 
 ### 计划中（M1 剩余）
 
 - JetBrains 审批 UI（单次 / 本轮批量 / 改参数）+ `toolCall` 渲染 + `fs/write`（PSI + `WriteCommandAction`）
-- Checkpoint 与回滚（shadow git dir）
+- JetBrains 侧 checkpoint 与回滚
 - 诊断反馈闭环
 
 ## [0.1.0] - 2026-12-29 **未发布**

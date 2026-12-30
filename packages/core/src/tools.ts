@@ -59,6 +59,7 @@ export const TOOL_CATALOG: readonly ToolSpec[] = [
       '写入工作区内的一个文本文件（整文件覆盖）。必须先读过该文件；写入前后会计算 diff 交给用户审批，' +
       '磁盘内容在期间被改动则拒绝覆盖。',
     risk: 'write',
+    mutates: true,
     params: {
       type: 'object',
       properties: {

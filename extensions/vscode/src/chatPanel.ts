@@ -454,6 +454,11 @@ export class ChatPanel implements vscode.Disposable {
       line('错误 [' + evt.code + '] ' + evt.detail, 'status error');
     } else if (evt.type === 'turnEnd') {
       line('— 本轮结束（' + evt.stopReason + '）—', 'status');
+    } else if (evt.type === 'checkpoint') {
+      line(
+        '↩ 已记下可回滚的版本（' + evt.filesChanged + ' 个文件改动）；要撤回用命令「Vibecoding: 回滚到某个版本」',
+        'status',
+      );
     } else if (evt.type === 'indexStatus' && evt.message) {
       line('索引：' + evt.message, 'status');
     }

@@ -3,9 +3,10 @@
 // 这个文件是「Core 不碰 fs」这条约束的另一半——所有真实文件/终端操作都落在这里，
 // 因为只有这里拿得到 IDE 的未保存 buffer、undo 栈和终端。
 
-import { spawn, type ChildProcess } from 'node:child_process'
+import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
+import { mkdir } from 'node:fs/promises'
 import { isAbsolute, join, relative, sep } from 'node:path'
 
 import {
@@ -21,6 +22,8 @@ import {
   type FsSearchResult,
   type FsStatResult,
   type FsWriteResult,
+  type CheckpointInfo,
+  type CheckpointRestoreResult,
   type InitializeParams,
   type InitializeResult,
   type PermissionDecision,
@@ -30,6 +33,7 @@ import {
 } from '@vibecoding/protocol'
 import * as vscode from 'vscode'
 
+import { CheckpointStore, type CheckpointHost } from './checkpoints.js'
 import { listDirectory, searchFiles, type FileOpsHost } from './fileOps.js'
 
 export type Platform =
@@ -59,6 +63,11 @@ type Pending = { resolve: (v: unknown) => void; reject: (e: Error) => void; time
 
 export interface CoreClientOptions {
   extensionPath: string
+  /**
+   * 扩展的 globalStorage 目录：checkpoint 的影子 git 仓库放这里。
+   * 放工作区里会污染用户仓库；放临时目录会被清掉，回滚就成了空头支票。
+   */
+  globalStoragePath: string
   output: vscode.OutputChannel
   onEvent: (evt: Event) => void
   onStatus: (status: 'starting' | 'ready' | 'failed' | 'stopped', detail?: string) => void
@@ -81,6 +90,8 @@ export class CoreClient {
   private nextId = 1
   private initialized = false
   private disposed = false
+  /** 每个工作区一份影子仓库（懒建：没用到 checkpoint 就一个文件都不写） */
+  private readonly stores = new Map<string, CheckpointStore>()
 
   constructor(private readonly opts: CoreClientOptions) {}
 
@@ -156,7 +167,7 @@ export class CoreClient {
         platform: detectPlatform(),
         workspaceRoots,
       },
-      capabilities: { diffPreview: true, terminal: true, diagnostics: true },
+      capabilities: { diffPreview: true, terminal: true, diagnostics: true, checkpoint: true },
     }
 
     const result = (await this.request(Methods.initialize, params)) as InitializeResult
@@ -215,6 +226,23 @@ export class CoreClient {
   async createSession(mode: 'plan' | 'act' | 'yolo' = 'act'): Promise<string> {
     const res = (await this.request(Methods.sessionCreate, { mode })) as { sessionId: string }
     return res.sessionId
+  }
+
+  /** 可回滚的版本列表（新的在前） */
+  async listCheckpoints(limit = 20): Promise<CheckpointInfo[]> {
+    const res = (await this.request(Methods.checkpointList, { limit })) as CheckpointInfo[]
+    return Array.isArray(res) ? res : []
+  }
+
+  /** 回滚到某个版本。默认 merge：用户手改过的文件只报冲突、不覆盖 */
+  async restoreCheckpoint(
+    checkpointId: string,
+    strategy: 'merge' | 'hard' = 'merge',
+  ): Promise<CheckpointRestoreResult> {
+    return (await this.request(Methods.checkpointRestore, {
+      checkpointId,
+      strategy,
+    })) as CheckpointRestoreResult
   }
 
   /** 已握手且子进程还活着 */
@@ -329,13 +357,118 @@ export class CoreClient {
         return this.fsList(op) as Promise<FsListResult>
       case 'fs/search':
         return this.fsSearch(op) as Promise<FsSearchResult>
+      case 'checkpoint/create': {
+        const store = await this.checkpointStore()
+        const info = await store.create({ turnId: op.turnId, label: op.label })
+        this.opts.output.appendLine(`[checkpoint] 已建快照 ${info.id}（${info.label}）`)
+        return info
+      }
+      case 'checkpoint/settle': {
+        const store = await this.checkpointStore()
+        await store.settle(op.checkpointId)
+        return { ok: true }
+      }
+      case 'checkpoint/list': {
+        const store = await this.checkpointStore()
+        return (await store.list(op.limit)) as CheckpointInfo[]
+      }
+      case 'checkpoint/restore': {
+        const store = await this.checkpointStore()
+        const result = (await store.restore(op.checkpointId, op.strategy)) as CheckpointRestoreResult
+        this.opts.output.appendLine(
+          `[checkpoint] 回滚 ${op.checkpointId}（${op.strategy}）：恢复 ${result.restored.length} 个文件，` +
+            `冲突 ${result.conflicts.length} 个`,
+        )
+        return result
+      }
       default:
         // terminal/run、diagnostics/get 留到 M1，明确拒绝而不是假装成功
         throw new Error(`M0 尚未实现编辑器操作: ${op.op}`)
     }
   }
 
+  // ── checkpoint（影子 git 仓库）──────────────────────
+
+  private async checkpointStore(): Promise<CheckpointStore> {
+    const root = this.workspaceRoot()
+    const cached = this.stores.get(root)
+    if (cached) return cached
+    // 每个工作区一个独立仓库：换项目时快照不能串味
+    const key = createHash('sha256').update(root).digest('hex').slice(0, 16)
+    const gitDir = join(this.opts.globalStoragePath, 'checkpoints', key)
+    const host: CheckpointHost = {
+      gitDir,
+      workTree: root,
+      ensureGitDir: async () => {
+        if (existsSync(join(gitDir, 'HEAD'))) return
+        await mkdir(gitDir, { recursive: true })
+        // --bare：不建 .git 子目录、不要工作区结构，我们全程用 --git-dir/--work-tree
+        await this.runGit(['init', '--bare', '-q', gitDir], root)
+        // 关掉换行转换：否则内容比对会被 autocrlf 弄脏，回滚会误判"用户改过"
+        await this.runGit(['--git-dir', gitDir, 'config', 'core.autocrlf', 'false'], root)
+      },
+      runGit: (args, options) => this.runGit(args, root, options?.env),
+      readWorkingFile: async (path) => {
+        try {
+          const buf = await vscode.workspace.fs.readFile(this.uri(path))
+          return new TextDecoder().decode(buf)
+        } catch {
+          return null
+        }
+      },
+      deleteWorkingFile: async (path) => {
+        try {
+          await vscode.workspace.fs.delete(this.uri(path), { useTrash: true })
+        } catch {
+          // 已经不在了就算了：回滚到"它不存在"本来就是目标状态
+        }
+      },
+    }
+    const store = new CheckpointStore(host)
+    this.stores.set(root, store)
+    return store
+  }
+
+  private runGit(
+    args: string[],
+    cwd: string,
+    extraEnv?: Record<string, string>,
+  ): Promise<{ code: number; stdout: string; stderr: string }> {
+    return new Promise((resolve) => {
+      execFile(
+        'git',
+        args,
+        {
+          cwd,
+          maxBuffer: 64 * 1024 * 1024,
+          env: { ...process.env, ...(extraEnv ?? {}) },
+          encoding: 'utf8',
+        },
+        (err, stdout, stderr) => {
+          if (err) {
+            const code = typeof (err as { code?: unknown }).code === 'number' ? (err as { code: number }).code : 1
+            resolve({ code, stdout: stdout ?? '', stderr: stderr ?? String(err.message) })
+            return
+          }
+          resolve({ code: 0, stdout: stdout ?? '', stderr: stderr ?? '' })
+        },
+      )
+    })
+  }
+
+  /**
+   * 协议里的路径可能是相对工作区根的（Core 侧工具统一用相对路径），
+   * 也可能是绝对路径或 file: URI（面板跳转）。这里统一收口成 URI。
+   * 曾经直接把相对路径丢给 vscode.Uri.file——真机上会变成 `file:src/x.ts`，
+   * stat 报"不存在"、读取直接 ENOENT；冒烟测试用内存 stub 时看不出来。
+   */
   private uri(pathOrUri: string): vscode.Uri {
+    if (pathOrUri.startsWith('file:')) return vscode.Uri.parse(pathOrUri)
+    if (isAbsolute(pathOrUri)) return vscode.Uri.file(pathOrUri)
+    return vscode.Uri.file(this.toAbsolute(pathOrUri))
+  }
+
+  private rawUri(pathOrUri: string): vscode.Uri {
     return pathOrUri.startsWith('file:')
       ? vscode.Uri.parse(pathOrUri)
       : vscode.Uri.file(pathOrUri)

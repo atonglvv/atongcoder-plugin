@@ -286,7 +286,7 @@ describe('Core 端到端', () => {
 
     const caps = result['capabilities'] as Json
     expect(caps['streaming']).toBe(true)
-    // M0 尚未实现 checkpoint / 索引：必须如实 false，不能谎报 true
+    // 壳没声明 checkpoint ⇒ Core 必须如实说没有，不能谎报 true
     expect(caps['checkpoint']).toBe(false)
     expect(caps['semanticIndex']).toBe(false)
   })
@@ -681,6 +681,155 @@ describe('Core 端到端', () => {
 
       const denied = c.events().find((e) => e['type'] === 'toolCall' && e['status'] === 'denied')
       expect(denied?.['tool']).toBe('write_file')
+    } finally {
+      await model.close()
+    }
+  })
+
+  it('壳声明 checkpoint 后：写之前先建快照、写完补拍、并推出 checkpoint 事件', async () => {
+    const model = await startScriptedModel([
+      toolCallDeltas(
+        'call_ck',
+        'write_file',
+        JSON.stringify({ path: 'packages/core/e2e-ck.ts', content: 'export const y = 2\n' }),
+      ),
+      [{ content: '改好了，可以回滚' }],
+    ])
+    try {
+      const c = makeClient()
+      await c.request(Methods.initialize, {
+        ...INIT_PARAMS,
+        capabilities: { ...INIT_PARAMS.capabilities, checkpoint: true },
+      })
+      await c.request(Methods.providerConfigure, {
+        provider: 'openai-compatible',
+        baseUrl: model.url,
+        apiKey: 'sk-e2e-test',
+        model: 'mock-coder',
+      })
+      const created = await c.request(Methods.sessionCreate, {})
+      const sessionId = (created['result'] as Json)['sessionId'] as string
+      const promptPromise = c.request(Methods.sessionPrompt, { sessionId, text: '改一下这个文件' })
+
+      // ① 第一件事必须是建回滚点——先写后建就等于没法回滚
+      const ckReq = await c.expectMessage(
+        (m) => m['method'] === Methods.requestEditor && (m['params'] as Json)['op'] === 'checkpoint/create',
+        'checkpoint/create',
+      )
+      const ckParams = ckReq['params'] as Json
+      expect(String(ckParams['turnId'])).not.toBe('')
+      c.respond(ckReq['id'], {
+        id: 'ck-1',
+        turnId: ckParams['turnId'],
+        createdAt: '2026-12-30T00:00:00.000Z',
+        label: ckParams['label'],
+        filesChanged: 0,
+        added: 0,
+        removed: 0,
+        settled: false,
+      })
+
+      const statReq = await c.expectMessage(
+        (m) => m['method'] === Methods.requestEditor && (m['params'] as Json)['op'] === 'fs/stat',
+        'fs/stat',
+      )
+      c.respond(statReq['id'], { exists: true, isFile: true, isDirectory: false, version: 'v1' })
+      const readReq = await c.expectMessage(
+        (m) => m['method'] === Methods.requestEditor && (m['params'] as Json)['op'] === 'fs/read',
+        'fs/read',
+      )
+      c.respond(readReq['id'], {
+        text: 'export const y = 1\n',
+        version: 'v1',
+        eol: '\n',
+        fromBuffer: true,
+        truncated: false,
+      })
+      const permReq = await c.expectMessage((m) => m['method'] === Methods.requestPermission, '审批请求')
+      c.respond(permReq['id'], { requestId: (permReq['params'] as Json)['requestId'], decision: 'approve' })
+      const writeReq = await c.expectMessage(
+        (m) => m['method'] === Methods.requestEditor && (m['params'] as Json)['op'] === 'fs/write',
+        'fs/write',
+      )
+      c.respond(writeReq['id'], { ok: true, newVersion: 'v2', appliedVia: 'workspaceEdit' })
+
+      // ② 本轮结束前必须补拍"写完之后"，否则回滚时分不清谁改的
+      const settleReq = await c.expectMessage(
+        (m) => m['method'] === Methods.requestEditor && (m['params'] as Json)['op'] === 'checkpoint/settle',
+        'checkpoint/settle',
+      )
+      expect((settleReq['params'] as Json)['checkpointId']).toBe('ck-1')
+      c.respond(settleReq['id'], { ok: true })
+
+      await promptPromise
+      const end = await c.expectMessage(
+        (m) => m['params'] != null && (m['params'] as Json)['type'] === 'turnEnd',
+        'turnEnd',
+      )
+      expect((end['params'] as Json)['stopReason']).toBe('endTurn')
+      // ③ UI 要能看见"这一轮留了回滚点"
+      expect(c.events().filter((e) => e['type'] === 'checkpoint')).toHaveLength(1)
+    } finally {
+      await model.close()
+    }
+  })
+
+  it('建不出回滚点就不写：checkpoint 失败时一个 fs/write 都不许发', async () => {
+    const model = await startScriptedModel([
+      toolCallDeltas(
+        'call_ck_fail',
+        'write_file',
+        JSON.stringify({ path: 'packages/core/e2e-ck2.ts', content: 'export const z = 3\n' }),
+      ),
+      [{ content: '没能写入' }],
+    ])
+    try {
+      const c = makeClient()
+      await c.request(Methods.initialize, {
+        ...INIT_PARAMS,
+        capabilities: { ...INIT_PARAMS.capabilities, checkpoint: true },
+      })
+      await c.request(Methods.providerConfigure, {
+        provider: 'openai-compatible',
+        baseUrl: model.url,
+        apiKey: 'sk-e2e-test',
+        model: 'mock-coder',
+      })
+      const created = await c.request(Methods.sessionCreate, {})
+      const sessionId = (created['result'] as Json)['sessionId'] as string
+      const promptPromise = c.request(Methods.sessionPrompt, { sessionId, text: '改一下' })
+
+      const ckReq = await c.expectMessage(
+        (m) => m['method'] === Methods.requestEditor && (m['params'] as Json)['op'] === 'checkpoint/create',
+        'checkpoint/create',
+      )
+      c.respondError(ckReq['id'], -32000, 'git 不在 PATH 上')
+
+      await promptPromise
+      await c.expectMessage(
+        (m) => m['params'] != null && (m['params'] as Json)['type'] === 'turnEnd',
+        'turnEnd',
+      )
+
+      // 关键：壳一次都没被要求写文件，也没走审批
+      const ops = c
+        .inbox
+        .filter((m) => m['method'] === Methods.requestEditor)
+        .map((m) => String((m['params'] as Json)['op']))
+      expect(ops).not.toContain('fs/write')
+      expect(
+        c
+          .events()
+          .filter((e) => e['type'] === 'toolCall')
+          .map((e) => String(e['status'])),
+      ).toContain('failed')
+
+      // 模型必须知道"没写成"，而不是以为写成功了
+      const lastBody = JSON.parse(model.requests.at(-1)!.body) as {
+        messages: Array<Record<string, unknown>>
+      }
+      const toolMsg = lastBody.messages.find((m) => m['role'] === 'tool')
+      expect(String(toolMsg?.['content'])).toContain('已阻止本轮写入')
     } finally {
       await model.close()
     }
