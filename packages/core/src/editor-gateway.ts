@@ -63,6 +63,19 @@ export class EditorGateway {
     return (await this.invoke({ op: 'diagnostics/get', paths })) as DiagnosticsResult
   }
 
+  /**
+   * 跑一条命令（`terminal/run`）。危险等级不是这条方法的责任——Core 在调它之前
+   * 一定已经过了权限引擎与审批；这里只负责把结果原样取回来。
+   */
+  async runTerminal(input: {
+    command: string
+    cwd: string
+    timeoutMs: number
+    maxOutputBytes: number
+  }): Promise<TerminalResult> {
+    return (await this.invoke({ op: 'terminal/run', ...input })) as TerminalResult
+  }
+
   /** 按 glob 列工作区文件：索引枚举文件用（壳负责尊重 .gitignore / IDE 排除规则） */
   async fsGlob(pattern: string, limit: number): Promise<FsGlobResult> {
     return (await this.invoke({ op: 'fs/glob', pattern, limit })) as FsGlobResult

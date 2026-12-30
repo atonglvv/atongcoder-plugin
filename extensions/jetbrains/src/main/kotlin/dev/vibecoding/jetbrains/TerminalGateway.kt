@@ -1,0 +1,173 @@
+package dev.vibecoding.jetbrains
+
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.util.concurrent.TimeUnit
+
+/**
+ * JetBrains 侧的 `terminal/run`：真的起进程、抽干输出、处理超时。
+ *
+ * 线程模型（重要）：
+ *   - [handleEditorOp] 在 CoreConnection 的 `vibecoding-core-reader` 线程上被调用，
+ *     **不是 EDT**。所以这里阻塞等待进程结束不会冻结 IDE UI；
+ *     但也意味着一次长命令会占住读帧线程，期间 Core 发来的其它请求/事件会排队。
+ *     这是当前壳的已知局限（没有给每条 op 起独立线程池），不要因此把等待挪进 EDT 或写动作。
+ *   - 进程不碰 IDE API，只做 `ProcessBuilder`，不需要 `runReadAction`/`invokeAndWait`。
+ *
+ * 已知局限（不要当已支持）：
+ *   - stdin 一律关闭（等价 /dev/null），**没有**交互通道：需要输入的命令会立刻读到 EOF 或挂到超时；
+ *     交互式判断只是启发式（见 [Terminal.detectInteractive]），会被杀后标 `timedOut`/`interactiveDetected`。
+ *   - 输出按字节上限累积：截断时尾部可能正好落在多字节 UTF-8 序列中间，
+ *     解码出替换符；此时 `truncated=true`，展示级截断由 Core 做。
+ *   - 被我们杀掉（超时）时 `exitCode=null`；若被外部信号杀死且不是超时路径，
+ *     JDK 的 `exitValue()` 会给出 128+signal，这里原样透传、不作区分。
+ *   - 不设置额外环境变量（继承 IDE 进程环境），也不指定字符集（按 UTF-8 解码）。
+ */
+class TerminalGateway(
+    private val editor: EditorGateway,
+    private val log: (String) -> Unit = {},
+) {
+    /** 超时后先 SIGTERM，宽限这么久再 SIGKILL */
+    private val graceMs = 2_000L
+
+    /** 结束进程后等读取线程收尾的上限 */
+    private val readerJoinMs = 2_000L
+
+    fun run(command: String, cwd: String, timeoutMs: Long, maxOutputBytes: Int): Terminal.Outcome {
+        require(timeoutMs in 1..600_000) { "timeoutMs 超出范围 1..600000：$timeoutMs" }
+        require(maxOutputBytes in 1..1_048_576) { "maxOutputBytes 超出范围 1..1048576：$maxOutputBytes" }
+
+        val family = currentFamily()
+        val argv = Terminal.buildCommand(command, family)
+        val dir = Terminal.resolveCwd(editor.workspaceRoot(), cwd)
+
+        // stdin 必须立刻关闭：子进程等待输入时进程不会退出，而壳又没法给它输入，
+        // 不关就会一直挂到超时。用 PIPE 后立即 close（等价 /dev/null，比 INHERIT 安全——
+        // INHERIT 会把 IDE 的 stdin 暴露给命令，可能是用户的终端或不存在的句柄）。
+        val builder = ProcessBuilder(argv)
+            .directory(dir)
+            .redirectErrorStream(false)
+            .redirectInput(ProcessBuilder.Redirect.PIPE)
+
+        val proc = try {
+            builder.start()
+        } catch (e: Exception) {
+            throw IllegalStateException("无法启动命令（$command）：${e.message}")
+        }
+        runCatching { proc.outputStream.close() }
+
+        // 累积上限放大 4 倍：给 Core 留展示级截断的余量，但绝不让输出无限吃内存
+        val cap = maxOutputBytes.toLong() * 4L
+        val outSink = BoundedSink(cap)
+        val errSink = BoundedSink(cap)
+        // stdout/stderr 各一个线程抽干：不抽干会让管道缓冲区写满，子进程阻塞、我们死等
+        val outThread = drainThread(proc.inputStream, outSink, "vibecoding-term-stdout")
+        val errThread = drainThread(proc.errorStream, errSink, "vibecoding-term-stderr")
+
+        var timedOut = false
+        try {
+            val finished = proc.waitFor(timeoutMs, TimeUnit.MILLISECONDS)
+            if (!finished) {
+                timedOut = true
+                proc.destroy()
+                if (!proc.waitFor(graceMs, TimeUnit.MILLISECONDS)) {
+                    proc.destroyForcibly()
+                    proc.waitFor(graceMs, TimeUnit.MILLISECONDS)
+                }
+            }
+        } catch (e: InterruptedException) {
+            // 读帧线程被中断（Core 关闭）：别留下孤儿进程
+            runCatching { proc.destroyForcibly() }
+            Thread.currentThread().interrupt()
+            throw IllegalStateException("terminal/run 被中断，命令已强制结束")
+        }
+
+        outThread.join(readerJoinMs)
+        errThread.join(readerJoinMs)
+        val readersAlive = outThread.isAlive || errThread.isAlive
+        if (readersAlive) {
+            // 线程没在宽限内收尾（理论上不会发生）：如实记录，不假装输出完整
+            log("terminal 输出读取线程未在 ${readerJoinMs}ms 内结束，已中断")
+            outThread.interrupt()
+            errThread.interrupt()
+        }
+
+        val stdout = outSink.text()
+        val stderr = errSink.text()
+        val truncated = outSink.overflowed || errSink.overflowed || readersAlive
+        // 被超时杀掉时如实给 null：JSON 里写 0 会让 Core 以为命令正常退出
+        val exitCode: Int? = if (timedOut) null else runCatching { proc.exitValue() }.getOrNull()
+
+        // 只取末尾一段做交互判断，避免把整段输出都塞进启发式
+        val tail = (stdout + stderr).takeLast(600)
+        val interactive = Terminal.detectInteractive(command, tail, timedOut)
+        if (timedOut || interactive) {
+            log("terminal 结束：timedOut=$timedOut interactive=$interactive exit=$exitCode cmd=$command")
+        }
+        return Terminal.Outcome(
+            exitCode = exitCode,
+            stdout = stdout,
+            stderr = stderr,
+            truncated = truncated,
+            timedOut = timedOut,
+            interactiveDetected = interactive,
+        )
+    }
+
+    private fun currentFamily(): Terminal.Family {
+        val os = System.getProperty("os.name").orEmpty().lowercase()
+        return if (os.contains("win")) Terminal.Family.WINDOWS else Terminal.Family.POSIX
+    }
+
+    private fun drainThread(input: InputStream, sink: BoundedSink, name: String): Thread =
+        Thread({
+            try {
+                input.use { stream ->
+                    val buf = ByteArray(8192)
+                    while (true) {
+                        val n = stream.read(buf)
+                        if (n < 0) break
+                        sink.write(buf, 0, n)
+                    }
+                }
+            } catch (_: Exception) {
+                // 进程被杀时流会异常关闭，属预期；已累积的内容仍然保留
+            }
+        }, name).apply {
+            isDaemon = true
+            start()
+        }
+
+    /**
+     * 有界字节累积器。超上限后只置 overflowed 并停止写入，但读取线程继续把剩余字节读掉
+     * （不抽干管道，子进程会卡在写 stdout 上）。
+     */
+    private class BoundedSink(private val cap: Long) {
+        private val buf = ByteArrayOutputStream()
+        private var used = 0L
+
+        @Volatile
+        var overflowed = false
+            private set
+
+        @Synchronized
+        fun write(bytes: ByteArray, off: Int, len: Int) {
+            if (used >= cap) {
+                overflowed = true
+                return
+            }
+            val room = (cap - used).toInt()
+            if (len > room) {
+                buf.write(bytes, off, room)
+                used = cap
+                overflowed = true
+            } else {
+                buf.write(bytes, off, len)
+                used += len
+            }
+        }
+
+        @Synchronized
+        fun text(): String = String(buf.toByteArray(), Charsets.UTF_8)
+    }
+}

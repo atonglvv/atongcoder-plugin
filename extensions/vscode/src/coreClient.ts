@@ -7,7 +7,7 @@ import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
-import { isAbsolute, join } from 'node:path'
+import { isAbsolute, join, relative, resolve } from 'node:path'
 
 import {
   FrameDecoder,
@@ -33,12 +33,14 @@ import {
   type PermissionRequest,
   type ProviderConfigureResult,
   type ProviderEntry,
+  type TerminalResult,
 } from '@vibecoding/protocol'
 import * as vscode from 'vscode'
 
 import { CheckpointStore, type CheckpointHost } from './checkpoints.js'
 import { getDiagnostics, type DiagnosticsHost, type RawDiagnostic } from './diagnostics.js'
 import { globFiles, listDirectory, searchFiles, type FileOpsHost } from './fileOps.js'
+import { runTerminal, type TerminalHost } from './terminal.js'
 
 export type Platform =
   | 'win32-x64'
@@ -365,6 +367,8 @@ export class CoreClient {
         return this.fsGlob(op) as Promise<FsGlobResult>
       case 'diagnostics/get':
         return this.diagnosticsGet(op.paths) as Promise<DiagnosticsResult>
+      case 'terminal/run':
+        return this.terminalRun(op) as Promise<TerminalResult>
       case 'checkpoint/create': {
         const store = await this.checkpointStore()
         const info = await store.create({ turnId: op.turnId, label: op.label })
@@ -390,8 +394,9 @@ export class CoreClient {
         return result
       }
       default:
-        // terminal/run 等还没实现的操作，明确拒绝而不是假装成功
-        throw new Error(`尚未实现编辑器操作: ${op.op}`)
+        // 协议里当前所有 op 都已实现，这里的 op 类型被收窄成 never；
+        // 但协议以后新增 op 时若忘了实现，必须明确拒绝而不是假装成功
+        throw new Error(`尚未实现编辑器操作: ${(op as { op: string }).op}`)
     }
   }
 
@@ -708,6 +713,83 @@ export class CoreClient {
 
   private async diagnosticsGet(paths: string[]): Promise<DiagnosticsResult> {
     return await getDiagnostics(this.diagnosticsHost(), paths)
+  }
+
+  // ── 终端执行（terminal/run 的壳侧适配）───────────────
+  //
+  // 行为（超时/信号/有界累积/交互式启发式）全在 terminal.ts 里，那部分能用假进程单测；
+  // 这里只做两件事：把 cwd 收口到工作区内，以及把 node:child_process 递进去。
+
+  private async terminalRun(op: {
+    command: string
+    cwd: string
+    timeoutMs: number
+    maxOutputBytes: number
+  }): Promise<TerminalResult> {
+    const cwd = this.resolveCwd(op.cwd)
+    const host: TerminalHost = {
+      // extensionKind=workspace：Remote-SSH/Dev Container 下这里跑在远端，
+      // process.platform 恰好就是命令真正要跑的平台，别去推断"本地"平台
+      platform: process.platform,
+      env: process.env,
+      setTimeout: (cb, ms) => setTimeout(cb, ms),
+      clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout),
+      now: () => Date.now(),
+      spawn: (spec, options) => {
+        const child = spawn(spec.file, spec.args, {
+          cwd: options.cwd,
+          // stdin 一律 ignore：Agent 的命令不能挂在等输入上（没有 TTY 也没人替它敲回车）
+          stdio: ['ignore', 'pipe', 'pipe'],
+          windowsHide: true,
+          env: process.env,
+        })
+        return {
+          onStdout: (cb) => child.stdout?.on('data', (chunk: Buffer) => cb(chunk)),
+          onStderr: (cb) => child.stderr?.on('data', (chunk: Buffer) => cb(chunk)),
+          // 用 close 而不是 exit：exit 之后管道里可能还有没读完的数据，
+          // close 才表示 stdout/stderr 都到底了（否则尾行会丢）
+          onExit: (cb) => child.on('close', (code, signal) => cb(code, signal)),
+          kill: (signal) => {
+            child.kill(signal)
+          },
+        }
+      },
+    }
+    const result = await runTerminal(host, {
+      command: op.command,
+      cwd,
+      timeoutMs: op.timeoutMs,
+      maxOutputBytes: op.maxOutputBytes,
+    })
+    this.opts.output.appendLine(
+      `[terminal] ${op.command}（cwd=${cwd}）→ exit=${String(result.exitCode)}` +
+        `${result.timedOut ? ' 超时' : ''}${result.truncated ? ' 输出已截断' : ''}` +
+        `${result.interactiveDetected ? ' 疑似交互式' : ''}`,
+    )
+    return result
+  }
+
+  /**
+   * 把 `terminal/run` 的 cwd 收口到工作区根内。
+   *
+   * 为什么必须拦：终端不受 `write_file` 那套审批与路径约束保护，命令一旦在工作区外执行，
+   * Agent 就能改到用户别处的文件（甚至整个 home），审批弹窗也提示不到。
+   * 规则：相对路径按工作区根解析；绝对路径必须在根内；`..` 解析后越界一律抛错。
+   * 已知局限：只做字符串级归一，**不解析符号链接**——根目录里指向外部的软链仍可绕过。
+   */
+  private resolveCwd(raw: string): string {
+    const root = resolve(this.workspaceRoot())
+    const requested = raw ?? ''
+    if (requested.startsWith('file:')) {
+      throw new Error(`terminal/run: cwd 必须是路径而不是 URI：${requested}`)
+    }
+    const abs = requested === '' || requested === '.' ? root : resolve(root, requested)
+    const rel = relative(root, abs)
+    const escapes = rel.startsWith('..') || isAbsolute(rel)
+    if (escapes) {
+      throw new Error(`terminal/run: cwd 越出工作区，已拒绝执行：${requested}`)
+    }
+    return abs
   }
 
   private async openShow(path: string, line?: number): Promise<{ ok: true }> {

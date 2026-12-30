@@ -289,6 +289,15 @@ interface WriteShell {
   conflict?: boolean
   /** 壳返回的诊断（写完之后自动回灌用）；缺省表示壳不支持 diagnostics */
   diagnostics?: { items: unknown[]; truncated?: boolean; analyzed?: number }
+  /** 壳返回的终端结果（run_terminal 用）；缺省表示壳没实现 terminal/run */
+  terminal?: {
+    exitCode?: number | null
+    stdout?: string
+    stderr?: string
+    truncated?: boolean
+    timedOut?: boolean
+    interactiveDetected?: boolean
+  }
 }
 
 function writeShell(opts: WriteShell = {}) {
@@ -316,6 +325,18 @@ function writeShell(opts: WriteShell = {}) {
           return opts.conflict
             ? { ok: false, newVersion: 'v2-disk', appliedVia: 'fs', conflict: true }
             : { ok: true, newVersion: 'v9', appliedVia: 'workspaceEdit' }
+        case 'terminal/run': {
+          const t = opts.terminal
+          if (t === undefined) throw new Error('壳未实现 terminal/run')
+          return {
+            exitCode: t.exitCode === undefined ? 0 : t.exitCode,
+            stdout: t.stdout ?? '',
+            stderr: t.stderr ?? '',
+            truncated: t.truncated ?? false,
+            timedOut: t.timedOut ?? false,
+            interactiveDetected: t.interactiveDetected ?? false,
+          }
+        }
         case 'diagnostics/get': {
           const d = opts.diagnostics
           if (d === undefined) throw new Error('壳未实现 diagnostics/get')
@@ -625,5 +646,158 @@ describe('diffStats', () => {
     expect(diffStats('', 'a\nb')).toEqual({ added: 2, removed: 0 })
     expect(diffStats('a\nb', '')).toEqual({ added: 0, removed: 2 })
     expect(diffStats('same', 'same')).toEqual({ added: 0, removed: 0 })
+  })
+})
+
+describe('run_terminal：跑命令必须过审批，结果如实转述', () => {
+  it('act 模式下跑命令要问人：批准后才发 terminal/run，并回传退出码与输出', async () => {
+    const { tools, shell, requests } = writeLayer(
+      { terminal: { exitCode: 0, stdout: 'ok 3 tests' } },
+      'act',
+      approve,
+    )
+    const out = await tools.invoke({
+      tool: 'run_terminal',
+      args: { command: 'pnpm test' },
+      turnId: 't1',
+      callId: 'c1',
+    })
+
+    expect(out.status).toBe('done')
+    expect(requests).toHaveLength(1)
+    expect(requests[0].tool).toBe('run_terminal')
+    expect(requests[0].risk).toBe('execute')
+    const sent = shell.calls.find((c) => c.params?.op === 'terminal/run')
+    expect(sent?.params.command).toBe('pnpm test')
+    expect(sent?.params.cwd).toBe('/repo')
+    expect(sent?.params.timeoutMs).toBe(120_000)
+    expect(out.result).toMatchObject({ command: 'pnpm test', cwd: '/repo', exitCode: 0, ok: true })
+  })
+
+  it('命令命中黑名单（rm -rf /）直接拒绝，且一条 IPC 都不发', async () => {
+    const { tools, shell, requests } = writeLayer({}, 'act', approve)
+    const out = await tools.invoke({
+      tool: 'run_terminal',
+      args: { command: 'rm -rf /' },
+      turnId: 't1',
+      callId: 'c1',
+    })
+
+    expect(out.status).toBe('denied')
+    expect(out.ruleHits).toContain('command:rm-rf-root')
+    expect(shell.calls).toHaveLength(0)
+    expect(requests).toHaveLength(0)
+  })
+
+  it('cwd 逃出工作区直接拒绝，一条 IPC 都不发', async () => {
+    const { tools, shell } = writeLayer({}, 'yolo', approve)
+    const out = await tools.invoke({
+      tool: 'run_terminal',
+      args: { command: 'ls', cwd: '../../etc' },
+      turnId: 't1',
+      callId: 'c1',
+    })
+
+    expect(out.status).toBe('denied')
+    expect(out.ruleHits).toContain('cwd-escape')
+    expect(shell.calls).toHaveLength(0)
+  })
+
+  it('用户拒绝时不执行命令（零 IPC）', async () => {
+    const { tools, shell } = writeLayer({}, 'act', (req) => ({
+      requestId: req.requestId,
+      decision: 'deny',
+    }))
+    const out = await tools.invoke({
+      tool: 'run_terminal',
+      args: { command: 'pnpm build' },
+      turnId: 't1',
+      callId: 'c1',
+    })
+
+    expect(out.status).toBe('denied')
+    expect(shell.calls).toHaveLength(0)
+  })
+
+  it('没有审批通道时失败关闭（act 模式不允许悄悄跑命令）', async () => {
+    const shell = writeShell({ terminal: {} })
+    const permission = new PermissionEngine({ workspaceRoots: [ROOT], mode: 'act' })
+    const tools = new ToolLayer(new EditorGateway(shell.peer), permission)
+    const out = await tools.invoke({
+      tool: 'run_terminal',
+      args: { command: 'pnpm test' },
+      turnId: 't1',
+      callId: 'c1',
+    })
+
+    expect(out.status).toBe('denied')
+    expect(shell.calls).toHaveLength(0)
+  })
+
+  it('超时被终止时如实标记 timedOut，并说明输出可能不完整', async () => {
+    const { tools } = writeLayer(
+      { terminal: { exitCode: null, stdout: 'partial', timedOut: true } },
+      'yolo',
+      approve,
+    )
+    const out = await tools.invoke({
+      tool: 'run_terminal',
+      args: { command: 'sleep 999', timeoutMs: 5_000 },
+      turnId: 't1',
+      callId: 'c1',
+    })
+
+    expect(out.status).toBe('done')
+    expect(out.result).toMatchObject({ timedOut: true, exitCode: null, ok: false })
+    expect(String((out.result as { notes?: string[] }).notes?.join(' '))).toContain('超时')
+  })
+
+  it('长输出按 maxOutputBytes 截断，头尾都留并如实标记 truncated', async () => {
+    const long = `HEAD${'x'.repeat(50_000)}TAIL`
+    const { tools } = writeLayer({ terminal: { stdout: long } }, 'yolo', approve)
+    const out = await tools.invoke({
+      tool: 'run_terminal',
+      args: { command: 'cat big.log', maxOutputBytes: 2_048 },
+      turnId: 't1',
+      callId: 'c1',
+    })
+
+    const r = out.result as { stdout: string; truncated: boolean; notes?: string[] }
+    expect(r.truncated).toBe(true)
+    expect(Buffer.byteLength(r.stdout, 'utf8')).toBeLessThanOrEqual(2_048)
+    expect(r.stdout.startsWith('HEAD')).toBe(true)
+    expect(r.stdout.endsWith('TAIL')).toBe(true)
+    expect(r.notes?.join(' ')).toContain('截断')
+  })
+
+  it('看起来在等输入时给出可执行的建议（加 -y/--yes），而不是只说失败', async () => {
+    const { tools } = writeLayer(
+      { terminal: { exitCode: null, timedOut: true, interactiveDetected: true } },
+      'yolo',
+      approve,
+    )
+    const out = await tools.invoke({
+      tool: 'run_terminal',
+      args: { command: 'some-cli init' },
+      turnId: 't1',
+      callId: 'c1',
+    })
+
+    const notes = (out.result as { notes?: string[] }).notes?.join(' ') ?? ''
+    expect(notes).toContain('--yes')
+  })
+
+  it('参数非法（空命令 / 超范围超时）直接失败且不发 IPC', async () => {
+    const { tools, shell } = writeLayer({}, 'yolo', approve)
+    for (const args of [{ command: '' }, { command: 'ls', timeoutMs: 10 }, { command: 'ls', maxOutputBytes: 7 }]) {
+      const out = await tools.invoke({
+        tool: 'run_terminal',
+        args,
+        turnId: 't1',
+        callId: 'c1',
+      })
+      expect(out.status).toBe('failed')
+    }
+    expect(shell.calls).toHaveLength(0)
   })
 })

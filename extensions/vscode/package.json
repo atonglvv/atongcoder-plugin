@@ -96,7 +96,7 @@
     "watch": "node esbuild.mjs --watch",
     "typecheck": "tsc --noEmit",
     "package": "node ../../scripts/package-vscode.mjs",
-    "test": "node esbuild.mjs && node --test test/file-ops.test.mjs test/approval.test.mjs test/checkpoints.test.mjs test/diagnostics.test.mjs"
+    "test": "node esbuild.mjs && node --test test/file-ops.test.mjs test/approval.test.mjs test/checkpoints.test.mjs test/diagnostics.test.mjs test/terminal.test.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",

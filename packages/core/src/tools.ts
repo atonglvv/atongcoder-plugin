@@ -13,6 +13,7 @@ import {
   GetDiagnosticsArgs,
   ListDirArgs,
   ReadFileArgs,
+  RunTerminalArgs,
   SearchFilesArgs,
   WriteFileArgs,
   type DiagnosticSeverity,
@@ -28,6 +29,7 @@ import type { EditorGateway } from './editor-gateway.js'
 import type { SymbolKind } from './index/chunker.js'
 import type { CodeIndex } from './index/code-index.js'
 import type { PermissionEngine } from './permission.js'
+import { truncateOutput } from './terminal-output.js'
 
 /** 工具目录：交给模型的 function calling 定义，同时是 risk 的唯一来源 */
 export const TOOL_CATALOG: readonly ToolSpec[] = [
@@ -148,6 +150,26 @@ export const TOOL_CATALOG: readonly ToolSpec[] = [
       required: ['paths'],
     },
   },
+  {
+    name: 'run_terminal',
+    description:
+      '在工作区里跑一条命令（跑测试、构建、类型检查、git diff 都行），把退出码和输出拿回来。' +
+      '改完代码想确认"真的没坏"就用它，别靠猜。命令没有 TTY：需要交互参数时自己加（-y/--yes/--no-pager）。',
+    risk: 'execute',
+    params: {
+      type: 'object',
+      properties: {
+        command: { type: 'string', description: '要执行的命令行，走 shell，如 pnpm test -- --run' },
+        cwd: { type: 'string', description: '可选：工作目录（相对工作区），默认工作区根' },
+        timeoutMs: { type: 'number', description: '超时毫秒 1000–300000，默认 120000' },
+        maxOutputBytes: {
+          type: 'number',
+          description: '回给你的输出上限（字节）1024–262144，默认 65536；超出按头 25% + 尾 75% 截断',
+        },
+      },
+      required: ['command'],
+    },
+  },
 ] as const
 
 const RISK_BY_TOOL: Record<ToolName, Risk> = {
@@ -160,6 +182,8 @@ const RISK_BY_TOOL: Record<ToolName, Risk> = {
   file_outline: 'read',
   // 只读 IDE 诊断，不改任何东西
   get_diagnostics: 'read',
+  // 跑命令：可能改工作区、可能很慢，但用户按一次同意只给一次
+  run_terminal: 'execute',
 }
 
 export type ToolOutcome =
@@ -244,6 +268,8 @@ function parseArgs(tool: ToolName, args: Record<string, unknown>): Record<string
       return FindSymbolArgs.parse(args)
     case 'file_outline':
       return FileOutlineArgs.parse(args)
+    case 'run_terminal':
+      return RunTerminalArgs.parse(args) as unknown as Record<string, unknown>
     case 'get_diagnostics':
       return GetDiagnosticsArgs.parse(args)
   }
@@ -470,6 +496,51 @@ export class ToolLayer {
                 : undefined,
         }
       }
+      case 'run_terminal': {
+        const a = args as unknown as RunTerminalArgs
+        // cwd 的越界检查在权限引擎里（rule ①'）；这里只负责解析成绝对路径
+        const resolved = this.permission.resolvePath(a.cwd)
+        if (!resolved.ok) {
+          throw new Error(resolved.reason ?? '工作目录不在工作区内')
+        }
+        const result = await this.editor.runTerminal({
+          command: a.command,
+          cwd: resolved.path,
+          timeoutMs: a.timeoutMs,
+          maxOutputBytes: a.maxOutputBytes,
+        })
+        // 展示级截断统一在 Core 做（两端壳只做有界累积），头尾都留：
+        // 报错在尾部，而"我在跑什么、从哪开始"在头部
+        const out = truncateOutput(result.stdout, a.maxOutputBytes)
+        const err = truncateOutput(result.stderr, a.maxOutputBytes)
+        const notes: string[] = []
+        if (result.timedOut) {
+          notes.push(`命令超时（${a.timeoutMs}ms）已被终止，输出可能不完整`)
+        }
+        if (result.exitCode === null && !result.timedOut) {
+          notes.push('进程被信号终止：拿不到退出码，不要当成"成功"')
+        }
+        if (result.interactiveDetected) {
+          notes.push('这条命令看起来在等输入：子进程没有 TTY，改用非交互参数（-y/--yes/--no-pager）')
+        }
+        if (result.truncated || out.truncated || err.truncated) {
+          notes.push('输出已被截断，中间丢了内容')
+        }
+        return {
+          command: a.command,
+          cwd: resolved.path,
+          exitCode: result.exitCode,
+          ok: result.exitCode === 0,
+          timedOut: result.timedOut,
+          interactiveDetected: result.interactiveDetected,
+          truncated: result.truncated || out.truncated || err.truncated,
+          stdout: out.text,
+          stderr: err.text,
+          stdoutBytes: out.bytes,
+          stderrBytes: err.bytes,
+          ...(notes.length > 0 ? { notes } : {}),
+        }
+      }
       case 'read_file': {
         const a = args as { path: string; startLine?: number; endLine?: number }
         const read = await this.editor.fsRead(a.path, 'buffer')
@@ -587,6 +658,10 @@ function describe(result: unknown): string {
     return `定位到 ${String(first.name)}（${String(first.path)}:${String(first.startLine)}）${more}`
   }
   if (Array.isArray(r.symbols)) return `列出 ${r.symbols.length} 个符号`
+  if (typeof r.command === 'string' && 'exitCode' in r) {
+    const code = r.exitCode === null ? '被信号终止' : `退出码 ${String(r.exitCode)}`
+    return `跑命令「${r.command}」：${code}`
+  }
   if (Array.isArray(r.items)) {
     const c = r.counts as { error?: number; warning?: number } | undefined
     const head = `${r.items.length} 条诊断（错误 ${c?.error ?? 0} / 警告 ${c?.warning ?? 0}）`

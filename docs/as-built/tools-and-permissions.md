@@ -25,10 +25,11 @@ JetBrains 侧现在也有写能力了：`request/permission` 弹原生审批框�
 
 | 位置 | 内容 |
 |---|---|
-| `packages/protocol/src/index.ts` | `EditorOp`：`fs/list`、`fs/search`、`fs/glob`、`checkpoint/create\|settle\|list\|restore`；`CheckpointInfo`（含 `settled`）/ `CheckpointRestoreResult`；`ToolName` / `ToolSpec.mutates`；六个工具的参数 schema；事件 `checkpoint` / `indexStatus`；方法 `index/build` |
+| `packages/protocol/src/index.ts` | `EditorOp`：`fs/list`、`fs/search`、`fs/glob`、`terminal/run`、`diagnostics/get`、`checkpoint/create\|settle\|list\|restore`；`CheckpointInfo`（含 `settled`）/ `CheckpointRestoreResult`；`TerminalResult`；`ToolName` / `ToolSpec.mutates`；八个工具的参数 schema（含 `RunTerminalArgs`）；事件 `checkpoint` / `indexStatus`；方法 `index/build` |
 | `packages/core/src/permission.ts` | `PermissionEngine`（纯函数式判定）、`normalizePath`、`resolveWorkspacePath` |
-| `packages/core/src/tools.ts` | `TOOL_CATALOG`（7 个工具，risk 唯一来源）、`ToolLayer`、`gateToolCall`（审批循环）、`prepareWrite`（读现状算 diff + 乐观锁）、`diffStats`、`severityRank`（诊断排序/过滤） |
-| `packages/core/src/editor-gateway.ts` | `fsList()` / `fsSearch()` / `fsGlob()` / `diagnostics()` 反向调用封装 |
+| `packages/core/src/tools.ts` | `TOOL_CATALOG`（8 个工具，risk 唯一来源）、`ToolLayer`、`gateToolCall`（审批循环）、`prepareWrite`（读现状算 diff + 乐观锁）、`diffStats`、`severityRank`（诊断排序/过滤）、`describe()`（一行摘要） |
+| `packages/core/src/editor-gateway.ts` | `fsList()` / `fsSearch()` / `fsGlob()` / `diagnostics()` / `runTerminal()` 反向调用封装 |
+| `packages/core/src/terminal-output.ts` | `truncateOutput()` / `sliceHeadBytes()` / `sliceTailBytes()`：终端输出的**展示级**截断（头 25% + 尾 75%，按 UTF-8 字节，永远不超上限） |
 | `packages/core/src/index/tokenize.ts` | 标识符切分（camelCase/缩写/snake/点号/路径）、停用词、中文整段保留 |
 | `packages/core/src/index/bm25.ts` | BM25 倒排表（k1=1.2, b=0.75）、按 id 替换、`removeByPrefix` 摘文件 |
 | `packages/core/src/index/chunker.ts` | 声明正则 + 花括号配对（Python 走缩进）切符号块；13 种扩展名 |
@@ -38,10 +39,11 @@ JetBrains 侧现在也有写能力了：`request/permission` 弹原生审批框�
 | `extensions/vscode/src/checkpoints.ts` | `CheckpointStore`：影子仓库的 `create` / `settle` / `list` / `restore`（只调 git CLI） |
 | `packages/core/src/server.ts` | turn 循环（工具调用、刹车、事件发射）、`request/permission` 接线、`checkpoint/*` 转发 |
 
-七个工具：`read_file`（带行号切片、优先读未保存 buffer）、`list_dir`（尊重 IDE 忽略规则）、
+八个工具：`read_file`（带行号切片、优先读未保存 buffer）、`list_dir`（尊重 IDE 忽略规则）、
 `search_files`（字面量/正则 + glob 过滤）、`find_symbol`（按符号名/关键词定位）、
 `file_outline`（列文件符号大纲）、`get_diagnostics`（读 IDE 对指定文件的编译诊断）——
-六个 risk 为 `read`；`write_file`（整文件覆盖）risk 为 `write`，做事方式见 §4.2。
+六个 risk 为 `read`；`write_file`（整文件覆盖）risk 为 `write`，做事方式见 §4.2；
+`run_terminal`（跑一条命令）risk 为 `execute`，做事方式见 §4.7。
 两个符号工具依赖 L1 代码索引，见 §4.5；
 `get_diagnostics` 依赖壳实现 `diagnostics/get`，见 §4.6。
 
@@ -55,6 +57,7 @@ JetBrains 侧现在也有写能力了：`request/permission` 弹原生审批框�
 | # | 条件 | 结果 |
 |---|---|---|
 | ① | 路径逃逸工作区根（`..`、绝对路径越界、`/repo-evil` 这类前缀陷阱） | **deny** `path-escape` |
+| ①' | 终端 `cwd` 逃出工作区根（含相对与绝对写法） | **deny** `cwd-escape` |
 | ② | 终端命令命中黑名单（`rm -rf /`、`git reset --hard`、`curl … \| sh` …） | **deny** `command:*` |
 | ③ | 写入 `.git/` 内任何位置 | **deny** `write:git-internals` |
 | ④ | `destructive` | **ask**（`forceAskReason`，mode 不参与判断） |
@@ -238,6 +241,53 @@ Agent 最大的失败模式不是"不会改"，而是**改完不验证**：模�
 - `source`/`code` 是尽力而为：VS Code 给扩展名/工具 id，JetBrains 的 `code` 取 `getInspectionToolId()`，
   非 Java/Kotlin 语言可能为空
 
+## 4.7 跑命令（`run_terminal`）
+
+Agent 要能自己跑测试/构建/类型检查，否则"我改完了"永远只是自称。这一节是 1.2 的最后一块。
+
+**契约**：`run_terminal{command, cwd?, timeoutMs?, maxOutputBytes?}`，risk `execute`。
+Core 只发 `terminal/run`，进程起在壳那边（Core 不许 `child_process`，`pnpm plain:check` 拦着）。
+`cwd` 默认工作区根，越界（相对或绝对）在**权限引擎**里就 deny `cwd-escape`，一条 IPC 都不发。
+
+**审批**：`execute` 在 `act` 模式下是问人的（`yolo` 才自动放行），批一次只给一次
+（`approveTurn` 可本轮同类放行）。`plan` 模式直接 deny。命中命令黑名单（`rm -rf /`、
+`git reset --hard`、`curl | sh` …）是直接**拒绝**而不是询问——这类没有"再想想"的正当场景。
+没有审批通道时失败关闭。
+
+**两个壳的进程管理**（各自一套，纯逻辑都拆出来单测）：
+
+| | VS Code（`src/terminal.ts`） | JetBrains（`Terminal.kt` + `TerminalGateway.kt`） |
+|---|---|---|
+| shell | posix `/bin/sh -c`；win32 `ComSpec`/`cmd.exe /d /s /c` | 同左 |
+| stdin | `ignore`（没有 TTY，也不许挂等输入） | `PIPE` 后立刻 close |
+| 读流 | `stdout`/`stderr` 分流，`close` 才收尾（尾行不丢） | 分流，各一个 daemon 线程（避免管道写满死锁） |
+| 有界累积 | 每流上限 `maxOutputBytes*4`，超出停累积并 `truncated=true` | 同左（`BoundedSink`） |
+| 超时 | 先 SIGTERM，宽限 2s 再 SIGKILL；`timedOut=true` | `destroy()` → 2s → `destroyForcibly()`；`timedOut=true` |
+| 退出码 | 正常退出原样传；信号退出 `null` | 正常退出 `exitValue()`；超时路径 `null` |
+| `interactiveDetected` | **启发式**：超时且输出末尾像提示符，或命令是裸交互程序 | 同左（各自实现，断言各自钉住） |
+
+**展示级截断在 Core 做**（`terminal-output.ts`）：头 25% + 尾 75%，中间插一行
+`… [输出被截断，中间省略 N 字节] …`。理由是两个壳各写一份截断迟早会截出不同内容；
+而只留头会丢掉报错（都在尾部），只留尾会丢掉"我在跑什么"。
+截断标记自身也计进预算，所以输出**永远不超 `maxOutputBytes`**；
+多字节字符按字节切且不留 `U+FFFD`。
+
+**结果里的诚实字段**（会写进回灌给模型的结果）：
+`exitCode`（`null` 就是拿不到，不是 0）、`ok`（仅当 `exitCode === 0`）、
+`timedOut`、`interactiveDetected`、`truncated`、`stdoutBytes/stderrBytes`、`notes[]`——
+超时会写"输出可能不完整"，信号终止会写"不要当成成功"，
+看起来在等输入会写"改用非交互参数（-y/--yes/--no-pager）"。
+
+已知边界（别当成已解决）：
+- **没在真 IDE / 真项目里跑过**：只有纯逻辑单测 + 编译/打包证据
+- `interactiveDetected` 是启发式，会漏报也会误报；不是 TTY 检测
+- 命令**不进** IDE 的集成终端：用户看不到历史、拿不到集成终端的环境差异；
+  JetBrains 侧一次长命令会**占住读帧线程**（期间其它 editor op 排队），没有线程池
+- JetBrains 输出按 UTF-8 解码，Windows 的 GBK 控制台输出会乱码；
+  截断尾部可能落在多字节序列中间（此时 `truncated=true`，展示级截断在 Core 再做一次）
+- Windows 的 `cmd` 转义只在单测里覆盖了形态，没在 Windows 真跑
+- `cwd` 越界只做字符串/规范路径前缀检查（JetBrains 会解析已存在符号链接），不考虑运行期被替换的竞态
+
 ## 4.4 审批往返的超时
 
 `PermissionBroker` 给 `request/permission` 单独设了 5 分钟超时（`APPROVAL_TIMEOUT_MS`），
@@ -328,7 +378,9 @@ Agent 最大的失败模式不是"不会改"，而是**改完不验证**：模�
   超时/抛错拒绝、结构不合法拒绝、`requestId` 不匹配拒绝、5 分钟超时真的传下去
 - `packages/core/test/permission.test.ts`（31 例）：路径逃逸、`.git` 写入、
   黑名单命令、destructive 硬约束、plan 模式、批量放行的作用域与失效
-- `packages/core/test/tools.test.ts`（27 例）：只读三件套经壳执行、参数非法不发 IPC、
+- `packages/core/test/terminal-output.test.ts`（10 例）：截断的头尾预算、永不超上限、
+  多字节边界（中文/emoji 不留 `U+FFFD`）、正好等于上限不算截断、预算小于标记时退化只留尾
+- `packages/core/test/tools.test.ts`（36 例）：只读三件套经壳执行、参数非法不发 IPC、
   deny 时不发 IPC、无审批通道失败关闭、approve/deny/approveTurn/edit 四种决策、审批循环上限；
   以及 `write_file` 的护栏：审批请求里必须带 diff、拒绝时零落盘、
   审批期间被改则失败并让模型重读、模型自带的过期 `baseVersion` 直接失败、

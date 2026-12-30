@@ -28,6 +28,12 @@ class CoreConnection(
 
     /** `diagnostics/get`：读 IDE 已算好的高亮，让 Agent 改完代码能自查 */
     private val diagnostics = DiagnosticsGateway(projectProvider, editor)
+
+    /**
+     * `terminal/run`：真起进程。等待发生在读帧线程（见 TerminalGateway 的线程模型说明），
+     * 不会阻塞 EDT；但一次长命令会占住读帧线程，期间其它 editor op 排队。
+     */
+    private val terminal = TerminalGateway(editor, onLog)
     private val nextId = AtomicLong(1)
     private val pending = ConcurrentHashMap<Long, CompletableFuture<JsonNode>>()
 
@@ -345,6 +351,60 @@ class CoreConnection(
                     put("analyzed", outcome.analyzed)
                 }
             }
+            // 跑命令：真正起子进程，stdin 关闭、输出有界、超时强杀。
+            // 结果就是协议 TerminalResult 的字段，直接平铺返回（不包 items）。
+            "terminal/run" -> {
+                val commandNode = params?.path("command")
+                if (commandNode == null || !commandNode.isTextual || commandNode.asText().isBlank()) {
+                    throw IllegalArgumentException("terminal/run 缺少非空的 command")
+                }
+                val command = commandNode.asText()
+                val cwdNode = params?.path("cwd")
+                if (cwdNode == null || cwdNode.isMissingNode || cwdNode.isNull || !cwdNode.isTextual) {
+                    throw IllegalArgumentException("terminal/run 缺少字符串 cwd")
+                }
+                // 空串按工作区根处理（`cd` 后的默认位置）；越界/不存在的目录由 Terminal.resolveCwd 拒绝
+                val cwd = cwdNode.asText().ifBlank { "." }
+
+                val timeoutNode = params.path("timeoutMs")
+                val timeoutMs = if (timeoutNode.isMissingNode || timeoutNode.isNull) {
+                    DEFAULT_TERMINAL_TIMEOUT_MS
+                } else {
+                    if (!timeoutNode.isIntegralNumber) throw IllegalArgumentException("terminal/run 的 timeoutMs 必须是整数")
+                    timeoutNode.asLong()
+                }
+                if (timeoutMs !in 1..MAX_TERMINAL_TIMEOUT_MS) {
+                    throw IllegalArgumentException(
+                        "terminal/run 的 timeoutMs 超出范围 1..$MAX_TERMINAL_TIMEOUT_MS，收到 $timeoutMs",
+                    )
+                }
+
+                val maxNode = params.path("maxOutputBytes")
+                val maxOutputBytes = if (maxNode.isMissingNode || maxNode.isNull) {
+                    DEFAULT_MAX_OUTPUT_BYTES
+                } else {
+                    if (!maxNode.isIntegralNumber) throw IllegalArgumentException("terminal/run 的 maxOutputBytes 必须是整数")
+                    maxNode.asLong()
+                }
+                if (maxOutputBytes !in 1..MAX_MAX_OUTPUT_BYTES) {
+                    throw IllegalArgumentException(
+                        "terminal/run 的 maxOutputBytes 超出范围 1..$MAX_MAX_OUTPUT_BYTES，收到 $maxOutputBytes",
+                    )
+                }
+
+                val outcome = terminal.run(command, cwd, timeoutMs, maxOutputBytes.toInt())
+                mapper.createObjectNode().apply {
+                    outcome.toWire().forEach { (key, value) ->
+                        when (value) {
+                            // exitCode 为 null 时必须写 JSON null，绝不能写成 0
+                            null -> putNull(key)
+                            is Boolean -> put(key, value)
+                            is Int -> put(key, value)
+                            else -> put(key, value.toString())
+                        }
+                    }
+                }
+            }
             else -> throw UnsupportedOperationException("尚未实现编辑器操作: $op")
         }
     }
@@ -464,6 +524,18 @@ class CoreConnection(
 
         /** 协议规定范围 1..50；超了直接报错，别静默截断让 Core 以为查全了 */
         private const val MAX_DIAGNOSTIC_PATHS = 50
+
+        /** 与协议默认值一致（TerminalResult 的 timeoutMs 默认 120s） */
+        private const val DEFAULT_TERMINAL_TIMEOUT_MS = 120_000L
+
+        /** 上限 10 分钟：再长就该让 Agent 拆成多条命令，否则读帧线程被一条命令占满 */
+        private const val MAX_TERMINAL_TIMEOUT_MS = 600_000L
+
+        /** 与协议默认值一致（默认 64KiB） */
+        private const val DEFAULT_MAX_OUTPUT_BYTES = 65_536L
+
+        /** 1MiB：超过这个量级本来就该写文件再看，硬扛只会吃内存 */
+        private const val MAX_MAX_OUTPUT_BYTES = 1_048_576L
 
         /**
          * 壳自己的版本。以前这里是手写的 "0.0.1"，产品版本改到 0.1.0 后它悄悄漂了——

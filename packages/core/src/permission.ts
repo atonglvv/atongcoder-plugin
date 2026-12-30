@@ -161,6 +161,11 @@ export class PermissionEngine {
     this.turnApprovals.clear()
   }
 
+  /** 给工具层用：把路径解析成"工作区内的绝对路径"（越界时 ok=false） */
+  resolvePath(rawPath: string | undefined): ResolvedPath {
+    return resolveWorkspacePath(rawPath, this.roots)
+  }
+
   evaluate(input: PermissionInput): Verdict {
     const { tool, risk, args } = input
 
@@ -182,6 +187,18 @@ export class PermissionEngine {
           action: 'deny',
           ruleHits: ['path-escape'],
           reason: resolved.reason ?? '路径不在工作区内',
+        }
+      }
+    }
+
+    // ①' 终端的工作目录同样必须在工作区内：cwd 逃出去等于绕过路径限制去跑命令
+    if (typeof args.cwd === 'string' && args.cwd.trim() !== '') {
+      const resolvedCwd = resolveWorkspacePath(args.cwd, this.roots)
+      if (!resolvedCwd.ok) {
+        return {
+          action: 'deny',
+          ruleHits: ['cwd-escape'],
+          reason: resolvedCwd.reason ?? '工作目录不在工作区内',
         }
       }
     }

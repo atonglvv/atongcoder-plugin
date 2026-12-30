@@ -496,6 +496,7 @@ describe('Core 端到端', () => {
         'find_symbol',
         'file_outline',
         'get_diagnostics',
+        'run_terminal',
       ])
       const assistantMsg = second.messages.find((m) => Array.isArray(m['tool_calls']))
       expect(assistantMsg?.['role']).toBe('assistant')
@@ -662,6 +663,67 @@ describe('Core 端到端', () => {
       expect(content).toContain('类型')
       expect(content).not.toContain('可以简化')
       expect(content).toContain('analyzed')
+    } finally {
+      await model.close()
+    }
+  })
+
+  it('跑命令：run_terminal 经壳执行，退出码与输出回灌给模型（审批先问人）', async () => {
+    const model = await startScriptedModel([
+      toolCallDeltas(
+        'call_t',
+        'run_terminal',
+        JSON.stringify({ command: 'pnpm test -- --run', timeoutMs: 30_000 }),
+      ),
+      [{ content: '测试挂了，我来看下报错' }],
+    ])
+    try {
+      const c = makeClient()
+      await c.request(Methods.initialize, INIT_PARAMS)
+      await c.request(Methods.providerConfigure, {
+        provider: 'openai-compatible',
+        baseUrl: model.url,
+        apiKey: 'sk-e2e-test',
+        model: 'mock-coder',
+      })
+      const created = await c.request(Methods.sessionCreate, {})
+      const sessionId = (created['result'] as Json)['sessionId'] as string
+
+      const promptPromise = c.request(Methods.sessionPrompt, { sessionId, text: '跑一下测试看看' })
+
+      // act 模式下 execute 风险要问人：先答应审批，命令才会真的发出去
+      const askReq = await c.expectMessage(
+        (m) => m['method'] === Methods.requestPermission,
+        'request/permission',
+      )
+      expect((askReq['params'] as Json)['tool']).toBe('run_terminal')
+      expect((askReq['params'] as Json)['risk']).toBe('execute')
+      c.respond(askReq['id'], { requestId: (askReq['params'] as Json)['requestId'], decision: 'approve' })
+
+      const runReq = await c.expectMessage(
+        (m) => m['method'] === Methods.requestEditor && (m['params'] as Json)['op'] === 'terminal/run',
+        'terminal/run',
+      )
+      expect((runReq['params'] as Json)['command']).toBe('pnpm test -- --run')
+      c.respond(runReq['id'], {
+        exitCode: 1,
+        stdout: 'FAIL src/user.test.ts > 用户校验\n',
+        stderr: 'AssertionError: expected 2 to be 3\n',
+        truncated: false,
+        timedOut: false,
+      })
+
+      await c.expectMessage(
+        (m) => m['params'] != null && (m['params'] as Json)['type'] === 'turnEnd',
+        'turnEnd',
+      )
+      await promptPromise
+      const body = JSON.parse(model.requests.at(-1)!.body) as Json
+      const toolMsg = (body['messages'] as Array<Json>).find((m) => m['role'] === 'tool')
+      const content = String(toolMsg?.['content'])
+      expect(content).toContain('AssertionError')
+      expect(content).toContain('FAIL src/user.test.ts')
+      expect(content).toContain('"exitCode":1')
     } finally {
       await model.close()
     }

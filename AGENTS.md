@@ -13,7 +13,8 @@ stdio JSON-RPC 协议。团队项目，目标是从骨架长成正式产品。
 
 **当前状态：M2 进行中（第一块代码索引 L1 已落地）。** 模型接入 + Agent 循环 + 只读工具层 +
 `write_file` + checkpoint/回滚 + **词法代码索引（`find_symbol`/`file_outline`，BM25，非语义检索）** +
-**诊断回灌（`get_diagnostics` + 写完自动查一次，两端壳都实现了取数）**已接通；
+**诊断回灌（`get_diagnostics` + 写完自动查一次，两端壳都实现了取数）** +
+**`run_terminal` / `terminal/run`（两边壳都起进程，截断在 Core 做）**已接通；
 **VS Code 侧**"读 → 提议改 → 人批准 → 落盘 → 不满意就回滚"这条链端到端跑通（冒烟测试五轮真跑）。
 仍缺：语义/向量检索；JetBrains 侧写入与审批弹窗**没在真实 IDE 里人手点击过**（详见 §已知缺口）。
 所以准确说法是"**VS Code 里能改代码（每次改动都要你点同意，改错能一键回滚），IDEA 里目前只能读**"。
@@ -92,11 +93,11 @@ Gradle 跑不动时（沙箱/网络受限）：`scripts/check-kotlin.sh` 用 IDE
 | `request/editor`: VS Code `fs/read` `fs/write` `fs/stat` `fs/previewDiff` `open/show` | ✅ |
 | `request/editor`: JetBrains `fs/stat` `fs/read` | ✅ |
 | `request/editor`: JetBrains `fs/write` | ✅ `Document.setText` + `WriteCommandAction`（**进 undo 栈**），带 `baseVersion` 乐观锁、冲突不覆盖 |
-| `request/editor`: JetBrains `terminal/run` | ❌ 返回 `-32001`（未实现） |
+| `request/editor`: `terminal/run` | ✅ 两端壳都已实现（VS Code `spawn`、JetBrains `ProcessBuilder`），带 stdout/stderr 分离与有界累积、超时 SIGTERM→2s→SIGKILL、stdin 立即关闭、cwd 越界拒绝；展示级截断在 Core（头 25% + 尾 75%）。**没在真 IDE 里跑过**；无 TTY，交互式命令需非交互参数；Windows 分支仅单测 |
 | JetBrains 侧 provider 配置 | ✅ 设置页（端点/模型）+ 钥匙串（API Key）+ 握手后下发；**未在真机上点过**，逻辑有 `pnpm check:jb` 守着 |
 | 模型调用 | ✅ OpenAI 兼容（DeepSeek 为默认目录项）；真密钥往返未验证 |
 | `request/editor`: `fs/glob` | ✅ 两端壳已实现（VS Code 走 `findFiles`；JetBrains 自写遍历，**不读** `.gitignore`），供索引枚举文件 |
-| 工具层（Core 内） | ✅ `read_file` `list_dir` `search_files` `find_symbol` `file_outline` `get_diagnostics` + `write_file` + 权限引擎 + `PermissionBroker` 已接进 turn 循环；e2e 覆盖往返/未知工具/原地打转/`write_file` 审批往返与拒绝不落盘，详见 [`docs/as-built/tools-and-permissions.md`](docs/as-built/tools-and-permissions.md) |
+| 工具层（Core 内） | ✅ 8 个工具：`read_file` `list_dir` `search_files` `find_symbol` `file_outline` `get_diagnostics` + `write_file` + `run_terminal` + 权限引擎 + `PermissionBroker` 已接进 turn 循环；e2e 覆盖往返/未知工具/原地打转/`write_file` 审批往返与拒绝不落盘/`run_terminal` 审批后跑命令，详见 [`docs/as-built/tools-and-permissions.md`](docs/as-built/tools-and-permissions.md) |
 | 写类工具 `write_file` | ✅ 整文件覆盖 + diff 随审批请求下发 + `baseVersion` 乐观锁（审批期间被改则 conflict 失败）+ 换行风格沿用；`diffStats` 只数增删行，不做 LCS |
 | 审批 UI（VS Code） | ✅ 面板卡片：允许一次 / 本轮同类都允许（`destructive` 与强制询问不提供）/ 改参数（必须 JSON 对象，否则按拒绝）/ 拒绝；面板不可见回落原生 modal、面板关闭作废待批。**卡片 DOM 未在真机上点过**，冒烟只验证了消息与决策结果 |
 | 审批 UI（JetBrains） | ✅ 原生 `DialogWrapper`：允许一次 / 本轮同类都允许 / 改参数（JSON 校验）/ 拒绝，含 diff 预览；`read` 自动放行，`destructive` 不给批量；**弹窗未在真机上人手点过**（策略有断言） |
@@ -213,7 +214,8 @@ export PATH="$HOME/.local/bin:/opt/homebrew/bin:$HOME/.bun/bin:$PATH"
    ✅（VS Code 端到端可用）→ checkpoint / 回滚 ✅（仅 VS Code）→
    ~~JetBrains 审批 UI + `fs/write`~~ ✅（回滚仍只有 VS Code 有）→ 代码索引 L1 ✅
    （词法符号 + BM25；向量/语义检索仍无）→ ~~诊断回灌 1.6~~ ✅（两端壳都取了数，
-   真机未点）→ 还差 `terminal/run`（1.2 最后一项）
+   真机未点）→ ~~`terminal/run`~~ ✅（两端壳都起进程，**真机未跑**；无 TTY）
+   → 仍缺：真机/真模型下的验收演示与黄金任务集
 
 7.1 **CI 的 macOS job 会因 runner 供给不足被 cancelled**（2026-12-30 连续两次：
    `verify (macos-latest)` / `run binary (macos-latest)` 记了开始时间但 `steps` 为 0、

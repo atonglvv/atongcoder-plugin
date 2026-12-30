@@ -7,6 +7,28 @@
 
 ## [Unreleased]
 
+### 新增（M1 · 1.2 终端执行：让 Agent 自己跑命令验证改动）
+
+- **协议**：`EditorOp` 新增 `terminal/run`（`command`、`cwd?`、`timeoutMs` 默认 120000、`maxOutputBytes` 默认 65536）；
+  `ToolName` 新增 `run_terminal` 与 `RunTerminalArgs`；`TerminalResult` 的
+  `exitCode`（信号/超时终止为 `null`，绝不编造 0）与 `interactiveDetected`（**启发式**）写明语义
+- **Core**：`EditorGateway.runTerminal()`；`PermissionEngine` 新增规则 ①'——`cwd` 逃出工作区根
+  **deny** `cwd-escape`（deny 时不发任何 IPC）；`run_terminal` risk 为 `execute`
+  （`act` 模式问人、`plan` 拒绝、`yolo` 放行）；命中命令黑名单直接拒绝
+- **展示级截断只在 Core**：新增 `packages/core/src/terminal-output.ts`——
+  头 25% + 尾 75%，中间插 `… [输出被截断，中间省略 N 字节] …`；
+  标记自身计入预算，输出永不超 `maxOutputBytes`；按 UTF-8 字节切，不留 `U+FFFD`
+- **两端壳实现 `terminal/run`**：VS Code（`src/terminal.ts`：posix `/bin/sh -c` / win32 `cmd.exe /d /s /c`，
+  `stdio: ['ignore','pipe','pipe']`，`close` 收尾，每流上限 `maxOutputBytes*4`，超时 SIGTERM→2s→SIGKILL）；
+  JetBrains（`Terminal.kt` + `TerminalGateway.kt`：`ProcessBuilder` + 两个 daemon 读线程 +
+  `BoundedSink`、stdin 立即 close、`destroy()`→2s→`destroyForcibly()`、`resolveCwd` 拒越界/不存在目录）
+- 测试：Core `terminal-output.test.ts` 10 例 + `tools.test.ts` 终端 9 例 + e2e 1 例（审批后跑命令、退出码回灌）；
+  VS Code `terminal.test.mjs` 16 例（假进程 + 假时钟）；JetBrains `TerminalCheck.kt` 19 项
+  （`scripts/check-terminal.sh`，并入 `pnpm check:jb`）
+- 如实说明：**没在真 IDE/真项目里跑过**；无 TTY（stdin 立即关闭），交互式命令需非交互参数；
+  `interactiveDetected` 会漏报/误报；命令不进用户的集成终端；JetBrains 侧长命令占住读帧线程；
+  Windows `cmd` 转义只在单测覆盖
+
 ### 新增（M1 · 1.6 诊断回灌：让 Agent 改完自己看编译错误）
 
 - **协议**：`EditorOp` 的 `diagnostics/get` 收紧为 `paths` 必填（1–50 个，相对工作区）；

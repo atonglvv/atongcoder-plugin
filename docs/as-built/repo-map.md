@@ -37,11 +37,12 @@ vibecoding/
 |---|---|---|
 | `src/main.ts` | 87 | 入口：`--stdio` / `--version` 参数、stdout 纪律、进程生命周期 |
 | `src/server.ts` | 858 | 方法分发（switch）、`initialize` 校验与能力声明、会话记账、turn 循环、`index/build`、`shutdown` |
-| `src/tools.ts` | 575 | 六个工具的目录与参数解析、`ToolLayer`、审批循环、写前 `prepareWrite` |
+| `src/tools.ts` | 774 | 八个工具的目录（risk 唯一来源）与参数解析、`ToolLayer`、审批循环、写前 `prepareWrite`、`describe()` 一行摘要 |
+| `src/terminal-output.ts` | 70 | 终端输出的**展示级**截断（头 25% + 尾 75%，按字节且不切多字节字符，标记计入预算） |
 | `src/permission.ts` + `permission-broker.ts` | 约 400 | 纯函数式判定 + `request/permission` 往返（超时/非法一律拒绝） |
 | `src/index/*.ts` | 849 | L1 代码索引：`tokenize` / `bm25` / `chunker` / `code-index`（无原生模块、不落盘） |
 | `src/rpc.ts` | 227 | `Peer` 类：帧读写、id 分配、超时、反向调用 `call()`、错误信封 |
-| `src/editor-gateway.ts` | 131 | `EditorGateway`：把 `fsRead/fswrite/fsList/fsSearch/fsGlob/checkpoint*` 变成 `request/editor` 往返 |
+| `src/editor-gateway.ts` | 155 | `EditorGateway`：把 `fsRead/fsWrite/fsList/fsSearch/fsGlob/diagnostics/runTerminal/checkpoint*` 变成 `request/editor` 往返 |
 | `src/version.ts` | 1 | 版本号单一来源（`--version` 与握手都用它） |
 | `scripts/pack.ts` | 191 | `TARGETS` 表（5 平台）→ `bun build --compile`，先确保 protocol 已构建 |
 | `scripts/check-plain.ts` | 154 | `plain:check`：扫 Core 源码禁止出现 fs/child_process/vscode/com.intellij 等符号 |
@@ -53,7 +54,8 @@ vibecoding/
 | 文件 | 行数 | 干什么 |
 |---|---|---|
 | `src/extension.ts` | 49 | 激活入口：注册 `vibecoding.open`、`vibecoding.showCoreLog` 命令 |
-| `src/coreClient.ts` | 752 | 起子进程、握手、请求/响应配对、**实现 `request/editor` 的 `fs/*` 与 `open/show`**、`fs/write` 乐观锁 |
+| `src/coreClient.ts` | 875 | 起子进程、握手、请求/响应配对、**实现 `request/editor` 的 `fs/*` / `diagnostics/get` / `terminal/run` / `checkpoint/*` / `open/show`**、`fs/write` 乐观锁 |
+| `src/terminal.ts` | 330 | `terminal/run` 的纯逻辑（不 import vscode）：`buildSpawn`（posix / win32 `cmd /d /s /c`）、有界累积、超时 SIGTERM→2s→SIGKILL、交互式启发式 |
 | `src/fileOps.ts` | 190 | 列目录 / 检索 / `fs/glob` 的纯逻辑（注入 `findFiles` 以便纯 node 单测） |
 | `src/chatPanel.ts` | — | Webview 面板：渲染事件流、CSP、主题颜色变量 |
 | `test/smoke.mjs` | 195 | 无头冒烟：不开编辑器窗口，直接跑 Core 链路，验退出与孤儿进程 |
@@ -65,7 +67,9 @@ vibecoding/
 | 文件 | 行数 | 干什么 |
 |---|---|---|
 | `src/main/kotlin/.../Framing.kt` | 85 | Kotlin 侧帧编解码（与 TS 版本对等实现，**这就是需要 fixture 校验的地方**） |
-| `.../CoreConnection.kt` | 346 | 起进程、握手、请求配对、`fs/stat` 与 `fs/read` 实现、其余 op 返回 `-32001` |
+| `.../CoreConnection.kt` | 起进程、握手、请求配对、`fs/*` / `diagnostics/get` / `terminal/run` / `request/permission` 实现、其余 op 返回 `-32001` |
+| `.../Terminal.kt` | 213 | 终端纯逻辑：`buildCommand`（posix / win32）、`truncate`（按码点字节）、`detectInteractive`（启发式）、`resolveCwd`（拒越界/不存在）、`Outcome.toWire` |
+| `.../TerminalGateway.kt` | 173 | `ProcessBuilder` + 两个 daemon 读线程 + `BoundedSink`、`destroy()`→2s→`destroyForcibly()`、stdin 立即 close |
 | `.../ChatPanel.kt` | 237 | `VibecodingToolWindowFactory` + JCEF 面板 + 输入输出 |
 | `src/main/resources/META-INF/plugin.xml` | — | 插件 id `dev.vibecoding`、toolWindow 注册、只依赖 `com.intellij.modules.platform`（保证 Community 可用） |
 | `build.gradle.kts` | — | IntelliJ Platform Gradle Plugin **2.20.1**、`intellijIdea(platformVersion)`、JDK 21 |
@@ -81,6 +85,7 @@ vibecoding/
 | `check-protocol-fixtures.sh` | 用 kotlinc 编译 `Framing.kt` + 校验器，把 fixtures 喂给 Kotlin 侧。**不需要 IDEA**，CI 里也跑 |
 | `package-jetbrains.mjs` | 按平台打 zip：确认 Core 二进制 → `gradle buildPlugin -PcorePlatform=<平台>`。Gradle 取 `$GRADLE_CMD` → PATH → `./gradlew` |
 | `check-kotlin.sh` | 用 IDEA 自带 jars 直接 `kotlinc` 编译 JetBrains 源码（`-Xskip-metadata-version-check`）。**Gradle 跑不动时的快速替代** |
+| `check-terminal.sh` | 只编译 `Terminal.kt` + `TerminalCheck.kt` 跑 19 项断言（不需要 IDEA jar，并入 `pnpm check:jb` / `pnpm check:terminal`） |
 
 ### 顶层与配置
 

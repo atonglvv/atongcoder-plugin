@@ -157,6 +157,7 @@ pnpm run probe dist/core/vibecoding-core-darwin-arm64
 | 协议契约 fixture | ✅ 27 项测试通过 | `packages/protocol/src/fixtures.test.ts` |
 | Core 端到端（握手 / 会话 / 反向调用 / 工具循环 / 错误路径 / 退出） | ✅ 23 项测试通过 | `packages/core/test/e2e.test.ts` |
 | 代码索引 L1（切分 / BM25 / 符号表 / 增量 / 截断） | ✅ 23 项测试通过 | `packages/core/test/index.test.ts` |
+| 跑命令（`run_terminal` + `terminal/run`） | ✅ Core 9 例 + e2e 1 例 + 两端壳 16/19 例逻辑测试；**真 IDE 未验证，无 TTY** | `packages/core/test/{tools,terminal-output}.test.ts`、`extensions/vscode/test/terminal.test.mjs`、`extensions/jetbrains/tools/TerminalCheck.kt` |
 | 诊断回灌（`get_diagnostics` + 写完自动补查） | ✅ Core 7 例 + 两端壳 12/11 例逻辑测试；**真 IDE 未验证** | `packages/core/test/tools.test.ts`、`extensions/vscode/test/diagnostics.test.mjs`、`extensions/jetbrains/tools/DiagnosticsCheck.kt` |
 | Core 二进制自检 | ✅ `--version` 正常，Mach-O arm64，133MB | `dist/core/vibecoding-core-darwin-arm64` |
 | VS Code 壳全链路 | ✅ 无头冒烟通过，退出码 0，无孤儿进程 | `extensions/vscode/test/smoke.mjs` |
@@ -181,7 +182,13 @@ pnpm run probe dist/core/vibecoding-core-darwin-arm64
    `WriteCommandAction`（进 undo 栈，Ctrl+Z 能撤回），写完后文件在 IDEA 里是脏的，
    落盘时机由用户决定。**IDEA 侧也没有回滚点**（握手如实声明 `checkpoint: false`），
    回滚目前只有 VS Code 有。
-4. **`terminal/run` 两端都未实现**（M1）。当前会明确返回“未实现”，不会假装成功。
+4. **`terminal/run` 两端都实现了，但没在真 IDE/真项目里跑过**（M1 · 1.2）：
+   命令走子进程（posix `/bin/sh -c`、Windows `cmd.exe /d /s /c`），**没有 TTY**——stdin 立即关闭，
+   交互式程序需要自己加非交互参数（`-y/--yes/--no-pager`）；
+   `exitCode: null` 表示被信号/超时终止（不会编造 0）；`interactiveDetected` 只是启发式；
+   长输出由 Core 按头 25% + 尾 75% 截断（两端壳只做有界累积）。
+   命令**不进**用户的集成终端、继承扩展宿主的环境变量；JetBrains 侧一次长命令会占住读帧线程。
+   Windows 分支只在单测里覆盖，没在 Windows 真跑。
 5. **JetBrains 侧 `fs/previewDiff` / `open/show` 未实现**（返回 `-32001`）：
    改动不另开窗口，直接在审批弹窗里给逐行 diff 预览。
 6. **代码索引只是词法层（L1）**：正则切符号 + BM25 排序，没有向量/嵌入，
@@ -196,7 +203,7 @@ pnpm run probe dist/core/vibecoding-core-darwin-arm64
    这是目前唯一"代码写了但没人看过效果"的部分。
 2. ~~代码索引（L1：纯 JS 切分 + BM25 + 符号表）~~ ✅（`find_symbol` / `file_outline`，`index/build`，进度事件可见；
    仍是词法层，**没有**向量/语义检索，也只在内存里不落盘）。下一步是语义检索（L2）与落盘缓存。
-3. `terminal/run` 与诊断回灌（两端都还空着）。
+3. ~~`terminal/run` 与诊断回灌~~ ✅ 两端都有实现与测试（**都还没在真 IDE 里手验**，见 §已知限制 1 与 4）。
 4. JetBrains 侧回滚点：IDEA 没有影子 git 仓库，需要另想办法（或明确长期不提供）。
 
 ## 与其他文档的关系

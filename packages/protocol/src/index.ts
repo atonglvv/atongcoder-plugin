@@ -430,11 +430,14 @@ export const DiagnosticsResult = z.object({
 export type DiagnosticsResult = z.infer<typeof DiagnosticsResult>
 
 export const TerminalResult = z.object({
+  /** 正常退出是进程退出码；被信号杀掉时为 null（壳拿不到就不许编 0） */
   exitCode: z.number().int().nullable(),
   stdout: z.string(),
   stderr: z.string(),
+  /** 壳侧有界累积时已经丢过内容；Core 还会按 maxOutputBytes 再做一次展示级截断 */
   truncated: z.boolean(),
   timedOut: z.boolean(),
+  /** 启发式判断"这命令像是卡在等输入"——不是真的检测 TTY，会漏报也会误报 */
   interactiveDetected: z.boolean().default(false),
 })
 export type TerminalResult = z.infer<typeof TerminalResult>
@@ -457,6 +460,8 @@ export const ToolName = z.enum([
   'file_outline',
   // 读 IDE 诊断：改完之后看编译器/语言服务怎么说，Agent 才能自纠
   'get_diagnostics',
+  // 跑一条命令：Agent 自己跑测试/构建来验证改动，而不是嘴上说"应该没问题"
+  'run_terminal',
 ])
 export type ToolName = z.infer<typeof ToolName>
 
@@ -522,6 +527,18 @@ export const GetDiagnosticsArgs = z.object({
   limit: z.number().int().min(1).max(200).default(50),
 })
 export type GetDiagnosticsArgs = z.infer<typeof GetDiagnosticsArgs>
+
+export const RunTerminalArgs = z.object({
+  /** 要执行的命令（走壳的 shell：posix 是 /bin/sh -c，Windows 是 cmd /d /s /c） */
+  command: z.string().min(1).max(2000),
+  /** 工作目录（相对工作区）；不填就是工作区根。越界路径在权限引擎里就拒了 */
+  cwd: z.string().max(500).optional(),
+  /** 超时毫秒：1s–5min，默认 120s。超了先 SIGTERM 再强杀，并如实标 timedOut */
+  timeoutMs: z.number().int().min(1_000).max(300_000).default(120_000),
+  /** 回给模型的输出上限（字节）：1KB–256KB，默认 64KB。超出按头 25% + 尾 75% 截断 */
+  maxOutputBytes: z.number().int().min(1_024).max(262_144).default(65_536),
+})
+export type RunTerminalArgs = z.infer<typeof RunTerminalArgs>
 
 export const WriteFileArgs = z.object({
   path: z.string().min(1),

@@ -131,6 +131,12 @@ CancelParams { sessionId, turnId? }
 | `diagnostics/get` | `paths[]`（**必填**，1–50 个，相对工作区） | `DiagnosticsResult{items[], truncated, analyzed}`：`items[].path/line/column`（1-based）、`severity: error\|warning\|info\|hint`、`message`、`source?`、`code?` |
 | `open/show` | `path`, `line?` | 打开某文件某行 |
 
+`terminal/run` 的语义要点：`stdin` 立即关闭（子进程**没有 TTY**，交互式程序只能读到 EOF 或挂到超时）；
+`exitCode` 为 `null` 表示被信号杀死/超时终止后拿不到退出码（**绝不编造 0**）；
+`truncated` 是壳侧有界累积溢出的标记，**展示级截断在 Core**（`truncateOutput`：头 25% + 尾 75%）；
+`interactiveDetected` 是**启发式**（超时且末尾像提示符，或命令是裸交互程序），不是 TTY 检测，会漏报也会误报。
+`cwd` 相对路径按工作区根解析；越界时 Core 的权限引擎先 deny `cwd-escape`，壳侧再兜一层。
+
 `diagnostics/get` 的语义要点：`paths` **必填**（不提供全工作区诊断），`analyzed` 是壳真正分析成功的文件数——
 `analyzed === 0` 时必须让模型知道"这是没分析，不是没错误"。级别过滤（`minSeverity`）与 `limit` 截断
 由 Core 的 `get_diagnostics` 工具做，壳只如实交出全部诊断。
@@ -148,7 +154,7 @@ CancelParams { sessionId, turnId? }
 | `fs/previewDiff` | ✅ | ❌（改动不另开窗口，直接在审批弹窗里给 diff 预览） |
 | `fs/glob` | ✅ `workspace.findFiles`（尊重 ignore） | ✅ 自写遍历（`**`/`*`/`?`，跳过 `node_modules`/`build`/`.gradle` 等；**不读** `.gitignore`，且截断时返回的顺序是遍历序而非全局字典序） |
 | `open/show` | ✅ | ❌ |
-| `terminal/run` | ❌ | ❌ |
+| `terminal/run` | ✅ `spawn('/bin/sh' 或 cmd.exe /d /s /c)`，`stdio: ['ignore','pipe','pipe']`，`close` 收尾；单流上限 `maxOutputBytes*4`；SIGTERM → 2s → SIGKILL；cwd 越界拒绝；仅纯逻辑单测（`test/terminal.test.mjs` 16 例） | ✅ `ProcessBuilder` + 两个 daemon 读线程 + `BoundedSink`（同上限）；`destroy()` → 2s → `destroyForcibly()`；stdin 立刻 close；`Terminal.resolveCwd` 拒越界/不存在目录；仅编译 + `TerminalCheck` 19 项断言 |
 | `diagnostics/get` | ✅ `languages.getDiagnostics`（先 `openTextDocument` 触发分析，再最多 3×150ms 轮询；打不开的文件跳过且不计入 `analyzed`） | ✅ `DaemonCodeAnalyzerImpl.getHighlights`（读不到高亮时**最多** `restart(vf)` 一次再读，不 sleep；未分析到的文件写日志，不假装 0 问题） |
 | `checkpoint/*` | ✅ | ❌（握手如实声明 `checkpoint: false`） |
 
