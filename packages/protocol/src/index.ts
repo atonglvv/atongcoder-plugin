@@ -233,6 +233,24 @@ export const EditorOp = z.discriminatedUnion('op', [
     eol: Eol,
   }),
   z.object({ op: z.literal('fs/stat'), path: z.string() }),
+  // 只读：列目录 / 全文检索。都由壳执行（Core 没有 fs），
+  // 这样搜索结果也能尊重 IDE 的排除规则（.gitignore、VCS ignore、IDE 索引范围）。
+  z.object({
+    op: z.literal('fs/list'),
+    path: z.string(),
+    depth: z.number().int().min(1).max(3).default(1),
+    limit: z.number().int().min(1).max(2000).default(200),
+    includeHidden: z.boolean().default(false),
+  }),
+  z.object({
+    op: z.literal('fs/search'),
+    query: z.string().min(1),
+    isRegex: z.boolean().default(false),
+    caseSensitive: z.boolean().default(false),
+    // 形如 **/*.ts 的 glob，由壳用自己的实现（避免 Core 再带一份）
+    glob: z.string().optional(),
+    maxResults: z.number().int().min(1).max(500).default(100),
+  }),
   z.object({ op: z.literal('fs/previewDiff'), diff: Diff }), // 只预览不落盘
   z.object({
     op: z.literal('terminal/run'),
@@ -272,6 +290,37 @@ export const FsWriteResult = z.object({
 })
 export type FsWriteResult = z.infer<typeof FsWriteResult>
 
+export const FsListEntry = z.object({
+  path: z.string(),
+  isDirectory: z.boolean(),
+  size: z.number().int().optional(),
+})
+export type FsListEntry = z.infer<typeof FsListEntry>
+
+export const FsListResult = z.object({
+  entries: z.array(FsListEntry),
+  truncated: z.boolean(),
+  /** 被忽略的隐藏项数量：让 Agent 知道"这里还有东西"，不必反复试探 */
+  hiddenSkipped: z.number().int().default(0),
+})
+export type FsListResult = z.infer<typeof FsListResult>
+
+export const FsSearchMatch = z.object({
+  path: z.string(),
+  /** 1-based，与 IDE 的跳转行号一致 */
+  line: z.number().int(),
+  column: z.number().int(),
+  preview: z.string(),
+})
+export type FsSearchMatch = z.infer<typeof FsSearchMatch>
+
+export const FsSearchResult = z.object({
+  matches: z.array(FsSearchMatch),
+  truncated: z.boolean(),
+  filesScanned: z.number().int(),
+})
+export type FsSearchResult = z.infer<typeof FsSearchResult>
+
 export const TerminalResult = z.object({
   exitCode: z.number().int().nullable(),
   stdout: z.string(),
@@ -281,6 +330,49 @@ export const TerminalResult = z.object({
   interactiveDetected: z.boolean().default(false),
 })
 export type TerminalResult = z.infer<typeof TerminalResult>
+
+// ─────────────────────────────────────────────────────────────
+// 5.1 工具（M1 · 只读工具先落地）
+//
+// 工具名与参数 schema 是 Core 与模型之间的契约，但**风险等级属于产品规则**：
+// 同一个 `read_file` 在不同产品里风险不同，所以 risk 由 Core 的工具目录给出，
+// 壳只负责把它展示出来并让用户决定。
+// ─────────────────────────────────────────────────────────────
+
+export const ToolName = z.enum(['read_file', 'list_dir', 'search_files'])
+export type ToolName = z.infer<typeof ToolName>
+
+export const ToolSpec = z.object({
+  name: ToolName,
+  description: z.string(),
+  risk: Risk,
+  /** 交给模型的 JSON Schema（function calling 的 parameters） */
+  params: z.record(z.string(), z.unknown()),
+})
+export type ToolSpec = z.infer<typeof ToolSpec>
+
+/** 工具参数：与 ToolSpec.params 一一对应，Core 侧用它们做入参校验 */
+export const ReadFileArgs = z.object({
+  path: z.string().min(1),
+  /** 1-based 起始行；缺省读全文（受 Core 截断策略约束） */
+  startLine: z.number().int().min(1).optional(),
+  endLine: z.number().int().min(1).optional(),
+})
+export type ReadFileArgs = z.infer<typeof ReadFileArgs>
+
+export const ListDirArgs = z.object({
+  path: z.string().default('.'),
+  depth: z.number().int().min(1).max(3).default(1),
+})
+export type ListDirArgs = z.infer<typeof ListDirArgs>
+
+export const SearchFilesArgs = z.object({
+  query: z.string().min(1),
+  isRegex: z.boolean().default(false),
+  caseSensitive: z.boolean().default(false),
+  glob: z.string().optional(),
+})
+export type SearchFilesArgs = z.infer<typeof SearchFilesArgs>
 
 // ─────────────────────────────────────────────────────────────
 // 6. 流式事件（Core → 壳 通知）

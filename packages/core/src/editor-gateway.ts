@@ -11,7 +11,9 @@ import {
   Methods,
   RpcErrorCodes,
   type EditorOp,
+  type FsListResult,
   type FsReadResult,
+  type FsSearchResult,
   type FsStatResult,
   type FsWriteResult,
   type TerminalResult,
@@ -37,6 +39,32 @@ export class EditorGateway {
     eol: '\n' | '\r\n'
   }): Promise<FsWriteResult> {
     return (await this.invoke({ op: 'fs/write', ...input })) as FsWriteResult
+  }
+
+  async fsList(input: {
+    path: string
+    depth: number
+    limit: number
+    includeHidden: boolean
+  }): Promise<FsListResult> {
+    return (await this.invoke({ op: 'fs/list', ...input })) as FsListResult
+  }
+
+  async fsSearch(input: {
+    query: string
+    isRegex: boolean
+    caseSensitive: boolean
+    glob?: string
+    maxResults: number
+  }): Promise<FsSearchResult> {
+    return (await this.invoke({
+      op: 'fs/search',
+      query: input.query,
+      isRegex: input.isRegex,
+      caseSensitive: input.caseSensitive,
+      ...(input.glob === undefined ? {} : { glob: input.glob }),
+      maxResults: input.maxResults,
+    })) as FsSearchResult
   }
 
   async terminalRun(input: {

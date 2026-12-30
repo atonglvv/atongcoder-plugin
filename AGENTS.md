@@ -86,7 +86,10 @@ Gradle 跑不动时（沙箱/网络受限）：`scripts/check-kotlin.sh` 用 IDE
 | `request/editor`: JetBrains `fs/write` `terminal/run` | ❌ 返回 `-32001`（**刻意**：需 PSI 才能进 undo 栈） |
 | JetBrains 侧 provider 配置 | ✅ 设置页（端点/模型）+ 钥匙串（API Key）+ 握手后下发；**未在真机上点过**，逻辑有 `pnpm check:jb` 守着 |
 | 模型调用 | ✅ OpenAI 兼容（DeepSeek 为默认目录项）；真密钥往返未验证 |
-| Agent 循环 / 工具层 / checkpoint / 索引 | ❌ 完全没有 |
+| 工具层（Core 内） | ⚠️ 只读三件套 `read_file` `list_dir` `search_files` + 权限引擎已实现且有测试，但**未接进 turn 循环**，见 [`docs/as-built/tools-and-permissions.md`](docs/as-built/tools-and-permissions.md) |
+| `request/editor`: `fs/list` `fs/search` | ❌ 两端壳都未实现 |
+| `request/permission` 往返 / 审批 UI | ❌ 未实现（Core 侧 `gateToolCall` 无通道时失败关闭） |
+| Agent 循环 / checkpoint / 索引 | ❌ 完全没有 |
 
 **写代码前先确认真实状态**，别基于"应该有"的假设扩展。协议里定义了 ≠ Core 注册了。
 
@@ -101,7 +104,14 @@ Gradle 跑不动时（沙箱/网络受限）：`scripts/check-kotlin.sh` 用 IDE
 
 ### 加一个工具（M1 起）
 工具执行必须在 Core，但副作用必须经 `EditorGateway` → `request/editor` → 壳。
-工具调用要发 `toolCall` 事件，走 7 态状态机。
+工具调用要发 `toolCall` 事件，走 7 态状态机。落地清单：
+
+1. `packages/protocol/src/index.ts`：加 `EditorOp` 分支（若需要新原语）+ 工具入参 schema
+2. `packages/core/src/tools.ts`：`TOOL_CATALOG` 加 spec（risk 的唯一来源）、`parseArgs`、`execute`
+3. `packages/core/src/editor-gateway.ts`：加反向调用封装
+4. **两端壳实现该 op**——否则真机一调用就是 `-32001`
+5. 测试：`test/tools.test.ts` 至少覆盖"deny 时不发 IPC"；需要审批的工具用 `gateToolCall` 直接测
+6. 更新 `docs/as-built/tools-and-permissions.md` 与 CHANGELOG
 
 ### 改 CI
 - 产物名**唯一来源**是 `pack.ts` 的 `TARGETS`（形如 `vibecoding-core-win32-x64.exe`）

@@ -7,11 +7,26 @@
 
 ## [Unreleased]
 
-### 计划中（M1）
+### 新增（M1 第一刀：只读工具层 + 权限引擎）
 
-- 工具层：`read_file` / `write_file` / `list_dir` / `run_command`，全部经 `request/editor`
-- 权限审批 UI 两端落地（`destructive` 必问已在协议层硬编码）
+- **协议**：`EditorOp` 新增 `fs/list`、`fs/search`；新增 `FsListResult` / `FsSearchResult`、
+  `ToolName` / `ToolSpec`、`ReadFileArgs` / `ListDirArgs` / `SearchFilesArgs`
+- **Core 权限引擎**（`packages/core/src/permission.ts`）：路径逃逸、`.git` 写入、
+  终端命令黑名单、敏感文件询问、`destructive` 必问、`plan|act|yolo` 模式、本轮批量放行
+- **Core 工具层**（`packages/core/src/tools.ts`）：`read_file` / `list_dir` / `search_files`
+  经 `request/editor` 执行；判定为 deny 时**不发任何 IPC**；无审批通道时**失败关闭**
+- 测试：权限 30 例 + 工具 11 例，全部用假壳跑，不需要模型和 API key
+
+> 注意：上面这些**还没接进 turn 循环**，两端壳也还没实现 `fs/list` / `fs/search`，
+> 所以"Agent 自己读代码"这条链路目前还跑不通。详见
+> [`docs/as-built/tools-and-permissions.md`](docs/as-built/tools-and-permissions.md)。
+
+### 计划中（M1 剩余）
+
+- 写类工具 `write_file`（diff 预览 + `baseVersion` 乐观锁 + checkpoint）
+- `request/permission` 往返与两端审批 UI（单次 / 本轮批量 / 改参数）
 - Checkpoint 与回滚（shadow git dir）
+- Agent 循环 v1 + 诊断反馈闭环
 
 ## [0.1.0] - 2026-12-29 **未发布**
 

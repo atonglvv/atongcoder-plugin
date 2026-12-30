@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { FrameDecoder, FrameError, encodeFrame, MAX_FRAME_BYTES } from './framing.js'
+import { EditorOp, ReadFileArgs, SearchFilesArgs, ToolSpec } from './index.js'
 
 describe('帧编解码', () => {
   it('单帧往返', () => {
@@ -59,5 +60,32 @@ describe('帧编解码', () => {
     expect(d.pending).toBe(5)
     expect(d.push(bytes.subarray(5))).toEqual([{ id: 7 }])
     expect(d.pending).toBe(0)
+  })
+})
+describe('新增只读编辑器 op（M1 · 工具层）', () => {
+  it('fs/list 的深度与数量有默认值，且不会接受越界深度', () => {
+    const ok = EditorOp.parse({ op: 'fs/list', path: 'src' })
+    expect(ok).toMatchObject({ op: 'fs/list', path: 'src', depth: 1, limit: 200, includeHidden: false })
+    expect(EditorOp.safeParse({ op: 'fs/list', path: 'src', depth: 9 }).success).toBe(false)
+  })
+
+  it('fs/search 默认按字面量、不区分大小写', () => {
+    const parsed = EditorOp.parse({ op: 'fs/search', query: 'TODO' })
+    expect(parsed).toMatchObject({ isRegex: false, caseSensitive: false, maxResults: 100 })
+    expect(EditorOp.safeParse({ op: 'fs/search', query: '' }).success).toBe(false)
+  })
+
+  it('工具目录里的 risk 只能是协议定义的等级', () => {
+    const specs = [
+      { name: 'read_file', description: '读文件', risk: 'read', params: { type: 'object' } },
+      { name: 'list_dir', description: '列目录', risk: 'read', params: { type: 'object' } },
+      { name: 'search_files', description: '检索', risk: 'read', params: { type: 'object' } },
+    ] as const
+    for (const spec of specs) {
+      expect(ToolSpec.safeParse(spec).success).toBe(true)
+    }
+    expect(
+      ToolSpec.safeParse({ name: 'read_file', description: 'x', risk: 'harmless', params: {} }).success,
+    ).toBe(false)
   })
 })

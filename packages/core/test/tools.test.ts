@@ -1,0 +1,274 @@
+// 工具层测试：重点不是"读得到文件"，而是三件安全性质：
+//   ① 被权限拒绝时，**一次 IPC 都不发**（权限不是 UI 装饰）
+//   ② 没有审批通道时失败关闭（宁可卡住也不默默放行）
+//   ③ 用户在审批里改了参数，改后的参数要重新过路径检查
+
+import { describe, expect, it, vi } from 'vitest'
+import type { PermissionDecision, PermissionRequest } from '@vibecoding/protocol'
+
+import { EditorGateway } from '../src/editor-gateway.js'
+import { PermissionEngine } from '../src/permission.js'
+import { ToolLayer, gateToolCall } from '../src/tools.js'
+import type { Peer } from '../src/rpc.js'
+
+const ROOT = '/repo'
+
+/** 记录 IPC 的假壳：任何一次 request/editor 都会被记账 */
+function fakeShell(handlers: Record<string, (params: any) => unknown> = {}) {
+  const calls: Array<{ method: string; params: any }> = []
+  const peer = {
+    async call(method: string, params: any): Promise<unknown> {
+      calls.push({ method, params })
+      const op = params?.op as string | undefined
+      const handler = op ? handlers[op] : undefined
+      if (handler) return handler(params)
+      if (op === 'fs/read') {
+        return {
+          text: 'line one\nline two\nline three',
+          version: 'v1',
+          eol: '\n',
+          fromBuffer: true,
+          truncated: false,
+        }
+      }
+      if (op === 'fs/list') {
+        return { entries: [{ path: 'src/a.ts', isDirectory: false }], truncated: false, hiddenSkipped: 0 }
+      }
+      if (op === 'fs/search') {
+        return {
+          matches: [{ path: 'src/a.ts', line: 1, column: 1, preview: 'const a = 1' }],
+          truncated: false,
+          filesScanned: 1,
+        }
+      }
+      throw new Error(`未预期的 op: ${String(op)}`)
+    },
+  }
+  return { peer: peer as unknown as Peer, calls }
+}
+
+function layer(mode: 'plan' | 'act' | 'yolo' = 'act', approver?: unknown) {
+  const shell = fakeShell()
+  const permission = new PermissionEngine({ workspaceRoots: [ROOT], mode })
+  const tools = new ToolLayer(
+    new EditorGateway(shell.peer),
+    permission,
+    approver as never,
+  )
+  return { tools, shell, permission }
+}
+
+describe('ToolLayer：只读工具', () => {
+  it('read_file 走壳的 fs/read，并要求未保存 buffer', async () => {
+    const { tools, shell } = layer()
+    const out = await tools.invoke({
+      tool: 'read_file',
+      args: { path: 'src/a.ts' },
+      turnId: 't1',
+      callId: 'c1',
+    })
+    expect(out.status).toBe('done')
+    expect(shell.calls).toHaveLength(1)
+    expect(shell.calls[0].params).toMatchObject({ op: 'fs/read', path: 'src/a.ts', prefer: 'buffer' })
+  })
+
+  it('read_file 按行切块并带行号', async () => {
+    const { tools } = layer()
+    const out = await tools.invoke({
+      tool: 'read_file',
+      args: { path: 'src/a.ts', startLine: 2, endLine: 2 },
+      turnId: 't1',
+      callId: 'c1',
+    })
+    const result = (out as { result: { text: string } }).result
+    expect(result.text).toBe('2\tline two')
+  })
+
+  it('list_dir / search_files 也经壳，不自带 fs', async () => {
+    const { tools, shell } = layer()
+    await tools.invoke({ tool: 'list_dir', args: { path: 'src' }, turnId: 't1', callId: 'c1' })
+    await tools.invoke({
+      tool: 'search_files',
+      args: { query: 'const' },
+      turnId: 't1',
+      callId: 'c2',
+    })
+    expect(shell.calls.map((c) => c.params.op)).toEqual(['fs/list', 'fs/search'])
+  })
+
+  it('参数不合法时不发 IPC', async () => {
+    const { tools, shell } = layer()
+    const out = await tools.invoke({
+      tool: 'search_files',
+      args: { query: '' }, // query 至少 1 个字符
+      turnId: 't1',
+      callId: 'c1',
+    })
+    expect(out.status).toBe('failed')
+    expect(shell.calls).toHaveLength(0)
+  })
+})
+
+describe('ToolLayer：权限是物理闸门，不是 UI 装饰', () => {
+  it('路径逃逸被拒时，一次 IPC 都不发', async () => {
+    const { tools, shell } = layer('yolo')
+    const out = await tools.invoke({
+      tool: 'read_file',
+      args: { path: '../../etc/passwd' },
+      turnId: 't1',
+      callId: 'c1',
+    })
+    expect(out.status).toBe('denied')
+    expect(shell.calls).toHaveLength(0)
+  })
+
+  it('没有审批通道时失败关闭，并说明原因', async () => {
+    const { permission } = layer('act')
+    const gate = await gateToolCall({
+      permission,
+      tool: 'read_file',
+      risk: 'write', // 写类操作在 act 下必须问人
+      args: { path: 'a.ts' },
+      turnId: 't1',
+      callId: 'c1',
+    })
+    expect(gate.kind).toBe('deny')
+    if (gate.kind === 'deny') expect(gate.reason).toContain('没有审批通道')
+  })
+})
+
+describe('gateToolCall：审批往返', () => {
+  function engine(mode: 'plan' | 'act' | 'yolo' = 'act') {
+    return new PermissionEngine({ workspaceRoots: [ROOT], mode })
+  }
+
+  it('用户同意后放行，且请求里带着 risk 与规则命中', async () => {
+    const seen: PermissionRequest[] = []
+    const approver = {
+      async approve(req: PermissionRequest): Promise<PermissionDecision> {
+        seen.push(req)
+        return { requestId: req.requestId, decision: 'approve' }
+      },
+    }
+    const gate = await gateToolCall({
+      permission: engine(),
+      approver,
+      tool: 'read_file',
+      risk: 'write',
+      args: { path: '.env' }, // 敏感目标：即使 yolo 也要问
+      turnId: 't1',
+      callId: 'c1',
+    })
+    expect(gate.kind).toBe('go')
+    expect(seen).toHaveLength(1)
+    expect(seen[0].ruleHits.some((h) => h.includes('env-file'))).toBe(true)
+  })
+
+  it('用户拒绝时不执行，理由是用户给的', async () => {
+    const approver = {
+      async approve(req: PermissionRequest): Promise<PermissionDecision> {
+        return { requestId: req.requestId, decision: 'deny', reason: '别动这个文件' }
+      },
+    }
+    const gate = await gateToolCall({
+      permission: engine(),
+      approver,
+      tool: 'read_file',
+      risk: 'write',
+      args: { path: 'a.ts' },
+      turnId: 't1',
+      callId: 'c1',
+    })
+    expect(gate).toMatchObject({ kind: 'deny', reason: '别动这个文件' })
+  })
+
+  it('「本轮都放行」只管同类操作', async () => {
+    const permission = engine()
+    const decisions: PermissionDecision['decision'][] = ['approveTurn']
+    const approver = {
+      async approve(req: PermissionRequest): Promise<PermissionDecision> {
+        const decision = decisions.shift() ?? 'deny'
+        return decision === 'deny'
+          ? { requestId: req.requestId, decision: 'deny' }
+          : decision === 'approveTurn'
+            ? { requestId: req.requestId, decision: 'approveTurn' }
+            : { requestId: req.requestId, decision: 'approve' }
+      },
+    }
+    const first = await gateToolCall({
+      permission,
+      approver,
+      tool: 'read_file',
+      risk: 'write',
+      args: { path: 'a.ts' },
+      turnId: 't1',
+      callId: 'c1',
+    })
+    expect(first.kind).toBe('go')
+    // 同类操作不再问人（approver 已被消耗光，再问就会 deny）
+    const second = await gateToolCall({
+      permission,
+      approver,
+      tool: 'read_file',
+      risk: 'write',
+      args: { path: 'b.ts' },
+      turnId: 't1',
+      callId: 'c2',
+    })
+    expect(second.kind).toBe('go')
+    // 换工具就还得问
+    const third = await gateToolCall({
+      permission,
+      approver,
+      tool: 'list_dir',
+      risk: 'write',
+      args: { path: 'c' },
+      turnId: 't1',
+      callId: 'c3',
+    })
+    expect(third.kind).toBe('deny')
+  })
+
+  it('用户在审批里改成逃逸路径 → 重新校验后拒绝', async () => {
+    const approver = {
+      async approve(req: PermissionRequest): Promise<PermissionDecision> {
+        return {
+          requestId: req.requestId,
+          decision: 'edit',
+          args: { path: '../../etc/passwd' },
+        }
+      },
+    }
+    const gate = await gateToolCall({
+      permission: engine('act'),
+      approver,
+      tool: 'read_file',
+      risk: 'write',
+      args: { path: 'a.ts' },
+      turnId: 't1',
+      callId: 'c1',
+    })
+    expect(gate.kind).toBe('deny')
+    if (gate.kind === 'deny') expect(gate.ruleHits).toContain('path-escape')
+  })
+
+  it('反复修改参数超过上限就放弃（防审批死循环）', async () => {
+    // 每次都改成一个"合法但仍需审批"的参数：不设上限就会无限问人
+    const approve = vi.fn(async (req: PermissionRequest): Promise<PermissionDecision> => ({
+      requestId: req.requestId,
+      decision: 'edit',
+      args: { path: `a${req.requestId.length}.ts` },
+    }))
+    const gate = await gateToolCall({
+      permission: engine('act'),
+      approver: { approve },
+      tool: 'read_file',
+      risk: 'write',
+      args: { path: 'a.ts' },
+      turnId: 't1',
+      callId: 'c1',
+    })
+    expect(gate).toMatchObject({ kind: 'deny', ruleHits: ['approval-loop'] })
+    expect(approve).toHaveBeenCalledTimes(3)
+  })
+})
