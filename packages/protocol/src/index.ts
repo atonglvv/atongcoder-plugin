@@ -340,7 +340,7 @@ export type TerminalResult = z.infer<typeof TerminalResult>
 // 壳只负责把它展示出来并让用户决定。
 // ─────────────────────────────────────────────────────────────
 
-export const ToolName = z.enum(['read_file', 'list_dir', 'search_files'])
+export const ToolName = z.enum(['read_file', 'list_dir', 'search_files', 'write_file'])
 export type ToolName = z.infer<typeof ToolName>
 
 export const ToolSpec = z.object({
@@ -374,6 +374,15 @@ export const SearchFilesArgs = z.object({
   glob: z.string().optional(),
 })
 export type SearchFilesArgs = z.infer<typeof SearchFilesArgs>
+
+export const WriteFileArgs = z.object({
+  path: z.string().min(1),
+  /** 完整的新文件内容（不是补丁）。整文件写才是可回滚、可 diff 的 */
+  content: z.string(),
+  /** 调用方读到的版本；不传则用 Core 自己刚读到的版本 */
+  baseVersion: z.string().optional(),
+})
+export type WriteFileArgs = z.infer<typeof WriteFileArgs>
 
 // ─────────────────────────────────────────────────────────────
 // 6. 流式事件（Core → 壳 通知）

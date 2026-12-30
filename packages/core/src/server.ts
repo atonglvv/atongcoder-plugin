@@ -455,32 +455,27 @@ export class AgentServer {
             continue
           }
 
-          this.emit({
-            type: 'toolCall',
-            turnId,
-            callId: call.id,
-            tool: call.name,
-            argsPreview: previewArgs(args),
-            risk,
-            status: 'running',
-          })
+          // 状态必须按真实时序推进：等人批准时不能先显示"执行中"
+          const emitStatus = (status: 'awaitingApproval' | 'approved' | 'running'): void => {
+            this.emit({
+              type: 'toolCall',
+              turnId,
+              callId: call.id,
+              tool: call.name,
+              argsPreview: previewArgs(args),
+              risk,
+              status,
+            })
+          }
 
           const outcome = await tools.invoke({
             tool: call.name,
             args,
             turnId,
             callId: call.id,
-            onAsk: () => {
-              this.emit({
-                type: 'toolCall',
-                turnId,
-                callId: call.id,
-                tool: call.name,
-                argsPreview: previewArgs(args),
-                risk,
-                status: 'awaitingApproval',
-              })
-            },
+            onAsk: () => emitStatus('awaitingApproval'),
+            onApproved: () => emitStatus('approved'),
+            onStart: () => emitStatus('running'),
           })
 
           this.emitToolOutcome(turnId, call.id, call.name, outcome, startedAt, args)

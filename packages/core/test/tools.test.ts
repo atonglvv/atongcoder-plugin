@@ -8,7 +8,7 @@ import type { PermissionDecision, PermissionRequest } from '@vibecoding/protocol
 
 import { EditorGateway } from '../src/editor-gateway.js'
 import { PermissionEngine } from '../src/permission.js'
-import { ToolLayer, gateToolCall } from '../src/tools.js'
+import { ToolLayer, diffStats, gateToolCall } from '../src/tools.js'
 import type { Peer } from '../src/rpc.js'
 
 const ROOT = '/repo'
@@ -270,5 +270,215 @@ describe('gateToolCall：审批往返', () => {
     })
     expect(gate).toMatchObject({ kind: 'deny', ruleHits: ['approval-loop'] })
     expect(approve).toHaveBeenCalledTimes(3)
+  })
+})
+
+// ─────────────────────────────────────────────────────────────────────────────
+// write_file：会改用户文件的工具。这里测的不是"能不能写"，而是四条护栏：
+//   ① 审批里必须带着 diff（看不见改动就是盲签）
+//   ② 落盘必须带 baseVersion（别人的改动不能被静默覆盖）
+//   ③ 冲突要失败退出，而不是强行写
+//   ④ plan 模式根本不该问人，直接拒
+// ─────────────────────────────────────────────────────────────────────────────
+
+interface WriteShell {
+  exists?: boolean
+  isDirectory?: boolean
+  text?: string
+  version?: string
+  conflict?: boolean
+}
+
+function writeShell(opts: WriteShell = {}) {
+  const calls: Array<{ method: string; params: any }> = []
+  const peer = {
+    async call(method: string, params: any): Promise<unknown> {
+      calls.push({ method, params })
+      switch (params?.op) {
+        case 'fs/stat':
+          return {
+            exists: opts.exists ?? true,
+            isFile: !(opts.isDirectory ?? false),
+            isDirectory: opts.isDirectory ?? false,
+            version: opts.version ?? 'v1',
+          }
+        case 'fs/read':
+          return {
+            text: opts.text ?? 'line one\nline two',
+            version: opts.version ?? 'v1',
+            eol: '\r\n',
+            fromBuffer: true,
+            truncated: false,
+          }
+        case 'fs/write':
+          return opts.conflict
+            ? { ok: false, newVersion: 'v2-disk', appliedVia: 'fs', conflict: true }
+            : { ok: true, newVersion: 'v9', appliedVia: 'workspaceEdit' }
+        default:
+          throw new Error(`未预期的 op: ${String(params?.op)}`)
+      }
+    },
+  }
+  return { peer: peer as unknown as Peer, calls }
+}
+
+function writeLayer(
+  opts: WriteShell,
+  mode: 'plan' | 'act' | 'yolo',
+  decision: (req: PermissionRequest) => PermissionDecision,
+) {
+  const shell = writeShell(opts)
+  const requests: PermissionRequest[] = []
+  const approver = {
+    async approve(req: PermissionRequest): Promise<PermissionDecision> {
+      requests.push(req)
+      return decision(req)
+    },
+  }
+  const permission = new PermissionEngine({ workspaceRoots: [ROOT], mode })
+  const tools = new ToolLayer(new EditorGateway(shell.peer), permission, approver)
+  return { tools, shell, requests }
+}
+
+const approve = (req: PermissionRequest): PermissionDecision => ({
+  requestId: req.requestId,
+  decision: 'approve',
+})
+
+describe('write_file：diff 先给人看，再谈落盘', () => {
+  it('审批请求里带着 diff（全文 + 行数统计），批准后用读到的版本落盘', async () => {
+    const { tools, shell, requests } = writeLayer({ text: 'a\nb', version: 'v1' }, 'act', approve)
+    const out = await tools.invoke({
+      tool: 'write_file',
+      args: { path: 'src/a.ts', content: 'a\nB\nc' },
+      turnId: 't1',
+      callId: 'c1',
+    })
+
+    expect(out.status).toBe('done')
+    expect(requests).toHaveLength(1)
+    expect(requests[0].diff).toMatchObject({
+      path: 'src/a.ts',
+      before: 'a\nb',
+      after: 'a\nB\nc',
+      baseVersion: 'v1',
+      stats: { added: 2, removed: 1 },
+    })
+
+    const write = shell.calls.find((c) => c.params.op === 'fs/write')
+    expect(write?.params).toMatchObject({
+      path: 'src/a.ts',
+      content: 'a\nB\nc',
+      baseVersion: 'v1',
+      eol: '\r\n', // 沿用原文件的换行风格，不把 CRLF 文件改脏
+    })
+  })
+
+  it('用户拒绝时绝不落盘', async () => {
+    const { tools, shell } = writeLayer({}, 'act', (req) => ({
+      requestId: req.requestId,
+      decision: 'deny',
+      reason: '这个文件别动',
+    }))
+    const out = await tools.invoke({
+      tool: 'write_file',
+      args: { path: 'src/a.ts', content: 'x' },
+      turnId: 't1',
+      callId: 'c1',
+    })
+    expect(out.status).toBe('denied')
+    expect(shell.calls.some((c) => c.params.op === 'fs/write')).toBe(false)
+  })
+
+  it('审批期间文件被改 → 失败退出，并告诉模型重新读', async () => {
+    const { tools } = writeLayer({ conflict: true }, 'act', approve)
+    const out = await tools.invoke({
+      tool: 'write_file',
+      args: { path: 'src/a.ts', content: 'x' },
+      turnId: 't1',
+      callId: 'c1',
+    })
+    expect(out.status).toBe('failed')
+    if (out.status === 'failed') {
+      expect(out.error).toContain('重新读取')
+      expect(out.error).toContain('v2-disk')
+    }
+  })
+
+  it('模型给的 baseVersion 已过期：直接失败，不打扰用户也不落盘', async () => {
+    const { tools, shell, requests } = writeLayer({ version: 'v5' }, 'act', approve)
+    const out = await tools.invoke({
+      tool: 'write_file',
+      args: { path: 'src/a.ts', content: 'x', baseVersion: 'v1' },
+      turnId: 't1',
+      callId: 'c1',
+    })
+    expect(out.status).toBe('failed')
+    if (out.status === 'failed') expect(out.error).toContain('重新读取')
+    expect(requests).toHaveLength(0)
+    expect(shell.calls.some((c) => c.params.op === 'fs/write')).toBe(false)
+  })
+
+  it('新建文件：before 为空，用"缺失"版本号开锁', async () => {
+    const { tools, requests } = writeLayer({ exists: false }, 'act', approve)
+    const out = await tools.invoke({
+      tool: 'write_file',
+      args: { path: 'src/new.ts', content: 'hello\n' },
+      turnId: 't1',
+      callId: 'c1',
+    })
+    expect(out.status).toBe('done')
+    expect(requests[0].diff).toMatchObject({
+      before: '',
+      after: 'hello\n',
+      baseVersion: 'sha1:missing',
+      stats: { added: 2, removed: 0 },
+    })
+  })
+
+  it('目标其实是目录：不进入审批，直接失败', async () => {
+    const { tools, requests } = writeLayer({ isDirectory: true }, 'act', approve)
+    const out = await tools.invoke({
+      tool: 'write_file',
+      args: { path: 'src', content: 'x' },
+      turnId: 't1',
+      callId: 'c1',
+    })
+    expect(out.status).toBe('failed')
+    expect(requests).toHaveLength(0)
+  })
+
+  it('plan 模式下写操作直接拒，不会去问人', async () => {
+    const { tools, requests, shell } = writeLayer({}, 'plan', approve)
+    const out = await tools.invoke({
+      tool: 'write_file',
+      args: { path: 'src/a.ts', content: 'x' },
+      turnId: 't1',
+      callId: 'c1',
+    })
+    expect(out.status).toBe('denied')
+    expect(requests).toHaveLength(0)
+    expect(shell.calls.some((c) => c.params.op === 'fs/write')).toBe(false)
+  })
+
+  it('写进 .git/ 是硬拒（连审批都不弹）', async () => {
+    const { tools, requests } = writeLayer({}, 'yolo', approve)
+    const out = await tools.invoke({
+      tool: 'write_file',
+      args: { path: '.git/config', content: 'x' },
+      turnId: 't1',
+      callId: 'c1',
+    })
+    expect(out.status).toBe('denied')
+    expect(requests).toHaveLength(0)
+  })
+})
+
+describe('diffStats', () => {
+  it('按公共前后缀裁剪，得出增删行数', () => {
+    expect(diffStats('a\nb\nc', 'a\nB\nc')).toEqual({ added: 1, removed: 1 })
+    expect(diffStats('', 'a\nb')).toEqual({ added: 2, removed: 0 })
+    expect(diffStats('a\nb', '')).toEqual({ added: 0, removed: 2 })
+    expect(diffStats('same', 'same')).toEqual({ added: 0, removed: 0 })
   })
 })

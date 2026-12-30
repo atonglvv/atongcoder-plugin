@@ -11,8 +11,10 @@ JetBrains IDEA 与 VS Code 的**自主改代码**插件（类 Cline / Devin 的�
 共享 TypeScript Core（独立子进程、编译成单二进制）+ 两个薄壳，中间是一条自己定义的
 stdio JSON-RPC 协议。团队项目，目标是从骨架长成正式产品。
 
-**当前状态：M1 进行中。** 模型接入 + Agent 循环 + 只读工具层已接通（Core 侧被 e2e 证明）；
-还差审批 UI、`toolCall` 渲染、写类工具与 checkpoint。没有"能改代码"的能力，别对外这么说。
+**当前状态：M1 进行中。** 模型接入 + Agent 循环 + 只读工具层 + `write_file` 已接通；
+**VS Code 侧**"读 → 提议改 → 人批准 → 落盘"这条链端到端跑通（冒烟测试四轮真跑）。
+还差：JetBrains 侧审批 UI 与 `fs/write`、checkpoint / 回滚。
+所以准确说法是"**VS Code 里能改代码（每次改动都要你点同意），IDEA 里目前只能读**"。
 
 ## 2. 三条不能破的约束（破了就白做）
 
@@ -87,11 +89,13 @@ Gradle 跑不动时（沙箱/网络受限）：`scripts/check-kotlin.sh` 用 IDE
 | `request/editor`: JetBrains `fs/write` `terminal/run` | ❌ 返回 `-32001`（**刻意**：需 PSI 才能进 undo 栈） |
 | JetBrains 侧 provider 配置 | ✅ 设置页（端点/模型）+ 钥匙串（API Key）+ 握手后下发；**未在真机上点过**，逻辑有 `pnpm check:jb` 守着 |
 | 模型调用 | ✅ OpenAI 兼容（DeepSeek 为默认目录项）；真密钥往返未验证 |
-| 工具层（Core 内） | ✅ 只读三件套 `read_file` `list_dir` `search_files` + 权限引擎 + `PermissionBroker` 已接进 turn 循环，e2e 覆盖往返/未知工具/原地打转；❌ 写类工具尚无，见 [`docs/as-built/tools-and-permissions.md`](docs/as-built/tools-and-permissions.md) |
-| 审批 UI（两端壳） | ❌ 未做。VS Code 只有原生 modal 的 approve/deny；JetBrains 只读自动放行、其余直接拒。`toolCall` 事件两端都还没渲染 |
+| 工具层（Core 内） | ✅ `read_file` `list_dir` `search_files` + `write_file` + 权限引擎 + `PermissionBroker` 已接进 turn 循环；e2e 覆盖往返/未知工具/原地打转/`write_file` 审批往返与拒绝不落盘，详见 [`docs/as-built/tools-and-permissions.md`](docs/as-built/tools-and-permissions.md) |
+| 写类工具 `write_file` | ✅ 整文件覆盖 + diff 随审批请求下发 + `baseVersion` 乐观锁（审批期间被改则 conflict 失败）+ 换行风格沿用；`diffStats` 只数增删行，不做 LCS |
+| 审批 UI（VS Code） | ✅ 面板卡片：允许一次 / 本轮同类都允许（`destructive` 与强制询问不提供）/ 改参数（必须 JSON 对象，否则按拒绝）/ 拒绝；面板不可见回落原生 modal、面板关闭作废待批。**卡片 DOM 未在真机上点过**，冒烟只验证了消息与决策结果 |
+| 审批 UI（JetBrains） | ❌ 未做：`read` 自动放行、其余直接 deny，因此 **IDEA 里 `write_file` 一定被拒** |
+| `toolCall` 事件渲染 | ✅ 仅 VS Code（按 `callId` 复用一行，含状态与结果预览）；JetBrains 未渲染 |
 | `request/editor`: `fs/list` `fs/search` | ✅ 两端壳已实现（VS Code 走 `findFiles` 因而尊重 ignore 规则；JetBrains 走 `java.io.File`，**不读** `.gitignore`），逻辑各有真跑测试；Core 侧已由工具循环发出这些调用 |
 | `request/permission` 往返 | ✅ Core 侧 `PermissionBroker`（5 分钟超时；超时/非法/`requestId` 不匹配一律拒绝），壳侧两端有最小应答 |
-| 审批 UI（单次 / 本轮批量 / 改参数） | ❌ 两端都未做 |
 | Agent 循环 | ✅ v1（模型 → 工具 → 回灌，最多 12 步；步数/重复/取消三道刹车） |
 | checkpoint / 回滚 / 索引 | ❌ 完全没有 |
 
@@ -196,6 +200,7 @@ export PATH="$HOME/.local/bin:/opt/homebrew/bin:$HOME/.bun/bin:$PATH"
    **剩余**：空窗口时的提示「请先打开一个工作区文件夹」缺少操作指引（用户按不到具体动作）
 6. Windows / Linux 的包**没在真机装过**：多平台产物能打出来，但能否装、能否跑未知。
    别在文档或对外的说法里把它当"已支持"
-7. M1：provider 接入 ✅ → 工具层（只读）✅ → 权限审批 UI / 渲染（未做）→ 写类工具 + checkpoint（未做）
+7. M1：provider 接入 ✅ → 工具层（只读）✅ → VS Code 审批 UI + 渲染 ✅ → 写类工具 `write_file`
+   ✅（VS Code 端到端可用）→ **JetBrains 审批 UI + `fs/write`（未做）** → checkpoint / 回滚（未做）
 
 细化现状见 [`docs/vibecoding-plan/02-路线图.md`](docs/vibecoding-plan/02-路线图.md) 的「实际进度」表。

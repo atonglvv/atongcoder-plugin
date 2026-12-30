@@ -491,6 +491,7 @@ describe('Core 端到端', () => {
       expect(second.tools?.map((t) => t.function.name)).toEqual([
         'read_file',
         'list_dir',
+        'write_file',
         'search_files',
       ])
       const assistantMsg = second.messages.find((m) => Array.isArray(m['tool_calls']))
@@ -498,6 +499,188 @@ describe('Core 端到端', () => {
       const toolMsg = second.messages.find((m) => m['role'] === 'tool')
       expect(toolMsg?.['tool_call_id']).toBe('call_1')
       expect(String(toolMsg?.['content'])).toContain('packages/core/src')
+    } finally {
+      await model.close()
+    }
+  })
+
+  it('写文件要过审批：diff 先到人眼前，批准后才落盘（乐观锁带着读到的版本）', async () => {
+    const model = await startScriptedModel([
+      toolCallDeltas(
+        'call_w',
+        'write_file',
+        JSON.stringify({ path: 'packages/core/e2e-tmp.ts', content: 'export const x = 1\n' }),
+      ),
+      [{ content: '已经改好了' }],
+    ])
+    try {
+      const c = makeClient()
+      await c.request(Methods.initialize, INIT_PARAMS)
+      await c.request(Methods.providerConfigure, {
+        provider: 'openai-compatible',
+        baseUrl: model.url,
+        apiKey: 'sk-e2e-test',
+        model: 'mock-coder',
+      })
+      const created = await c.request(Methods.sessionCreate, {})
+      const sessionId = (created['result'] as Json)['sessionId'] as string
+
+      const promptPromise = c.request(Methods.sessionPrompt, { sessionId, text: '把这个文件改一下' })
+
+      // ① 先问壳文件是否存在（写之前必须知道是新建还是修改）
+      const statReq = await c.expectMessage(
+        (m) => m['method'] === Methods.requestEditor && (m['params'] as Json)['op'] === 'fs/stat',
+        'fs/stat',
+      )
+      expect(String((statReq['params'] as Json)['path'])).toContain('e2e-tmp.ts')
+      c.respond(statReq['id'], {
+        exists: true,
+        isFile: true,
+        isDirectory: false,
+        version: 'v1',
+      })
+
+      // ② 再读现状（算 diff 用）
+      const readReq = await c.expectMessage(
+        (m) => m['method'] === Methods.requestEditor && (m['params'] as Json)['op'] === 'fs/read',
+        'fs/read',
+      )
+      c.respond(readReq['id'], {
+        text: 'export const x = 0\n',
+        version: 'v1',
+        eol: '\n',
+        fromBuffer: true,
+        truncated: false,
+      })
+
+      // ③ 然后是审批：请求里必须带着 diff，否则用户等于盲签
+      const permReq = await c.expectMessage(
+        (m) => m['method'] === Methods.requestPermission,
+        '审批请求',
+      )
+      const perm = permReq['params'] as Json
+      expect(perm['tool']).toBe('write_file')
+      expect(perm['risk']).toBe('write')
+      const diff = perm['diff'] as Json
+      expect(diff['before']).toBe('export const x = 0\n')
+      expect(diff['after']).toBe('export const x = 1\n')
+      expect(diff['baseVersion']).toBe('v1')
+      expect(diff['stats']).toEqual({ added: 1, removed: 1 })
+
+      // 用户还没点之前，UI 该看到"等你批准"
+      const statuses = c.events().filter((e) => e['type'] === 'toolCall').map((e) => String(e['status']))
+      expect(statuses).toContain('awaitingApproval')
+
+      c.respond(permReq['id'], { requestId: perm['requestId'], decision: 'approve' })
+
+      // ④ 落盘：版本号必须是刚读到的那个，换行风格也要带上
+      const writeReq = await c.expectMessage(
+        (m) => m['method'] === Methods.requestEditor && (m['params'] as Json)['op'] === 'fs/write',
+        'fs/write',
+      )
+      const writeParams = writeReq['params'] as Json
+      expect(writeParams['baseVersion']).toBe('v1')
+      expect(writeParams['content']).toBe('export const x = 1\n')
+      expect(writeParams['eol']).toBe('\n')
+      c.respond(writeReq['id'], { ok: true, newVersion: 'v2', appliedVia: 'workspaceEdit' })
+
+      await promptPromise
+      const end = await c.expectMessage(
+        (m) => m['params'] != null && (m['params'] as Json)['type'] === 'turnEnd',
+        'turnEnd',
+      )
+      expect((end['params'] as Json)['stopReason']).toBe('endTurn')
+      expect(
+        c
+          .events()
+          .filter((e) => e['type'] === 'toolCall')
+          .map((e) => String(e['status'])),
+      ).toContain('done')
+
+      // 模型也该知道"写成功了"以及新版本号
+      const lastBody = JSON.parse(model.requests.at(-1)!.body) as {
+        tools?: Array<{ function: { name: string } }>
+        messages: Array<Record<string, unknown>>
+      }
+      expect(lastBody.tools?.map((t) => t.function.name)).toContain('write_file')
+      const toolMsg = lastBody.messages.find((m) => m['role'] === 'tool')
+      expect(String(toolMsg?.['content'])).toContain('"newVersion":"v2"')
+      expect(String(toolMsg?.['content'])).toContain('workspaceEdit')
+    } finally {
+      await model.close()
+    }
+  })
+
+  it('用户拒绝写文件：不落盘，模型收到的是"被拒绝"而不是"写成功"', async () => {
+    const model = await startScriptedModel([
+      toolCallDeltas(
+        'call_d',
+        'write_file',
+        JSON.stringify({ path: 'packages/core/e2e-tmp.ts', content: 'boom\n' }),
+      ),
+      [{ content: '那我不改了' }],
+    ])
+    try {
+      const c = makeClient()
+      await c.request(Methods.initialize, INIT_PARAMS)
+      await c.request(Methods.providerConfigure, {
+        provider: 'openai-compatible',
+        baseUrl: model.url,
+        apiKey: 'sk-e2e-test',
+        model: 'mock-coder',
+      })
+      const created = await c.request(Methods.sessionCreate, {})
+      const sessionId = (created['result'] as Json)['sessionId'] as string
+
+      const promptPromise = c.request(Methods.sessionPrompt, { sessionId, text: '改吧' })
+
+      const statReq = await c.expectMessage(
+        (m) => m['method'] === Methods.requestEditor && (m['params'] as Json)['op'] === 'fs/stat',
+        'fs/stat',
+      )
+      c.respond(statReq['id'], { exists: true, isFile: true, isDirectory: false, version: 'v1' })
+      const readReq = await c.expectMessage(
+        (m) => m['method'] === Methods.requestEditor && (m['params'] as Json)['op'] === 'fs/read',
+        'fs/read',
+      )
+      c.respond(readReq['id'], {
+        text: 'old\n',
+        version: 'v1',
+        eol: '\n',
+        fromBuffer: true,
+        truncated: false,
+      })
+      const permReq = await c.expectMessage(
+        (m) => m['method'] === Methods.requestPermission,
+        '审批请求',
+      )
+      const perm = permReq['params'] as Json
+      c.respond(permReq['id'], {
+        requestId: perm['requestId'],
+        decision: 'deny',
+        reason: '用户按了拒绝',
+      })
+
+      await promptPromise
+      const end = await c.expectMessage(
+        (m) => m['params'] != null && (m['params'] as Json)['type'] === 'turnEnd',
+        'turnEnd',
+      )
+      expect((end['params'] as Json)['stopReason']).toBe('endTurn')
+
+      // 全程没有一次 fs/write：拒绝不是"写完了再说没写"
+      const editorOps = (c as unknown as { inbox: Json[] }).inbox
+        .filter((m) => m['method'] === Methods.requestEditor)
+        .map((m) => String((m['params'] as Json)['op']))
+      expect(editorOps).not.toContain('fs/write')
+
+      const toolMsg = (JSON.parse(model.requests.at(-1)!.body) as {
+        messages: Array<Record<string, unknown>>
+      }).messages.find((m) => m['role'] === 'tool')
+      expect(String(toolMsg?.['content'])).toContain('拒绝')
+
+      const denied = c.events().find((e) => e['type'] === 'toolCall' && e['status'] === 'denied')
+      expect(denied?.['tool']).toBe('write_file')
     } finally {
       await model.close()
     }

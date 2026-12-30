@@ -11,6 +11,8 @@ import {
   ListDirArgs,
   ReadFileArgs,
   SearchFilesArgs,
+  WriteFileArgs,
+  type Diff,
   type PermissionDecision,
   type PermissionRequest,
   type Risk,
@@ -52,6 +54,22 @@ export const TOOL_CATALOG: readonly ToolSpec[] = [
     },
   },
   {
+    name: 'write_file',
+    description:
+      '写入工作区内的一个文本文件（整文件覆盖）。必须先读过该文件；写入前后会计算 diff 交给用户审批，' +
+      '磁盘内容在期间被改动则拒绝覆盖。',
+    risk: 'write',
+    params: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: '相对于工作区根的路径' },
+        content: { type: 'string', description: '新的完整文件内容' },
+        baseVersion: { type: 'string', description: '可选：你读到的版本号，用于防止覆盖别人的改动' },
+      },
+      required: ['path', 'content'],
+    },
+  },
+  {
     name: 'search_files',
     description: '在工作区内做全文检索（字面量或正则），返回命中的文件、行号与该行内容。',
     risk: 'read',
@@ -72,6 +90,7 @@ const RISK_BY_TOOL: Record<ToolName, Risk> = {
   read_file: 'read',
   list_dir: 'read',
   search_files: 'read',
+  write_file: 'write',
 }
 
 export type ToolOutcome =
@@ -91,6 +110,10 @@ export interface ToolInvocation {
   callId: string
   /** 即将弹审批时通知上层（UI 由 toolCall 事件驱动，需要知道现在是"等人"还是"在跑"） */
   onAsk?: () => void
+  /** 审批真的过了（没问人的调用不会触发），用于 UI 打出"已批准" */
+  onApproved?: () => void
+  /** 真正开始执行的那一刻——放在审批之后，避免 UI 先显示"执行中"再显示"等你批准" */
+  onStart?: () => void
 }
 
 /** 预览文本要短：它会进 toolCall 事件与 UI，也会进下一轮上下文 */
@@ -101,6 +124,29 @@ function preview(text: string): string {
   return oneLine.length <= MAX_PREVIEW ? oneLine : `${oneLine.slice(0, MAX_PREVIEW)}…`
 }
 
+/**
+ * diff 的行数统计。
+ *
+ * 这里刻意不做 LCS：Core 不引入 diff 库，代价是"增删行数"比较粗。
+ * 它只用于让人一眼看出改动规模，**不是**补丁的权威表示——
+ * 权威内容是 `before` / `after` 全文，壳用它们渲染真正的 diff。
+ */
+export function diffStats(before: string, after: string): { added: number; removed: number } {
+  const a = before === '' ? [] : before.split('\n')
+  const b = after === '' ? [] : after.split('\n')
+  let head = 0
+  while (head < a.length && head < b.length && a[head] === b[head]) head++
+  let tail = 0
+  while (
+    tail < a.length - head &&
+    tail < b.length - head &&
+    a[a.length - 1 - tail] === b[b.length - 1 - tail]
+  ) {
+    tail++
+  }
+  return { added: b.length - head - tail, removed: a.length - head - tail }
+}
+
 function parseArgs(tool: ToolName, args: Record<string, unknown>): Record<string, unknown> {
   switch (tool) {
     case 'read_file':
@@ -109,6 +155,8 @@ function parseArgs(tool: ToolName, args: Record<string, unknown>): Record<string
       return ListDirArgs.parse(args)
     case 'search_files':
       return SearchFilesArgs.parse(args)
+    case 'write_file':
+      return WriteFileArgs.parse(args)
   }
 }
 
@@ -138,7 +186,19 @@ export class ToolLayer {
       }
     }
 
-    const gate = await this.gate(input, args, risk)
+    // 写类工具：先读出当前内容算 diff，连同审批请求一起给用户看。
+    // 这一步发生在"问人"之前——用户看不见要改什么，就只会在盲签。
+    let prep: WritePrep | undefined
+    if (input.tool === 'write_file') {
+      const prepared = await this.prepareWrite(args as unknown as WriteFileArgs)
+      if ('error' in prepared) {
+        return { status: 'failed', preview: '无法准备写入', error: prepared.error, risk }
+      }
+      prep = prepared
+      args = { ...args, baseVersion: prepared.baseVersion }
+    }
+
+    const gate = await this.gate(input, args, risk, prep?.diff)
     if (gate.kind === 'deny') {
       return {
         status: 'denied',
@@ -152,7 +212,8 @@ export class ToolLayer {
     args = gate.args
 
     try {
-      const result = await this.execute(input.tool, args, input.turnId)
+      input.onStart?.()
+      const result = await this.execute(input.tool, args, input.turnId, prep)
       return { status: 'done', preview: preview(describe(result)), result, risk }
     } catch (err) {
       return {
@@ -169,6 +230,7 @@ export class ToolLayer {
     input: ToolInvocation,
     args: Record<string, unknown>,
     risk: Risk,
+    diff?: Diff,
   ): Promise<GateResult> {
     return await gateToolCall({
       permission: this.permission,
@@ -179,13 +241,54 @@ export class ToolLayer {
       turnId: input.turnId,
       callId: input.callId,
       ...(input.onAsk === undefined ? {} : { onAsk: input.onAsk }),
+      ...(input.onApproved === undefined ? {} : { onApproved: input.onApproved }),
+      ...(diff === undefined ? {} : { diff }),
     })
+  }
+
+  /**
+   * 读现状 + 算 diff。
+   * 文件不存在是正常场景（新建），此时 before 为空、baseVersion 用壳的"缺失"标记；
+   * 调用方自己带了 baseVersion 且与现状不符时**直接失败**，让人重新读一遍，
+   * 而不是让"旧内容 + 新内容"生成一份谁也没看过的 diff。
+   */
+  private async prepareWrite(args: WriteFileArgs): Promise<WritePrep | { error: string }> {
+    const stat = await this.editor.fsStat(args.path)
+    if (stat.exists && stat.isDirectory) {
+      return { error: `${args.path} 是目录，write_file 只能写文件` }
+    }
+
+    let before = ''
+    let baseVersion = 'sha1:missing'
+    let eol: '\n' | '\r\n' = '\n'
+    if (stat.exists) {
+      const read = await this.editor.fsRead(args.path, 'buffer')
+      before = read.text
+      baseVersion = read.version
+      eol = read.eol
+    }
+
+    if (args.baseVersion !== undefined && args.baseVersion !== baseVersion) {
+      return {
+        error: `文件 ${args.path} 已被改动（版本 ${baseVersion}，你读到的是 ${args.baseVersion}）。请重新读取后再写`,
+      }
+    }
+
+    const diff: Diff = {
+      path: args.path,
+      before,
+      after: args.content,
+      baseVersion,
+      stats: diffStats(before, args.content),
+    }
+    return { baseVersion, eol, diff }
   }
 
   private async execute(
     tool: ToolName,
     args: Record<string, unknown>,
     _turnId: string,
+    prep?: WritePrep,
   ): Promise<unknown> {
     switch (tool) {
       case 'read_file': {
@@ -225,6 +328,29 @@ export class ToolLayer {
           maxResults: 100,
         })
       }
+      case 'write_file': {
+        const a = args as { path: string; content: string; baseVersion?: string }
+        const baseVersion = prep?.baseVersion ?? a.baseVersion ?? 'sha1:missing'
+        const written = await this.editor.fsWrite({
+          path: a.path,
+          content: a.content,
+          baseVersion,
+          eol: prep?.eol ?? '\n',
+        })
+        if (!written.ok) {
+          // 冲突不是"执行失败"那么含糊：把原因说清楚，模型才知道该重读再写
+          throw new Error(
+            `写入被拒绝：${a.path} 在审批期间被改动过（磁盘版本 ${written.newVersion}）。请重新读取后再写`,
+          )
+        }
+        return {
+          path: a.path,
+          ok: true,
+          newVersion: written.newVersion,
+          appliedVia: written.appliedVia,
+          stats: prep?.diff.stats,
+        }
+      }
     }
   }
 }
@@ -238,7 +364,19 @@ function describe(result: unknown): string {
   }
   if (Array.isArray(r.entries)) return `列出 ${r.entries.length} 个条目`
   if (Array.isArray(r.matches)) return `命中 ${r.matches.length} 处`
+  if (typeof r.newVersion === 'string' && typeof r.path === 'string') {
+    const st = r.stats as { added?: number; removed?: number } | undefined
+    const size = st ? `（+${st.added ?? 0} −${st.removed ?? 0}）` : ''
+    return `已写入 ${String(r.path)}${size}`
+  }
   return '完成'
+}
+
+/** 写类工具在执行前准备好的东西：目的是让 diff 与 baseVersion 只读一次 */
+interface WritePrep {
+  baseVersion: string
+  eol: '\n' | '\r\n'
+  diff: Diff
 }
 
 export type GateResult =
@@ -254,6 +392,10 @@ export interface GateContext {
   turnId: string
   callId: string
   onAsk?: () => void
+  /** 审批通过时回调（没问人的调用不触发） */
+  onApproved?: () => void
+  /** 写类工具的 diff：审批 UI 用它渲染"将要改什么" */
+  diff?: Diff
 }
 
 /**
@@ -297,6 +439,7 @@ export async function gateToolCall(ctx: GateContext): Promise<GateResult> {
       risk: ctx.risk,
       ruleHits: verdict.ruleHits,
       ...(verdict.forceAskReason === undefined ? {} : { forceAskReason: verdict.forceAskReason }),
+      ...(ctx.diff === undefined ? {} : { diff: ctx.diff }),
     })
 
     if (decision.decision === 'deny') {
@@ -304,6 +447,7 @@ export async function gateToolCall(ctx: GateContext): Promise<GateResult> {
     }
     if (decision.decision === 'approveTurn') {
       ctx.permission.approveForTurn(ctx.turnId, ctx.tool, ctx.risk)
+      ctx.onApproved?.()
       return { kind: 'go', args: current }
     }
     if (decision.decision === 'edit') {
@@ -311,6 +455,7 @@ export async function gateToolCall(ctx: GateContext): Promise<GateResult> {
       current = decision.args
       continue
     }
+    ctx.onApproved?.()
     return { kind: 'go', args: current }
   }
 

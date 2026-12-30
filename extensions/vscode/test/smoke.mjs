@@ -27,6 +27,37 @@ const NodeModule = require('node:module')
 // ── 本地假模型端点 ───────────────────────────────────────
 // 用真 HTTP + 真 SSE：要验证的正是"壳把 URL 交给 Core 后，Core 真的发出请求并解析流"。
 const modelRequests = []
+
+/** 每轮说不同的话，脚本化出三条路径：纯对话 / 读 / 写 */
+function replyPlan(body) {
+  // 依据"最后一条消息"判断阶段：tool 结果回来了就该收尾，否则按用户这轮的话决定要不要用工具
+  const parsed = JSON.parse(body)
+  const last = parsed.messages[parsed.messages.length - 1] ?? {}
+  const userText = parsed.messages
+    .filter((m) => m.role === 'user')
+    .map((m) => String(m.content))
+    .join(' ')
+  const wantWrite = userText.includes('改一下')
+  if (last.role === 'tool') return { text: [wantWrite ? '改好了' : '读完了'], toolCall: false }
+  if (wantWrite) {
+    return {
+      text: [],
+      toolCall: true,
+      name: 'write_file',
+      args: JSON.stringify({ path: 'src/server.ts', content: SMOKE_NEW_TEXT }),
+    }
+  }
+  if (userText.includes('读一下')) {
+    return {
+      text: [],
+      toolCall: true,
+      name: 'read_file',
+      args: JSON.stringify({ path: 'src/server.ts' }),
+    }
+  }
+  return { text: ['反向调用', '链路', '可用'], toolCall: false }
+}
+
 const mockModel = createServer((req, res) => {
   let body = ''
   req.on('data', (c) => {
@@ -34,9 +65,26 @@ const mockModel = createServer((req, res) => {
   })
   req.on('end', () => {
     modelRequests.push({ headers: req.headers, body })
+    const plan = replyPlan(body)
     res.writeHead(200, { 'content-type': 'text/event-stream' })
-    for (const part of ['反向调用', '链路', '可用']) {
+    for (const part of plan.text) {
       res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: part } }] })}\n\n`)
+    }
+    if (plan.toolCall) {
+      const call = { index: 0, id: 'call_smoke', type: 'function' }
+      // 分两片发：arguments 是分片拼起来的，一次发完测不出拼接逻辑
+      res.write(
+        `data: ${JSON.stringify({
+          choices: [{ delta: { tool_calls: [{ ...call, function: { name: plan.name, arguments: '' } }] } }],
+        })}\n\n`,
+      )
+      res.write(
+        `data: ${JSON.stringify({
+          choices: [
+            { delta: { tool_calls: [{ index: 0, function: { arguments: plan.args } }] }, finish_reason: 'tool_calls' },
+          ],
+        })}\n\n`,
+      )
     }
     res.write(
       `data: ${JSON.stringify({ choices: [], usage: { prompt_tokens: 9, completion_tokens: 3 } })}\n\n`,
@@ -47,6 +95,11 @@ const mockModel = createServer((req, res) => {
 })
 await new Promise((r) => mockModel.listen(0, '127.0.0.1', r))
 const MOCK_URL = `http://127.0.0.1:${mockModel.address().port}`
+
+const SMOKE_FILE_TEXT = 'export const answer = 42\n// smoke: 反向读取\n'
+const SMOKE_NEW_TEXT = 'export const answer = 43\n// smoke: 反向读取\n'
+/** 壳真正落盘的内容（fs/write 或 WorkspaceEdit 的最终结果都记这里） */
+const written = []
 
 // ── 记录壳的行为 ─────────────────────────────────────────
 const posted = [] // 发给 webview 的消息
@@ -102,6 +155,8 @@ const vscodeStub = {
             return Promise.resolve(true)
           },
         },
+        // 面板可见时审批才走面板卡片（否则回落到 modal，见 coreClient）
+        visible: true,
         reveal: () => {},
         onDidDispose: () => ({ dispose() {} }),
         dispose: () => {},
@@ -127,9 +182,13 @@ const vscodeStub = {
       },
     }),
     fs: {
-      stat: async () => ({ type: 2, size: 0 }),
-      readFile: async () => new Uint8Array(),
-      writeFile: async () => {},
+      // FileType.File = 1：write_file 会先 fs/stat，返回"目录"会被直接拒
+      stat: async () => ({ type: 1, size: SMOKE_FILE_TEXT.length }),
+      // read_file 工具会读这个文件：内容固定，断言才能确定
+      readFile: async () => Buffer.from(SMOKE_FILE_TEXT, 'utf8'),
+      writeFile: async (uri, bytes) => {
+        written.push({ path: String(uri), text: Buffer.from(bytes).toString('utf8') })
+      },
     },
     openTextDocument: async () => ({
       uri: { fsPath: '', toString: () => '' },
@@ -243,6 +302,129 @@ if (!sentBody.messages.some((m) => m.content.includes('M0 冒烟'))) {
   fail('用户消息没有出现在请求里')
 }
 console.log('✓ 密钥由壳注入、模型请求带着鉴权头与用户消息')
+
+// ── 第二轮：模型要工具 → 壳执行 read_file → 结果回灌 → 最终答复 ────────
+// 这条链路是"Agent 自己读代码"在壳这一侧的完整证据：Core 发请求、壳真读文件、
+// toolCall 事件转发到 webview。
+const beforeToolTurn = posted.length
+webviewMessageHandler({ type: 'prompt', text: '读一下 src/server.ts' })
+
+const toolTurnEnd = await waitFor(
+  (m) => m.kind === 'event' && m.event?.type === 'turnEnd' && posted.indexOf(m) >= beforeToolTurn,
+  '工具轮的 turnEnd',
+)
+if (toolTurnEnd.event.stopReason !== 'endTurn') {
+  fail(`工具轮期望 endTurn，实际 ${toolTurnEnd.event.stopReason}`)
+}
+console.log('✓ 工具轮正常结束（stopReason=endTurn）')
+
+const toolEvents = posted.filter(
+  (m) => m.kind === 'event' && m.event?.type === 'toolCall' && posted.indexOf(m) >= beforeToolTurn,
+)
+const statuses = toolEvents.map((m) => m.event.status)
+for (const want of ['pending', 'running', 'done']) {
+  if (!statuses.includes(want)) fail(`toolCall 事件缺少 ${want}，实际：${statuses.join(' → ')}`)
+}
+const doneEvt = toolEvents.find((m) => m.event.status === 'done').event
+if (doneEvt.tool !== 'read_file') fail(`工具名不对: ${doneEvt.tool}`)
+if (!String(doneEvt.resultPreview || '').includes('src/server.ts')) {
+  fail(`结果预览里没有文件路径: ${doneEvt.resultPreview}`)
+}
+console.log(`✓ toolCall 事件转发到 webview：${statuses.join(' → ')}，结果预览=${doneEvt.resultPreview}`)
+
+const toolTurnRequests = modelRequests.slice(1)
+const toolReqBody = JSON.parse(toolTurnRequests[0].body)
+if (!toolReqBody.tools?.some((t) => t.function.name === 'read_file')) {
+  fail('请求里没有下发 tools，模型不可能知道能读文件')
+}
+const afterBody = JSON.parse(toolTurnRequests[1].body)
+const toolMsg = afterBody.messages.find((m) => m.role === 'tool')
+if (!toolMsg) fail('回灌给模型的请求里没有 role=tool 的消息')
+if (!toolMsg.content.includes('answer = 42')) {
+  fail(`回灌的工具结果不是真实内容: ${toolMsg.content.slice(0, 200)}`)
+}
+const finalText = posted
+  .slice(beforeToolTurn)
+  .filter((m) => m.kind === 'event' && m.event?.type === 'text')
+  .map((m) => m.event.part)
+  .join('')
+if (finalText !== '读完了') fail(`工具轮最终答复不对: ${JSON.stringify(finalText)}`)
+console.log('✓ 工具结果真实回灌给模型，最终答复正常')
+
+// ── 第三轮：写文件 → 面板审批卡片 → 用户点"允许一次" → 真落盘 ──────────
+// 这是审批 UI 唯一的端到端证据：Core 要写 → 壳发 approval → 面板回 decision → 壳落盘。
+const beforeWriteTurn = posted.length
+webviewMessageHandler({ type: 'prompt', text: '改一下 src/server.ts' })
+
+const approvalMsg = await waitFor(
+  (m) => m.kind === 'approval' && posted.indexOf(m) >= beforeWriteTurn,
+  '面板审批卡片',
+)
+const req = approvalMsg.request
+if (req.tool !== 'write_file') fail(`审批请求的工具不对: ${req.tool}`)
+if (req.risk !== 'write') fail(`审批请求的风险等级不对: ${req.risk}`)
+if (!req.diff) fail('审批请求里没有 diff，用户只能盲签')
+if (req.diff.before !== SMOKE_FILE_TEXT) fail(`diff.before 不是真实旧内容: ${req.diff.before}`)
+if (req.diff.after !== SMOKE_NEW_TEXT) fail(`diff.after 不是新内容: ${req.diff.after}`)
+if (req.diff.stats.added !== 1 || req.diff.stats.removed !== 1) {
+  fail(`diff 行数统计不对: ${JSON.stringify(req.diff.stats)}`)
+}
+console.log(
+  `✓ 面板收到审批卡片：${req.tool}(${req.risk}) diff +${req.diff.stats.added} −${req.diff.stats.removed}`,
+)
+
+// 用户点「允许一次」
+webviewMessageHandler({ type: 'decision', requestId: req.requestId, decision: 'approve' })
+
+const writeEnd = await waitFor(
+  (m) => m.kind === 'event' && m.event?.type === 'turnEnd' && posted.indexOf(m) >= beforeWriteTurn,
+  '写入轮的 turnEnd',
+)
+if (writeEnd.event.stopReason !== 'endTurn') {
+  fail(`写入轮期望 endTurn，实际 ${writeEnd.event.stopReason}`)
+}
+if (written.length !== 1) fail(`期望落盘 1 次，实际 ${written.length} 次`)
+if (written[0].text !== SMOKE_NEW_TEXT) fail(`落盘内容不对: ${JSON.stringify(written[0].text)}`)
+if (!written[0].path.endsWith('src/server.ts')) fail(`落盘路径不对: ${written[0].path}`)
+console.log('✓ 审批通过后真的落盘了，内容来自模型但经过用户确认')
+
+const writeStatuses = posted
+  .slice(beforeWriteTurn)
+  .filter((m) => m.kind === 'event' && m.event?.type === 'toolCall')
+  .map((m) => m.event.status)
+for (const want of ['awaitingApproval', 'approved', 'running', 'done']) {
+  if (!writeStatuses.includes(want)) fail(`写入轮 toolCall 缺少 ${want}，实际：${writeStatuses.join(' → ')}`)
+}
+console.log(`✓ 写入轮审批状态机完整：${writeStatuses.join(' → ')}`)
+
+// ── 第四轮：同一条流水线，但用户点「拒绝」→ 一次都不落盘 ────────────────
+written.length = 0
+const beforeDenyTurn = posted.length
+webviewMessageHandler({ type: 'prompt', text: '别改一下 src/server.ts' })
+
+const denyCard = await waitFor(
+  (m) => m.kind === 'approval' && posted.indexOf(m) >= beforeDenyTurn,
+  '第二次审批卡片',
+)
+webviewMessageHandler({
+  type: 'decision',
+  requestId: denyCard.request.requestId,
+  decision: 'deny',
+})
+
+const denyEnd = await waitFor(
+  (m) => m.kind === 'event' && m.event?.type === 'turnEnd' && posted.indexOf(m) >= beforeDenyTurn,
+  '拒绝轮的 turnEnd',
+)
+if (denyEnd.event.stopReason !== 'endTurn') fail(`拒绝轮期望 endTurn，实际 ${denyEnd.event.stopReason}`)
+if (written.length !== 0) fail(`用户拒绝了却还是落盘了 ${written.length} 次`)
+const denyStatuses = posted
+  .slice(beforeDenyTurn)
+  .filter((m) => m.kind === 'event' && m.event?.type === 'toolCall')
+  .map((m) => m.event.status)
+if (!denyStatuses.includes('denied')) fail(`拒绝轮没有 denied 状态：${denyStatuses.join(' → ')}`)
+if (denyStatuses.includes('running')) fail('拒绝之后还在执行，权限闸门形同虚设')
+console.log(`✓ 用户拒绝后零落盘，状态机：${denyStatuses.join(' → ')}`)
 
 // 收尸：必须能干净退出，不留孤儿进程
 ext.deactivate()

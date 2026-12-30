@@ -15,16 +15,17 @@ export function activate(context: vscode.ExtensionContext): void {
   output = vscode.window.createOutputChannel('Vibecoding Core')
   context.subscriptions.push(output)
 
-  const panelRef: { current?: ChatPanel } = {}
-
   const coreClient = new CoreClient({
     extensionPath: context.extensionUri.fsPath,
     output,
-    onEvent: (evt) => panelRef.current?.postEvent(evt),
+    // 一律通过 ChatPanel.current 取面板：命令里缓存一份引用，面板关掉后就成了野指针
+    onEvent: (evt) => ChatPanel.current?.postEvent(evt),
     onStatus: (status, detail) => {
       output?.appendLine(`[status] ${status}${detail ? `: ${detail}` : ''}`)
-      panelRef.current?.postStatus(status, detail)
+      ChatPanel.current?.postStatus(status, detail)
     },
+    // 面板没开（或不在前台）时返回 undefined，CoreClient 会退回原生 modal
+    askPermission: async (req) => ChatPanel.current?.askApproval(req),
     onReady: async (): Promise<void> => {
       await applyProviderSettings(coreClient, context, (line) => output?.appendLine(line))
     },
@@ -33,8 +34,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
   context.subscriptions.push(
     vscode.commands.registerCommand('vibecoding.open', () => {
-      const panel = ChatPanel.createOrShow(context.extensionUri, coreClient)
-      panelRef.current = panel
+      ChatPanel.createOrShow(context.extensionUri, coreClient)
     }),
     vscode.commands.registerCommand('vibecoding.showCoreLog', () => output?.show(true)),
     // 密钥只进钥匙串，不进设置文件（设置会被同步/截图）

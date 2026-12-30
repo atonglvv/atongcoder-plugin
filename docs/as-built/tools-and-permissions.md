@@ -5,26 +5,33 @@
 
 ## 1. 一句话现状
 
-**"Agent 自己读代码"这条链在 Core 侧已经接通并被 e2e 证明**：
-模型要工具 → 权限判定 → 反向调用壳执行 → 结果回灌 → 模型给最终回答，
-两端壳也都实现了 `fs/list` / `fs/search` 与 `request/permission` 的最小版本。
+**"Agent 自己读代码、并在你批准后改代码"这条链在 VS Code 侧已端到端跑通**：
+模型要工具 → 权限判定 →（写类）算 diff → 面板审批卡片 → 反向调用壳执行 → 结果回灌 → 最终回答。
+证据是三处真跑出来的测试：Core 的 e2e（真子进程 + 真 SSE）、VS Code 壳的冒烟
+（真扩展 + 真 Core 二进制 + 假模型端点，四轮：纯对话 / 读 / 写并被批准 / 写并被拒绝）、
+以及 Core 的工具层单测。
 
-还没通的是**人看得到的那部分**：两端壳都还没有审批 UI（单次 / 本轮批量 / 改参数），
-也还没有渲染 `toolCall` 事件；写类工具（`write_file`）、checkpoint、回滚全部未做。
+JetBrains 侧仍然只有只读：`request/permission` 对 `read` 自动放行、其余直接拒绝，
+所以**在 IDEA 里 `write_file` 会被壳自己挡掉**（fail closed，安全但不完整）。
+checkpoint / 回滚仍未做。
 
 ## 2. 已经存在的代码
 
 | 位置 | 内容 |
 |---|---|
-| `packages/protocol/src/index.ts` | `EditorOp` 新增 `fs/list`、`fs/search`；`FsListResult` / `FsSearchResult`；`ToolName` / `ToolSpec`；`ReadFileArgs` / `ListDirArgs` / `SearchFilesArgs` |
+| `packages/protocol/src/index.ts` | `EditorOp` 新增 `fs/list`、`fs/search`；`FsListResult` / `FsSearchResult`；`ToolName` / `ToolSpec`；`ReadFileArgs` / `ListDirArgs` / `SearchFilesArgs` / `WriteFileArgs` |
 | `packages/core/src/permission.ts` | `PermissionEngine`（纯函数式判定）、`normalizePath`、`resolveWorkspacePath` |
-| `packages/core/src/tools.ts` | `TOOL_CATALOG`（3 个只读工具，risk 唯一来源）、`ToolLayer`、`gateToolCall`（审批循环） |
+| `packages/core/src/tools.ts` | `TOOL_CATALOG`（4 个工具，risk 唯一来源）、`ToolLayer`、`gateToolCall`（审批循环）、`prepareWrite`（读现状算 diff + 乐观锁）、`diffStats` |
 | `packages/core/src/editor-gateway.ts` | `fsList()` / `fsSearch()` 两个反向调用封装 |
 | `packages/core/src/permission-broker.ts` | `PermissionBroker`：`request/permission` 往返，把壳的答复变成 `PermissionDecision` |
 | `packages/core/src/server.ts` | turn 循环（工具调用、刹车、事件发射）、`request/permission` 接线 |
 
-三个工具：`read_file`（带行号切片、优先读未保存 buffer）、`list_dir`（尊重 IDE 忽略规则）、
-`search_files`（字面量/正则 + glob 过滤）。三者 risk 均为 `read`。
+四个工具：`read_file`（带行号切片、优先读未保存 buffer）、`list_dir`（尊重 IDE 忽略规则）、
+`search_files`（字面量/正则 + glob 过滤）——三者 risk 为 `read`；
+`write_file`（整文件覆盖）risk 为 `write`，做事方式见 §4.2。
+
+`write_file` 只接受**整文件内容**，不接受补丁：整文件才可能算出可信 diff、
+才可能回滚、才能和 `baseVersion` 对上。
 
 ## 3. 判定顺序（`PermissionEngine.evaluate`）
 
@@ -88,11 +95,43 @@
 | 同名同参重复 3 次 | `LOOP_REPEAT_LIMIT` | `error(LOOP_DETECTED)` + `turnEnd(loopDetected)` |
 | 用户取消 | `session/cancel` | `turnEnd(cancelled)`，正在跑的流被 abort |
 
-事件流：每次调用依次发 `toolCall` 的 `pending` → （需要问人时）`awaitingApproval` →
-`running` → `done` / `denied` / `failed`。`awaitingApproval` 只在**真要问人**时发——
-只读工具在 `act` 模式下直接放行，不会假装弹窗。
+事件流：每次调用依次发 `toolCall` 的
 
-## 4.2 审批往返的超时
+```
+pending → [awaitingApproval → approved] → running → done / denied / failed
+```
+
+方括号里那两步只在**真要问人**时出现。这个顺序是冒烟测试抓出来的真实 bug：
+最早的实现先把 `running` 发出去、再发 `awaitingApproval`，UI 上会显示"执行中"
+然后又跳回"等你批准"——状态机骗人，比不讲状态的 UI 更糟。
+现在 `running` 由工具层在**真正开始执行**的那一刻回调（`onStart`），
+`approved` 由审批判决返回后的回调（`onApproved`）触发，`pending` 才是最早的一帧。
+
+## 4.2 写文件（`write_file`）怎么保证不毁你的代码
+
+一次写入的顺序是写死的，跳步就等于少了护栏：
+
+1. **`fs/stat`**：文件不存在是正常场景（新建），是目录则直接失败（`write_file` 只写文件）
+2. **`fs/read`**：读不到现状就没法算 diff，也就没法让人判断"这次改动对不对"
+3. **乐观锁校验**：模型若自己带了 `baseVersion` 且与磁盘/缓冲区版本不符 → **直接失败**，
+   提示"请重新读取后再写"，不弹审批。让模型拿旧版本猜新内容，只会生成一份谁也没看过的 diff
+4. **算 diff**：`before` / `after` 全文 + 行数统计，随审批请求一起发出
+5. **审批**（`risk: write`，`act` 模式必问）：UI 里 diff 是审批卡片的正文，
+   同时壳会开一个原生的 diff 视图（`fs/previewDiff` 同一条路径）
+6. **`fs/write` 带 `baseVersion` 落盘**：壳在落盘前**重新**校验版本，
+   期间被人改过就返回 `conflict: true`，Core 转成失败并让模型重读
+7. 沿用原文件的换行风格（`eol`），不把 CRLF 仓库改脏
+
+几处刻意的取舍：
+
+- `diffStats` **不做 LCS**：只裁公共前后缀数增删行，用于让人一眼看出改动规模。
+  权威表示是 `before`/`after` 全文，壳拿它们渲染真正的 diff——不做半调子的"行级 diff"
+- 审批里用户改参数（`decision: 'edit'`）后**重新过一遍** `evaluate`：
+  允许改内容，但不允许借"改参数"把路径改到工作区外
+- 落盘走 `WorkspaceEdit`（文件已在编辑器里打开时）或 `workspace.fs.writeFile`，
+  前者进 IDE undo 栈，用户一次 Ctrl+Z 就能回滚
+
+## 4.3 审批往返的超时
 
 `PermissionBroker` 给 `request/permission` 单独设了 5 分钟超时（`APPROVAL_TIMEOUT_MS`），
 不套用 RPC 默认的 60s：这是等一个真人看代码。超时、壳崩、返回结构不合法、
@@ -101,12 +140,18 @@
 
 ## 5. 还没做的事（不要当成已完成）
 
-- ❌ **审批 UI 两端都没有**：VS Code 侧只有原生 modal 的 approve/deny（无"本轮都放行"、
-  无改参数），JetBrains 侧 `request/permission` 目前对只读操作自动放行、其余直接拒绝——
-  也就是说**写类工具一旦接上，JetBrains 侧会被自己挡死**
-- ❌ 两端壳都**没有渲染 `toolCall` 事件**：事件已经发出来了，UI 里看不到"Agent 在调什么工具"
-- ❌ 写类工具（`write_file`）、diff 预览、`baseVersion` 乐观锁、checkpoint、回滚都还没有
-- ⚠️ e2e 只覆盖 Core ↔ 假壳 ↔ 假模型；**真 IDE + 真模型下的工具调用尚未验证**
+- ❌ **JetBrains 侧没有任何审批 UI 与 `fs/write` 实现**：`request/permission` 对 `read`
+  自动放行、其余直接 deny（理由是"M0 尚未实现 JetBrains 侧审批 UI"）。
+  于是 **IDEA 里 `write_file` 一定被拒**——安全，但功能上等于不能用
+- ❌ **VS Code 审批卡片没做真机交互验证**：卡片渲染、按钮、改参数的 JSON 编辑框
+  都是 webview 里的 DOM，冒烟测试只能验证"消息收发 + 决策结果"，
+  不能验证"按钮点下去真的好看好用"
+- ❌ **checkpoint / 回滚未做**：写入靠 IDE undo 栈 + `baseVersion` 兜底，
+  没有"回到 Agent 动手之前"的整仓快照
+- ⚠️ `approveTurn`（本轮同类都放行）在 VS Code 面板里可用，但**没有测试覆盖它的持续效果**：
+  测试只证明"这条决策被正确转成 `PermissionDecision`"，
+  "下一次同类调用真的不再问人"由 Core 侧 `permission.test.ts` 覆盖
+- ⚠️ e2e 只覆盖 Core ↔ 假壳 ↔ 假模型；**真 IDE + 真模型下的写文件尚未验证**
 - ⚠️ JetBrains 侧检索仍不读 ignore 规则（见 §5.1）
 
 ## 5.1 壳侧实现（`fs/list` / `fs/search` / `request/permission`）
@@ -115,7 +160,8 @@
 |---|---|---|
 | 列目录 | `workspace.fs.readDirectory` + 自写递归 | `java.io.File.listFiles` + 自写递归 |
 | 检索候选 | `workspace.findFiles`（**尊重** `.gitignore` / `files.exclude` / `search.exclude`） | 自写递归（**不读** ignore 规则，这是已知缺口） |
-| `request/permission` | 原生 modal，approve/deny；`read` 风险自动放行 | 只读自动放行，其余直接 deny（无 UI） |
+| `request/permission` | 面板审批卡片（允许一次 / 本轮同类都允许 / 改参数 / 拒绝），面板不可见时回落原生 modal；`read` 自动放行 | 只读自动放行，其余直接 deny（无 UI） |
+| `fs/write` | ✅ `WorkspaceEdit` 或 `writeFile` + `baseVersion` 校验 + `conflict` | ❌ 未实现（Core 调用会收到 `未实现` 错误，权限层已先拒） |
 | 逻辑单测 | `extensions/vscode/test/file-ops.test.mjs`（12 例，真实临时目录） | `extensions/jetbrains/tools/FileOpsCheck.kt`（12 例，真实临时目录） |
 | 命令 | `pnpm --filter vibecoding-vscode test` | `bash scripts/check-file-ops.sh`（`pnpm check:jb` 内含） |
 
@@ -131,18 +177,31 @@
 
 ## 6. 测试
 
-- `packages/core/test/e2e.test.ts`（17 例，真子进程 + 真 SSE + 假壳）：其中 4 例专测工具循环——
+- `packages/core/test/e2e.test.ts`（19 例，真子进程 + 真 SSE + 假壳）：其中 6 例专测工具循环——
   成功往返（含 `tools` 下发、`tool_calls` 分片拼接、`role:tool` 回灌、三态事件）、
-  未知工具不执行也不发 IPC、原地打转触发 `loopDetected`、端点拒收 `tools` 时降级为纯对话
+  未知工具不执行也不发 IPC、原地打转触发 `loopDetected`、端点拒收 `tools` 时降级为纯对话、
+  **写文件走完整审批往返**（`fs/stat` → `fs/read` → `request/permission`（带 diff）→
+  `fs/write`（带 `baseVersion`）→ 结果回灌）、**用户拒绝时全程没有一次 `fs/write`**
 - `packages/core/test/permission-broker.test.ts`（6 例）：approve/approveTurn/edit 透传、
   超时/抛错拒绝、结构不合法拒绝、`requestId` 不匹配拒绝、5 分钟超时真的传下去
 - `packages/core/test/permission.test.ts`（31 例）：路径逃逸、`.git` 写入、
   黑名单命令、destructive 硬约束、plan 模式、批量放行的作用域与失效
-- `packages/core/test/tools.test.ts`（11 例）：只读三件套经壳执行、参数非法不发 IPC、
-  deny 时不发 IPC、无审批通道失败关闭、approve/deny/approveTurn/edit 四种决策、审批循环上限
+- `packages/core/test/tools.test.ts`（20 例）：只读三件套经壳执行、参数非法不发 IPC、
+  deny 时不发 IPC、无审批通道失败关闭、approve/deny/approveTurn/edit 四种决策、审批循环上限；
+  以及 `write_file` 的护栏：审批请求里必须带 diff、拒绝时零落盘、
+  审批期间被改则失败并让模型重读、模型自带的过期 `baseVersion` 直接失败、
+  新建文件的 `sha1:missing` 开锁、目标是目录则不进审批、`plan` 模式不问人直接拒、`.git/` 硬拒
 - `packages/protocol/src/framing.test.ts`：新 op 的默认值与边界、工具入参 schema
 - `extensions/vscode/test/file-ops.test.mjs`（12 例）与
   `extensions/jetbrains/tools/FileOpsCheck.kt`（12 例）：两端列目录/检索的真逻辑
+- `extensions/vscode/test/approval.test.mjs`（7 例）：审批决策的纯逻辑——
+  approve/approveTurn/deny/edit 转换、畸形 `edit.args`（数组/null/字符串/缺字段）一律落到 deny、
+  `destructive` 与 `forceAskReason` 不提供批量放行、面板超时早于 broker 的 5 分钟
+- `extensions/vscode/test/smoke.mjs`（冒烟，四轮真实链路）：①纯对话 ②读 ③写并被批准
+  （断言审批卡片带真实 diff、落盘内容与路径、状态机 `pending → awaitingApproval → approved → running → done`）
+  ④写并被拒绝（断言零落盘、状态机停在 `denied`、没有 `running`）
 
 Core 侧的测试只依赖假壳（`Peer` 桩），不需要真模型、不需要真 API key；
-壳侧的两个测试用真实临时目录，不需要启动 IDE。
+壳侧的两个单测用真实临时目录，不需要启动 IDE。
+冒烟测试连的是**真的 Core 二进制**，但没有真 IDE 宿主、也没有真模型——
+它证明"协议与接线"，不证明"按钮好看、真实模型听话"。

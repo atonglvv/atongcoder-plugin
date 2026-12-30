@@ -48,14 +48,37 @@
   （不降级 500 / 超时 / 限流——那些是真故障，藏起来只会更难查）
 - 测试：Core 89 例（新增 e2e 4 例工具循环 + `PermissionBroker` 6 例 + 路径回归 2 例）
 
-> 注意：两端壳**还没有审批 UI、也没有渲染 `toolCall` 事件**；JetBrains 侧对非只读操作
-> 目前直接拒绝。写类工具、checkpoint、回滚全部未做，详见
-> [`docs/as-built/tools-and-permissions.md`](docs/as-built/tools-and-permissions.md)。
+### 新增（M1 第三刀：VS Code 审批 UI + `write_file`）
+
+- **`write_file` 工具**（`packages/core/src/tools.ts`，risk `write`）：整文件覆盖，不接受补丁。
+  执行前必然走 `fs/stat` → `fs/read` → 算 diff → 审批 → `fs/write`（带 `baseVersion`）；
+  模型自带过期 `baseVersion` 时**直接失败**让它重读，不弹审批；写入期间文件被改则
+  `conflict` → 失败并提示重读；换行风格沿用原文件
+- **审批请求带 diff**（协议 `PermissionRequest.diff` 终于有人填）：`before`/`after` 全文 +
+  增删行数（`diffStats` 只裁公共前后缀，不做 LCS，权威表示是全文）+ `baseVersion`
+- **VS Code 审批 UI**（`extensions/vscode/src/chatPanel.ts`）：面板内审批卡片——风险徽章、
+  diff 摘要、参数 JSON、规则命中与强制询问原因；四个动作
+  （允许一次 / 本轮同类都允许 / 改参数 / 拒绝）；`destructive` 与强制询问不提供批量放行；
+  改参数必须是 JSON 对象否则按拒绝处理；面板不可见时回落原生 modal；面板关闭则作废所有待批
+- **`toolCall` 事件渲染**（同上）：按 `callId` 复用同一行，展示工具名、参数预览、
+  状态（准备中 / 等待你批准… / 执行中… / 完成 / 失败 / 已拒绝）与结果预览
+- **修正状态机时序**（`packages/core/src/server.ts`）：`running` 曾经在审批之前就发出去，
+  UI 会显示"执行中"再跳回"等你批准"。现在由工具层的 `onStart` / `onApproved` 回调驱动，
+  顺序固定为 `pending → [awaitingApproval → approved] → running → done|denied|failed`
+- **壳侧 diff 视图优先**：有 diff 时先开原生 diff 视图（`vscode.diff`），再问用户；
+  它打不开只记日志，不阻断审批
+- 测试：Core 100 例（新增 `write_file` 7 例护栏 + e2e 审批往返 2 例，其中拒绝那例断言
+  **全程没有一次 `fs/write`**）；VS Code 侧新增审批纯逻辑 7 例；
+  冒烟续写两轮——写并被批准（断言真实 diff、真实落盘内容、完整状态机）、
+  写并被拒绝（断言零落盘、停在 `denied`）
+
+> 注意：**JetBrains 侧仍然没有审批 UI，也没有 `fs/write`**，所以 IDEA 里 `write_file` 会被
+> 壳自己拒掉（fail closed）。checkpoint / 回滚仍未做，详见
+> [`docs/as-built/tools-and-permissions.md`](docs/as-built/tools-and-permissions.md) §5。
 
 ### 计划中（M1 剩余）
 
-- 两端审批 UI（单次 / 本轮批量 / 改参数）+ `toolCall` 事件渲染
-- 写类工具 `write_file`（diff 预览 + `baseVersion` 乐观锁 + checkpoint）
+- JetBrains 审批 UI（单次 / 本轮批量 / 改参数）+ `toolCall` 渲染 + `fs/write`（PSI + `WriteCommandAction`）
 - Checkpoint 与回滚（shadow git dir）
 - 诊断反馈闭环
 

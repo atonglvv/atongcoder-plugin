@@ -67,6 +67,11 @@ export interface CoreClientOptions {
    * 放在这里而不是面板里：配置是"连接的一部分"，任何入口启动 Core 都该做一次。
    */
   onReady?: () => Promise<void>
+  /**
+   * 面板里的审批 UI。返回 undefined 表示"面板没开/看不到"，由这里退回原生 modal。
+   * 这个协议让审批逻辑仍然只在一个地方收口：壳决定怎么问，Core 只认决策。
+   */
+  askPermission?: (req: PermissionRequest) => Promise<PermissionDecision | undefined>
 }
 
 export class CoreClient {
@@ -569,6 +574,22 @@ export class CoreClient {
     if (req.risk === 'read' && !req.forceAskReason) {
       this.opts.output.appendLine(`[perm] 自动放行 read: ${detail}`)
       return { requestId: req.requestId, decision: 'approve' }
+    }
+
+    // 有 diff 就先摆出来：用户得先看到要改什么，再决定同不同意
+    if (req.diff) {
+      try {
+        await this.previewDiff(req.diff)
+      } catch (err) {
+        this.opts.output.appendLine(`[perm] diff 预览打开失败：${(err as Error).message}`)
+      }
+    }
+
+    this.opts.output.appendLine(`[perm] 请求审批 ${req.risk}: ${detail}`)
+    const fromPanel = await this.opts.askPermission?.(req)
+    if (fromPanel) {
+      this.opts.output.appendLine(`[perm] 面板决定：${fromPanel.decision}`)
+      return fromPanel
     }
 
     const isDestructive = req.risk === 'destructive'
