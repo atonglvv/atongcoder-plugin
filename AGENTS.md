@@ -212,6 +212,12 @@ export PATH="$HOME/.local/bin:/opt/homebrew/bin:$HOME/.bun/bin:$PATH"
    ~~JetBrains 审批 UI + `fs/write`~~ ✅（回滚仍只有 VS Code 有）→ 代码索引 L1 ✅
    （词法符号 + BM25；向量/语义检索仍无）
 
+7.1 **CI 的 macOS job 会因 runner 供给不足被 cancelled**（2026-12-30 连续两次：
+   `verify (macos-latest)` / `run binary (macos-latest)` 记了开始时间但 `steps` 为 0、
+   约 15 分钟后变成 `cancelled`）。这是 GitHub 侧没分到机器，不是用例失败——
+   同一个 run 里其余 8 个 job 全绿。判断方法：job 的 `started_at` 有值但 `steps` 为空。
+   处置：等 macOS 队列缓解后重跑；macOS 行为本身靠本机 `pnpm preflight`（含 darwin-arm64 二进制真跑）兜底。
+
 8. **JetBrains 侧的写与审批没有真机验证**：`fs/write` + 审批弹窗靠 ① `pnpm check:jb`
    （对真实 IDEA jar 全量编译）② `gradle --offline buildPlugin` 打包成功
    ③ `tools/WritePlanCheck.kt` 17 例断言（版本口径 / 换行归一 / 乐观锁 / diff 预览 / 审批策略）。
