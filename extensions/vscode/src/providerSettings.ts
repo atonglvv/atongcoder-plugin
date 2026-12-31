@@ -64,8 +64,9 @@ export async function readProviderSettings(
     provider,
     ...(baseUrl ? { baseUrl } : {}),
     ...(model ? { model } : {}),
-    ...(summaryModel ? { summaryModel } : {}),
-    ...(planModel ? { planModel } : {}),
+    // 始终下发（空串 = 清除 Core 侧旧值），否则用户清空设置后 Core 仍保留旧路由模型
+    summaryModel,
+    planModel,
     ...(apiKey ? { apiKey } : {}),
   }
 }
