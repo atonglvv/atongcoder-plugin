@@ -16,6 +16,8 @@
     "core:pack": "pnpm --filter @vibecoding/core run pack",
     "plain:check": "pnpm --filter @vibecoding/core run plain:check",
     "smoke": "node extensions/vscode/test/smoke.mjs",
+    "golden:replay": "node scripts/golden.mjs --mode replay",
+    "golden:live": "node scripts/golden.mjs --mode live",
     "verify": "pnpm run typecheck && pnpm run build && pnpm run plain:check && pnpm run check:version && pnpm -r --if-present run test && pnpm run smoke",
     "probe": "node scripts/probe-binary.mjs",
     "core:pack:host": "node scripts/pack-host.mjs",
@@ -32,6 +34,6 @@
     "check:version": "node scripts/check-version.mjs",
     "probe:host": "node scripts/probe-host.mjs",
     "ci:status": "node scripts/ci-status.mjs",
-    "preflight": "pnpm run verify && pnpm run core:pack:host && pnpm run probe:host"
+    "preflight": "pnpm run verify && pnpm run core:pack:host && pnpm run probe:host && pnpm run golden:replay"
   }
 }

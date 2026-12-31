@@ -1,0 +1,8 @@
+{
+  "id": "add-parse-port",
+  "title": "在 validate.js 新增 parsePort",
+  "prompt": "帮我给 src/validate.js 新增并导出 parsePort(value)：参数可以是 number 或 string；string 先 trim 再要求只包含数字（匹配 /^\\d+$/），number 必须是整数；格式或类型不合法（比如 \"80.5\"、\"abc\"、空字符串、空白字符串、NaN、非整数 number、null、undefined、对象等）抛 TypeError；解析结果必须在 1 到 65535 之间，超范围（如 \"0\"、\"65536\"、-1）抛 RangeError；最终返回 number。记得补上对应的 JSDoc 注释。别动 clampRange。",
+  "hiddenTests": [
+    "add-parse-port.test.mjs"
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "writes": [
+    {
+      "path": "src/csv.js",
+      "content": "/**\n * 解析一行 CSV 文本（不处理换行）。\n *\n * 契约：按逗号切分；双引号包裹的字段内可以包含逗号；字段内的 `\"\"` 表示一个字面量 `\"`；\n * 非引号包裹的字段做 `trim()`，引号包裹的字段保留原样；空行 `''` 返回 `['']`。\n *\n * @param {string} line 一行 CSV 文本。\n * @returns {Array<string>} 解析出的字段数组。\n * @example\n * parseCsvLine('a,b,c');            // ['a', 'b', 'c']\n * parseCsvLine('a, \"b, c\" ,d');     // ['a', 'b, c', 'd']\n * parseCsvLine('\"he said \"\"hi\"\"\"'); // ['he said \"hi\"']\n */\nexport function parseCsvLine(line) {\n  return line.split(',').map((field) => field.trim());\n}\n\n/**\n * 把字段数组拼接成一行 CSV 文本（不处理换行）。\n *\n * 契约：字段含 `,`、`\"`、`\\n`、`\\r` 或首尾有空白时用双引号包裹，\n * 并把内部的 `\"` 写成 `\"\"`；其余字段原样输出；字段之间用 `,` 连接。\n *\n * @param {Array<string>} fields 字段数组。\n * @returns {string} 一行 CSV 文本。\n * @example\n * toCsvLine(['a', 'b,c']); // 'a,\"b,c\"'\n */\nexport function toCsvLine(fields) {\n  return fields\n    .map((field) => {\n      const value = String(field);\n      const needsQuotes =\n        value.includes(',') ||\n        value.includes('\"') ||\n        value.includes('\\n') ||\n        value.includes('\\r') ||\n        value.trim() !== value;\n      return needsQuotes ? `\"${value.replace(/\"/g, '\"\"')}\"` : value;\n    })\n    .join(',');\n}\n"
+    }
+  ]
+}

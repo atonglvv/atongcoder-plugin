@@ -1,0 +1,8 @@
+{
+  "writes": [
+    {
+      "path": "src/validate.js",
+      "content": "/**\n * 把数值夹取到 `[min, max]` 区间内。\n *\n * 契约：返回夹取后的数；`min === max` 时返回该值；`min > max` 时抛 `RangeError`；\n * `value` 为 `NaN` 时抛 `TypeError`。\n *\n * @param {number} value 待夹取的数值。\n * @param {number} min 区间下界。\n * @param {number} max 区间上界。\n * @returns {number} 夹取后的数值。\n * @throws {TypeError} 当 `value` 为 `NaN` 时。\n * @throws {RangeError} 当 `min > max` 时。\n * @example\n * clampRange(15, 0, 10);  // 10\n * clampRange(-5, 0, 10);  // 0\n */\nexport function clampRange(value, min, max) {\n  return Math.min(Math.max(value, min), max);\n}\n\n/**\n * 解析端口号。\n *\n * 契约：接受 number 或 string；string 先 `trim()` 且必须匹配 `/^\\d+$/`；\n * number 必须是整数；格式或类型不合法时抛 `TypeError`；\n * 结果必须在 1 到 65535 之间，否则抛 `RangeError`；返回 number。\n *\n * @param {number|string} value 端口号。\n * @returns {number} 1 到 65535 之间的整数端口号。\n * @throws {TypeError} 当 `value` 的类型或格式不合法时。\n * @throws {RangeError} 当端口号超出 1..65535 时。\n * @example\n * parsePort('8080');  // 8080\n * parsePort(' 443 '); // 443\n */\nexport function parsePort(value) {\n  if (typeof value === 'number') {\n    if (!Number.isInteger(value)) {\n      throw new TypeError('port must be an integer');\n    }\n    if (value < 1 || value > 65535) {\n      throw new RangeError('port must be between 1 and 65535');\n    }\n    return value;\n  }\n  if (typeof value !== 'string') {\n    throw new TypeError('port must be a number or a digit string');\n  }\n  const trimmed = value.trim();\n  if (!/^\\d+$/.test(trimmed)) {\n    throw new TypeError('port must contain only digits');\n  }\n  const port = Number(trimmed);\n  if (port < 1 || port > 65535) {\n    throw new RangeError('port must be between 1 and 65535');\n  }\n  return port;\n}\n"
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "id": "format-bytes-binary",
+  "title": "修复 formatBytes 为 1024 进制并保留一位小数",
+  "prompt": "帮我修一下 src/strings.js 里的 formatBytes，现在用的是 1000 进制还固定两位小数，不符合契约。请改成 B/KB/MB/GB 四档、1024 进制：小于 1024 时输出字节数加空格加 B（不带小数）；其余情况先用 Math.round(v * 10) / 10 保留一位小数，小数位为 0 时省略 .0。例如 1024 应该是 \"1 KB\"，1536 是 \"1.5 KB\"，3 * 1024 * 1024 是 \"3 MB\"，2.5 * 1024 * 1024 * 1024 是 \"2.5 GB\"。只改 formatBytes。",
+  "hiddenTests": [
+    "format-bytes-binary.test.mjs"
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "id": "add-uniq-by",
+  "title": "在 arrays.js 新增 uniqBy",
+  "prompt": "帮我给 src/arrays.js 新增并导出 uniqBy(list, keyFn)：按 String(keyFn(item, index)) 去重，保留每个键第一次出现的元素，结果保持原始顺序；空数组返回 []；不要修改原数组。记得补上对应的 JSDoc 注释。别动 paginate 等其他函数。",
+  "hiddenTests": [
+    "add-uniq-by.test.mjs"
+  ]
+}

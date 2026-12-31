@@ -1,0 +1,8 @@
+{
+  "id": "retry-attempts-and-rethrow",
+  "title": "修复 retrySync 的尝试次数、重抛与 onError",
+  "prompt": "帮我修一下 src/retry.js 里的 retrySync，现在它少试了一次（把 attempts 当成了重试次数），而且全部失败后返回 undefined。请按契约：attempts 是总尝试次数（默认 3），fn 接收从 0 开始的 attemptIndex；成功就返回结果；每次失败都要调用 onError(err, attemptIndex)，attemptIndex 从 0 起；全部失败后抛出最后一次的错误；attempts 小于 1 时抛 RangeError。只改 retrySync。",
+  "hiddenTests": [
+    "retry-attempts-and-rethrow.test.mjs"
+  ]
+}

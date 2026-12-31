@@ -7,6 +7,22 @@
 
 ## [Unreleased]
 
+### 新增（M2 · 黄金任务集 v1：给 Agent 效果一个可重复的分数）
+
+- **夹具** `golden/workspace/`：零依赖 ESM JS 小库（`strings`/`arrays`/`validate`/`csv`/`retry`/`date`），
+  JSDoc 写期望契约，代码故意留 12 处缺陷/缺失；可见测试 24 条只覆盖正常路径
+- **12 个任务** `golden/tasks/<id>/`：`task.json`（prompt）+ 隐藏测试（共 67 用例 / 155 断言）+
+  `solution.json`（replay 神谕写入）；每个任务三关真跑过：修复前隐藏测试红 → 应用解后绿 → 可见测试仍全绿
+- **跑分器** `scripts/golden.mjs`：起真 Core 二进制，脚本扮演评测壳（真 fs、乐观锁、真 spawn、
+  `diagnostics/get` 如实 `analyzed:0`），每任务先做负向对照（隐藏测试必须在干净工程上失败），
+  再等 `turnEnd`，判分并出 `golden/reports/<mode>-<时间戳>.json|.md`
+  - `pnpm golden:replay`：脚本化假模型按 `solution.json` 调 `write_file`——**只验证链路与判分器，不衡量模型能力**；已接入 CI 与 `pnpm preflight`
+  - `pnpm golden:live`：真 provider（`GOLDEN_BASE_URL`/`GOLDEN_API_KEY`/`GOLDEN_MODEL`）——**一次没跑过，无基线数据**
+- 验证：replay 12/12、每任务 1 步；变异验证（把 `paginate-last-page` 的解改回缺陷版本 → 0/1、退出码 1）；还原后 12/12
+- 文档：[`docs/as-built/golden-tasks.md`](docs/as-built/golden-tasks.md)（含诚实清单：无真模型基线、12/30 规模、
+  评测壳不走真 IDE 壳、诊断路径未评估）
+- 如实说明：**还没有任何真模型成功率/步数/成本数字**；任务全是单函数修补，不含多文件重构
+
 ### 新增（M1 · 1.2 终端执行：让 Agent 自己跑命令验证改动）
 
 - **协议**：`EditorOp` 新增 `terminal/run`（`command`、`cwd?`、`timeoutMs` 默认 120000、`maxOutputBytes` 默认 65536）；

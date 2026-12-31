@@ -1,0 +1,8 @@
+{
+  "id": "add-days-padding-validation",
+  "title": "修复 addDays 的格式校验、UTC 计算与补零",
+  "prompt": "帮我修一下 src/date.js 里的 addDays，现在它手拼日期不补零也不校验入参。请按契约：isoDate 必须匹配 /^\\d{4}-\\d{2}-\\d{2}$/，否则抛 RangeError；days 必须是整数（可以为负），否则抛 TypeError；计算要基于 UTC，不受运行机器本地时区影响；输出补零的 YYYY-MM-DD。例如 2024-01-31 加 1 天是 2024-02-01，2024-03-01 减 1 天是 2024-02-29，2024-01-05 加 0 天仍是 2024-01-05。只改 addDays。",
+  "hiddenTests": [
+    "add-days-padding-validation.test.mjs"
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "id": "add-to-csv-line",
+  "title": "在 csv.js 新增 toCsvLine",
+  "prompt": "帮我给 src/csv.js 新增并导出 toCsvLine(fields)：把字段数组拼成一行 CSV。字段包含逗号、双引号、换行符或回车符，或者首尾有空白时，用双引号包裹该字段并把内部双引号写成两个连续双引号；其他字段原样输出；字段之间用逗号连接。空字段输出为空字符串，空数组返回空字符串。记得补上对应的 JSDoc 注释。别动 parseCsvLine。",
+  "hiddenTests": [
+    "add-to-csv-line.test.mjs"
+  ]
+}

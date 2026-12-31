@@ -45,7 +45,8 @@ pnpm verify          # = typecheck + build + plain:check + 所有测试 + VS Cod
 | 逻辑：VS Code 终端执行 | `extensions/vscode/test/terminal.test.mjs` | 16 | 假进程 + 假时钟：shell 形态（posix/win32）、空命令不 spawn、信号退出 `null`、超时 SIGTERM→SIGKILL、有界累积与 `truncated`、跨 chunk UTF-8、交互式启发式三组、spawn 失败 reject |
 | 逻辑：JetBrains 终端执行 | `extensions/jetbrains/tools/TerminalCheck.kt`（`bash scripts/check-terminal.sh`，也含在 `pnpm check:jb`） | 19 | 两平台 argv、空命令抛错、按字节截断（中日韩/emoji/负上限）、交互式启发式、`resolveCwd` 越界与不存在目录、`Outcome.toWire`（`null` 不是 0） |
 | 逻辑：JetBrains 写入与审批 | `extensions/jetbrains/tools/WritePlanCheck.kt`（`bash scripts/check-write-plan.sh`，也含在 `pnpm check:jb`） | 17 | 版本口径 `sha256:<hex>`/`missing`、乐观锁放行/冲突/新建、noChange、LF↔CRLF 与混合换行、diff 预览（改动/无改动/截断/新建）、审批策略（只有 read 自动放行、destructive 不给批量） |
-| 本地≈CI：宿主机二进制 | `pnpm preflight`（= verify + `core:pack:host` + `probe:host`） | 1 | 与 CI verify job 对齐，避免"本地绿 CI 红" |
+| 评测：黄金任务集 replay | `scripts/golden.mjs`（`pnpm golden:replay`） | 12 任务（隐藏测试 67 用例） | **真 Core 二进制 + 真 fs/真 spawn 的评测壳**：每任务先做负向对照（隐藏测试必须红），再由脚本化假模型按 `solution.json` 写入并判分。不衡量模型能力 |
+| 本地≈CI：宿主机二进制 | `pnpm preflight`（= verify + `core:pack:host` + `probe:host` + `golden:replay`） | 1 | 与 CI verify job 对齐，避免"本地绿 CI 红" |
 | 分发：真实二进制 | `scripts/probe-binary.mjs` | 每平台 1 次 | 编译产物**在目标平台**能启动、应答、并完成一次真模型往返 |
 
 第 6 层是关键：`bun build --compile` 成功 ≠ 目标机能跑。交叉编译只保证产物生成，
@@ -55,6 +56,9 @@ pnpm verify          # = typecheck + build + plain:check + 所有测试 + VS Cod
 断言握手 → 配置 → probe → 一次短对话 → usage 非 0。它不进 `pnpm verify`（要钱、要联网、结果不确定），
 人工按需跑。2026-12-29 首次运行结果：鉴权与请求构造被真端点接受，但余额为 0 得到 HTTP 402
 （已据此新增 `PROVIDER_QUOTA` 错误码与 402 映射），**补全与 usage 仍未在真端点上验证过**。
+
+**黄金任务集（M2 评测）**：`docs/as-built/golden-tasks.md`。现状（2026-12-31）：replay 12/12
+（判分器做过变异验证：故意改坏 solution → 0/1、退出码 1）；**live 模式一次没跑过，没有任何真模型分数**。
 
 `probe-binary.mjs` 现在做两段：握手 + **真模型往返**（脚本自己起本地假 SSE 端点，
 让二进制真的发 HTTP、解流、拿 usage）。第二段是为了在**编译后的运行时**里验证
@@ -99,7 +103,7 @@ diff 预览、审批策略抽成不碰 IDE API 的 `WritePlan` / `ApprovalPolicy
 
 | job | 平台 | 做什么 |
 |---|---|---|
-| `verify` | ubuntu / windows / macos 矩阵 | `pnpm verify` 全量 |
+| `verify` | ubuntu / windows / macos 矩阵 | `pnpm verify` 全量 + `core:pack:host` + `smoke` + `probe-binary` + `golden:replay` |
 | `binaries` | ubuntu | `pnpm core:pack` 交叉编译 5 平台，上传 artifact |
 | `smoke-binary` | ubuntu / windows / macos 矩阵 | 下载 artifact，按平台前缀匹配产物，跑 `--version` + 握手 |
 | `jetbrains` | ubuntu | JDK 21 + Gradle 9.9.4 → `gradle buildPlugin`，上传 zip |

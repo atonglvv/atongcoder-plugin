@@ -1,0 +1,8 @@
+{
+  "writes": [
+    {
+      "path": "src/validate.js",
+      "content": "/**\n * 把数值夹取到 `[min, max]` 区间内。\n *\n * 契约：返回夹取后的数；`min === max` 时返回该值；`min > max` 时抛 `RangeError`；\n * `value` 为 `NaN` 时抛 `TypeError`。\n *\n * @param {number} value 待夹取的数值。\n * @param {number} min 区间下界。\n * @param {number} max 区间上界。\n * @returns {number} 夹取后的数值。\n * @throws {TypeError} 当 `value` 为 `NaN` 时。\n * @throws {RangeError} 当 `min > max` 时。\n * @example\n * clampRange(15, 0, 10);  // 10\n * clampRange(-5, 0, 10);  // 0\n */\nexport function clampRange(value, min, max) {\n  if (Number.isNaN(value)) {\n    throw new TypeError('value must not be NaN');\n  }\n  if (min > max) {\n    throw new RangeError('min must be less than or equal to max');\n  }\n  return Math.min(Math.max(value, min), max);\n}"
+    }
+  ]
+}

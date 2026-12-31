@@ -1,0 +1,8 @@
+{
+  "id": "clamp-range-validation",
+  "title": "修复 clampRange 的 NaN 与区间校验",
+  "prompt": "帮我修一下 src/validate.js 里的 clampRange，现在它不做任何校验：min 大于 max 时会静默返回错误结果，value 是 NaN 也原样返回。请按契约处理：value 为 NaN 时抛 TypeError；min 大于 max 时抛 RangeError；min 等于 max 时返回该值；其余情况返回夹取到 [min, max] 的结果。只改 clampRange，别动其他函数。",
+  "hiddenTests": [
+    "clamp-range-validation.test.mjs"
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "writes": [
+    {
+      "path": "src/arrays.js",
+      "content": "/**\n * 对数组做分页。\n *\n * 契约：`page` 从 1 开始；`totalPages = Math.max(1, Math.ceil(items.length / perPage))`；\n * 返回前把 `page` 夹取到 `[1, totalPages]`；`items` 是夹取后页码对应的切片；\n * `hasNext` 表示夹取后的页码是否小于 `totalPages`。\n *\n * @param {Array<unknown>} items 待分页的数组。\n * @param {number} page 请求的页码（1 起，越界会被夹取）。\n * @param {number} perPage 每页条数。\n * @returns {{items: Array<unknown>, page: number, totalPages: number, hasNext: boolean}}\n *   分页结果。\n * @example\n * paginate([1, 2, 3, 4, 5], 2, 2);\n * // { items: [3, 4], page: 2, totalPages: 3, hasNext: true }\n */\nexport function paginate(items, page, perPage) {\n  const totalPages = Math.max(1, Math.ceil(items.length / perPage));\n  return {\n    items: items.slice((page - 1) * perPage, page * perPage - 1),\n    page,\n    totalPages,\n    hasNext: page < totalPages,\n  };\n}\n\n/**\n * 按 `keyFn` 的结果把数组分组。\n *\n * 契约：返回普通对象 `{}`；键为 `String(keyFn(item, index))`；\n * 每组的值是按原始顺序收集的元素数组；空数组返回 `{}`。\n *\n * @param {Array<unknown>} list 待分组的数组。\n * @param {(item: unknown, index: number) => unknown} keyFn 计算分组键的函数。\n * @returns {Record<string, Array<unknown>>} 分组结果。\n * @example\n * groupBy([1, 2, 3, 4], (n) => n % 2); // { 1: [1, 3], 0: [2, 4] }\n */\nexport function groupBy(list, keyFn) {\n  const groups = {};\n  for (let index = 0; index < list.length; index += 1) {\n    const item = list[index];\n    const key = String(keyFn(item, index));\n    if (!Object.prototype.hasOwnProperty.call(groups, key)) {\n      groups[key] = [];\n    }\n    groups[key].push(item);\n  }\n  return groups;\n}\n"
+    }
+  ]
+}

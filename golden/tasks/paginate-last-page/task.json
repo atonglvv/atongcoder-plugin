@@ -1,0 +1,8 @@
+{
+  "id": "paginate-last-page",
+  "title": "修复 paginate 的完整切片、页码夹取与 hasNext",
+  "prompt": "帮我修一下 src/arrays.js 里的 paginate，现在每页切片少了最后一个元素，页码越界也没处理。请按 JSDoc 契约：page 从 1 开始，totalPages 为 Math.max(1, Math.ceil(items.length / perPage))，先把 page 夹取到 [1, totalPages] 再切片；items 是夹取后页码对应的完整切片（最后一页可能不足 perPage，空数组返回空切片）；返回的 page 必须是夹取后的值，hasNext 表示夹取后的页码是否小于 totalPages。只改 paginate，别动其他函数。",
+  "hiddenTests": [
+    "paginate-last-page.test.mjs"
+  ]
+}

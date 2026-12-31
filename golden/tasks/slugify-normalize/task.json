@@ -1,0 +1,8 @@
+{
+  "id": "slugify-normalize",
+  "title": "修复 slugify 的大小写、分隔符与首尾连字符处理",
+  "prompt": "帮我修一下 src/strings.js 里的 slugify，现在只把空白换成连字符，不符合 JSDoc 契约。请按契约改成：先转小写，去掉首尾空白，把连续的非字母数字字符（要支持 Unicode 字母和数字）替换成单个连字符，最后去掉首尾连字符。比如 Hello, World! 应该是 hello-world，两个单词间多余空白/符号应折叠成一个连字符，中文要保留。只改 slugify，别动这个文件里的其他函数。",
+  "hiddenTests": [
+    "slugify-normalize.test.mjs"
+  ]
+}

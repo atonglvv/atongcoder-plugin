@@ -1,0 +1,8 @@
+{
+  "id": "truncate-respects-max",
+  "title": "修复 truncate 的长度上限与省略号处理",
+  "prompt": "帮我修一下 src/strings.js 里的 truncate，现在它不管长度都直接切片再拼省略号。请按契约处理：text 长度不超过 maxLen 时原样返回；超长时返回的字符串长度不能超过 maxLen，且必须以 ellipsis 结尾，ellipsis 的长度要计入 maxLen；如果 maxLen 小于等于 ellipsis 的长度，就返回 ellipsis 的前 maxLen 个字符。自定义的多字符省略号也要同样处理。只改 truncate，别动其他函数。",
+  "hiddenTests": [
+    "truncate-respects-max.test.mjs"
+  ]
+}

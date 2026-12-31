@@ -1,0 +1,8 @@
+{
+  "id": "add-group-by",
+  "title": "在 arrays.js 新增 groupBy",
+  "prompt": "帮我给 src/arrays.js 新增并导出 groupBy(list, keyFn)：按 keyFn(item, index) 的返回值分组，键统一用 String(keyFn(item, index))，每组的值是按原始顺序收集的元素数组，空数组返回 {}。请返回普通的 {} 对象，不要用 Map。记得补上对应的 JSDoc 注释。不要改 paginate 等其他函数的行为。",
+  "hiddenTests": [
+    "add-group-by.test.mjs"
+  ]
+}

@@ -76,6 +76,12 @@ jobs:
       - name: Shell smoke test (real process, headless)
         run: pnpm run smoke
 
+      # 黄金任务集的 replay 跑分：用脚本化"神谕模型"按 solution.json 下发写入，
+      # 判分器跑隐藏测试。它不衡量模型能力，只守住 harness / 隐藏测试自己别坏
+      # （真模型分数走 `pnpm golden:live`，要密钥，不在 CI）。
+      - name: Golden tasks (replay harness check)
+        run: pnpm run golden:replay
+
       - name: Probe host binary (version + handshake)
         shell: bash
         run: |

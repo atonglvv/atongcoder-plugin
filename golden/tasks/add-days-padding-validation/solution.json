@@ -1,0 +1,8 @@
+{
+  "writes": [
+    {
+      "path": "src/date.js",
+      "content": "/**\n * 在 `YYYY-MM-DD` 日期上加/减天数。\n *\n * 契约：`isoDate` 必须匹配 `/^\\d{4}-\\d{2}-\\d{2}$/`，否则抛 `RangeError`；\n * `days` 必须是整数（值可为负），否则抛 `TypeError`；\n * 计算基于 UTC，与运行机器的本地时区无关；返回值按 `YYYY-MM-DD` 输出，月和日补零。\n *\n * @param {string} isoDate 形如 `'2024-01-31'` 的日期字符串。\n * @param {number} days 要加减的天数，可为负整数。\n * @returns {string} 形如 `'2024-02-01'` 的结果日期。\n * @throws {RangeError} 当 `isoDate` 格式不合法时。\n * @throws {TypeError} 当 `days` 不是整数时。\n * @example\n * addDays('2024-01-31', 1);  // '2024-02-01'\n * addDays('2024-03-01', -1); // '2024-02-29'\n * addDays('2024-01-05', 0);  // '2024-01-05'\n */\nexport function addDays(isoDate, days) {\n  if (typeof isoDate !== 'string' || !/^\\d{4}-\\d{2}-\\d{2}$/.test(isoDate)) {\n    throw new RangeError('isoDate must match YYYY-MM-DD');\n  }\n  if (!Number.isInteger(days)) {\n    throw new TypeError('days must be an integer');\n  }\n  const [year, month, day] = isoDate.split('-').map(Number);\n  const date = new Date(Date.UTC(year, month - 1, day));\n  date.setUTCDate(date.getUTCDate() + days);\n  const resultYear = String(date.getUTCFullYear()).padStart(4, '0');\n  const resultMonth = String(date.getUTCMonth() + 1).padStart(2, '0');\n  const resultDay = String(date.getUTCDate()).padStart(2, '0');\n  return `${resultYear}-${resultMonth}-${resultDay}`;\n}"
+    }
+  ]
+}

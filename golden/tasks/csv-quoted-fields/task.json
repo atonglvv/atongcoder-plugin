@@ -1,0 +1,8 @@
+{
+  "id": "csv-quoted-fields",
+  "title": "实现 parseCsvLine 的引号字段解析",
+  "prompt": "帮我修一下 src/csv.js 里的 parseCsvLine，现在只是按逗号切分再 trim。请按契约实现单行 CSV 解析：双引号包裹的字段里可以包含逗号，字段内的两个连续双引号表示一个字面量双引号；不带引号的字段做 trim，带引号的字段保留引号内内容原样（引号外前后的空白忽略）；引号字段前后带空白也应按引号字段解析，比如 a, \"b, c\" ,d 应得到 a、b, c、d 三个字段；空行返回只含一个空字符串的数组，空引号字段也是空字符串。不处理跨行。只改 parseCsvLine。",
+  "hiddenTests": [
+    "csv-quoted-fields.test.mjs"
+  ]
+}

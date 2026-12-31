@@ -1,0 +1,8 @@
+{
+  "writes": [
+    {
+      "path": "src/arrays.js",
+      "content": "/**\n * 对数组做分页。\n *\n * 契约：`page` 从 1 开始；`totalPages = Math.max(1, Math.ceil(items.length / perPage))`；\n * 返回前把 `page` 夹取到 `[1, totalPages]`；`items` 是夹取后页码对应的切片；\n * `hasNext` 表示夹取后的页码是否小于 `totalPages`。\n *\n * @param {Array<unknown>} items 待分页的数组。\n * @param {number} page 请求的页码（1 起，越界会被夹取）。\n * @param {number} perPage 每页条数。\n * @returns {{items: Array<unknown>, page: number, totalPages: number, hasNext: boolean}}\n *   分页结果。\n * @example\n * paginate([1, 2, 3, 4, 5], 2, 2);\n * // { items: [3, 4], page: 2, totalPages: 3, hasNext: true }\n */\nexport function paginate(items, page, perPage) {\n  const totalPages = Math.max(1, Math.ceil(items.length / perPage));\n  return {\n    items: items.slice((page - 1) * perPage, page * perPage - 1),\n    page,\n    totalPages,\n    hasNext: page < totalPages,\n  };\n}\n\n/**\n * 按 `keyFn` 的结果对数组去重。\n *\n * 契约：键为 `String(keyFn(item, index))`；保留每个键第一次出现的元素，\n * 结果保持原始顺序；不修改原数组；空数组返回 `[]`。\n *\n * @param {Array<unknown>} list 待去重的数组。\n * @param {(item: unknown, index: number) => unknown} keyFn 计算去重键的函数。\n * @returns {Array<unknown>} 去重后的新数组。\n * @example\n * uniqBy([{ id: 1 }, { id: 2 }, { id: 1 }], (item) => item.id); // [{ id: 1 }, { id: 2 }]\n */\nexport function uniqBy(list, keyFn) {\n  const seen = new Set();\n  const result = [];\n  for (let index = 0; index < list.length; index += 1) {\n    const item = list[index];\n    const key = String(keyFn(item, index));\n    if (!seen.has(key)) {\n      seen.add(key);\n      result.push(item);\n    }\n  }\n  return result;\n}\n"
+    }
+  ]
+}

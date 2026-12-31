@@ -86,6 +86,15 @@ vibecoding/
 | `package-jetbrains.mjs` | 按平台打 zip：确认 Core 二进制 → `gradle buildPlugin -PcorePlatform=<平台>`。Gradle 取 `$GRADLE_CMD` → PATH → `./gradlew` |
 | `check-kotlin.sh` | 用 IDEA 自带 jars 直接 `kotlinc` 编译 JetBrains 源码（`-Xskip-metadata-version-check`）。**Gradle 跑不动时的快速替代** |
 | `check-terminal.sh` | 只编译 `Terminal.kt` + `TerminalCheck.kt` 跑 19 项断言（不需要 IDEA jar，并入 `pnpm check:jb` / `pnpm check:terminal`） |
+| `golden.mjs` | 黄金任务集跑分器：真 Core 二进制 + 评测壳（真 fs / 真 spawn）+ 隐藏测试判分；`--mode replay`（假模型，CI）与 `--mode live`（真 provider，本地）。详见 `docs/as-built/golden-tasks.md` |
+
+### golden/
+
+| 文件 | 说明 |
+|---|---|
+| `golden/workspace/**` | 夹具：零依赖 ESM JS 小库（6 模块 + 可见测试），JSDoc 是契约，代码故意有 12 处缺陷/缺失 |
+| `golden/tasks/<id>/` | 12 个任务：`task.json`（prompt）、`<id>.test.mjs`（隐藏测试，67 用例）、`solution.json`（replay 神谕写入） |
+| `golden/reports/` | 跑分产物（gitignore） |
 
 ### 顶层与配置
 

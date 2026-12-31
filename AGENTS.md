@@ -1,6 +1,6 @@
 # AGENTS.md — 给 AI 编码代理的交接说明
 
-> 状态：现行 · 最后更新 2026-12-29 · 适用：任何接管本仓库的 AI agent / LLM
+> 状态：现行 · 最后更新 2026-12-31 · 适用：任何接管本仓库的 AI agent / LLM
 >
 > 如果你是接手这个仓库的自动化代理，**先读完本文件再动手**。人类请从
 > [`docs/handbook/onboarding.md`](docs/handbook/onboarding.md) 开始。
@@ -11,10 +11,11 @@ JetBrains IDEA 与 VS Code 的**自主改代码**插件（类 Cline / Devin 的�
 共享 TypeScript Core（独立子进程、编译成单二进制）+ 两个薄壳，中间是一条自己定义的
 stdio JSON-RPC 协议。团队项目，目标是从骨架长成正式产品。
 
-**当前状态：M2 进行中（第一块代码索引 L1 已落地）。** 模型接入 + Agent 循环 + 只读工具层 +
+**当前状态：M2 进行中（代码索引 L1、黄金任务集 v1 已落地）。** 模型接入 + Agent 循环 + 只读工具层 +
 `write_file` + checkpoint/回滚 + **词法代码索引（`find_symbol`/`file_outline`，BM25，非语义检索）** +
 **诊断回灌（`get_diagnostics` + 写完自动查一次，两端壳都实现了取数）** +
-**`run_terminal` / `terminal/run`（两边壳都起进程，截断在 Core 做）**已接通；
+**`run_terminal` / `terminal/run`（两边壳都起进程，截断在 Core 做）** +
+**黄金任务集 v1（12 个任务，`pnpm golden:replay` 进 CI；真模型 live 分数尚无）**已接通；
 **VS Code 侧**"读 → 提议改 → 人批准 → 落盘 → 不满意就回滚"这条链端到端跑通（冒烟测试五轮真跑）。
 仍缺：语义/向量检索；JetBrains 侧写入与审批弹窗**没在真实 IDE 里人手点击过**（详见 §已知缺口）。
 所以准确说法是"**VS Code 里能改代码（每次改动都要你点同意，改错能一键回滚），IDEA 里目前只能读**"。
@@ -36,7 +37,7 @@ stdio JSON-RPC 协议。团队项目，目标是从骨架长成正式产品。
 ```bash
 export PATH="$HOME/.local/bin:$PATH"   # 本机需要（bun 在 ~/.bun/bin）
 pnpm verify     # typecheck + build + plain:check + 版本号一致 + protocol/core 测试 + 冒烟
-pnpm preflight  # verify + 按宿主机打包 Core + 探测二进制（= CI verify job 的覆盖面，推送前跑这个）
+pnpm preflight  # verify + 按宿主机打包 Core + 探测二进制 + 黄金任务集 replay（= CI verify job 的覆盖面，推送前跑这个）
 pnpm ci:status  # 查当前 HEAD 的 CI 真实结论（公开 REST API，无需 gh/token；退出码 2 = 还在跑）
 ```
 
@@ -50,6 +51,8 @@ pnpm -r test
 pnpm smoke              # VS Code 无头冒烟（真实起进程）
 pnpm core:pack:host     # 只编译当前平台二进制（快）
 pnpm probe dist/core/vibecoding-core-darwin-arm64   # 真实握手探测
+pnpm golden:replay      # 黄金任务集：假模型 + 真 Core + 隐藏测试判分（链路/判分器自检，不衡量模型）
+pnpm golden:live        # 黄金任务集真模型跑分（要 GOLDEN_API_KEY/GOLDEN_MODEL，不在 CI；尚无基线数据）
 pnpm fixtures:check    # Kotlin 侧帧契约（需 kotlinc；TS 侧已在 pnpm test 里）
 pnpm release:manifest && pnpm release:verify   # 发布前：产物清单 + 校验和自验
 ```
@@ -76,6 +79,8 @@ Gradle 跑不动时（沙箱/网络受限）：`scripts/check-kotlin.sh` 用 IDE
 | Kotlin 帧实现 | `extensions/jetbrains/src/main/kotlin/dev/vibecoding/jetbrains/Framing.kt` |
 | Kotlin 连接与 `fs/*` | `.../CoreConnection.kt` |
 | IDEA 面板 + toolWindow 工厂 | `.../ChatPanel.kt`（含 `VibecodingToolWindowFactory`） |
+| 黄金任务集跑分器 | `scripts/golden.mjs`（剧情与口径见 `docs/as-built/golden-tasks.md`） |
+| 黄金任务：夹具 / 任务 | `golden/workspace/`（故意有缺陷的小 JS 库）、`golden/tasks/<id>/`（12 个任务） |
 | CI | `.github/workflows/ci.yml` |
 
 完整逐文件说明见 [`docs/as-built/repo-map.md`](docs/as-built/repo-map.md)。
@@ -107,6 +112,7 @@ Gradle 跑不动时（沙箱/网络受限）：`scripts/check-kotlin.sh` 用 IDE
 | `request/permission` 往返 | ✅ Core 侧 `PermissionBroker`（5 分钟超时；超时/非法/`requestId` 不匹配一律拒绝），壳侧两端有最小应答 |
 | Agent 循环 | ✅ v1（模型 → 工具 → 回灌，最多 12 步；步数/重复/取消三道刹车） |
 | checkpoint / 回滚 | ✅ VS Code：每轮第一次改文件前自动建快照（影子 git 仓库，不碰用户 `.git`），本轮结束补记"写完之后"；命令「回滚到某个版本」按文件回滚，用户手改过的只报冲突不覆盖。11 例真 git 单测 + 冒烟真回滚；**JetBrains 无**（如实声明 `checkpoint: false`），**没有真机人手点击验证** |
+| 黄金任务集（M2 评测） | 🟡 v1 起步：**12 个任务**（目标 30），夹具为零依赖 JS 小库；`pnpm golden:replay` 在 CI 里守 harness 与隐藏测试（12/12，负向对照全红，判分器做过变异验证）。**live 真模型跑分一次没跑过，无成功率/成本基线**；评测壳自实现 fs/terminal，不走真 IDE 壳，`diagnostics/get` 恒 `analyzed:0`。详见 [`docs/as-built/golden-tasks.md`](docs/as-built/golden-tasks.md) |
 | 代码索引（L1） | ✅ **词法**索引，不是语义检索：`fs/glob` 枚举 → `fs/read` 读文本 → 正则切符号块（function/class/method/interface/type/const/enum/module）+ BM25 排序 + 符号表；`index/build` 可显式重建，进度经 `indexStatus` 事件（scanning/ready/failed）推到两端壳；`find_symbol` / `file_outline` 两个只读工具，`write_file` 成功后自动 `refresh` 该文件。**只在内存里，不落盘**；`semanticIndex` 仍为 `false`（没有向量/嵌入） |
 
 **写代码前先确认真实状态**，别基于"应该有"的假设扩展。协议里定义了 ≠ Core 注册了。
@@ -174,6 +180,7 @@ export PATH="$HOME/.local/bin:/opt/homebrew/bin:$HOME/.bun/bin:$PATH"
 | `docs/as-built/protocol-reference.md` | 协议完整参考 + 两端实现矩阵 |
 | `docs/as-built/repo-map.md` | 逐文件说明 + "想改 X 动哪里" |
 | `docs/as-built/testing.md` | 测试分层、CI 结构、**未覆盖的缺口** |
+| `docs/as-built/golden-tasks.md` | 黄金任务集（M2 评测）：结构、跑分器、两种模式、已验证/不能说明的事 |
 | `docs/handbook/` | 新人上手、术语表 |
 | `docs/process/` | 协作流程、发布流程、DoD、**踩坑记录** |
 | `docs/process/signing.md` | 签名与完整性：哪条已验证、哪条没跑过、证书怎么给 |
@@ -215,7 +222,8 @@ export PATH="$HOME/.local/bin:/opt/homebrew/bin:$HOME/.bun/bin:$PATH"
    ~~JetBrains 审批 UI + `fs/write`~~ ✅（回滚仍只有 VS Code 有）→ 代码索引 L1 ✅
    （词法符号 + BM25；向量/语义检索仍无）→ ~~诊断回灌 1.6~~ ✅（两端壳都取了数，
    真机未点）→ ~~`terminal/run`~~ ✅（两端壳都起进程，**真机未跑**；无 TTY）
-   → 仍缺：真机/真模型下的验收演示与黄金任务集
+   → 黄金任务集 v1 ✅（12/30 个任务，replay 跑分进 CI；**live 真模型无数据**）
+   → 仍缺：真机/真模型下的验收演示、黄金任务集补齐到 30 个并跑出 live 基线
 
 7.1 **CI 的 macOS job 会因 runner 供给不足被 cancelled**（2026-12-30 连续两次：
    `verify (macos-latest)` / `run binary (macos-latest)` 记了开始时间但 `steps` 为 0、
