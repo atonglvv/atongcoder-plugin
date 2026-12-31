@@ -779,6 +779,10 @@ export const ProviderConfigureParams = z.object({
   apiKey: z.string().optional(),
   /** 设为本会话默认模型，省略时用该提供方的内置默认 */
   model: z.string().optional(),
+  /** 可选：压缩/摘要步骤用的小模型 id（省略保持不变，空字符串清除）。解析不到时回退确定性摘要 */
+  summaryModel: z.string().optional(),
+  /** 可选：plan 模式（规划步骤）用的强模型 id（省略保持不变，空字符串清除）。解析不到时用默认模型 */
+  planModel: z.string().optional(),
 })
 export type ProviderConfigureParams = z.infer<typeof ProviderConfigureParams>
 
@@ -801,6 +805,10 @@ export const ProviderListResult = z.object({
   providers: z.array(ProviderEntry),
   /** 当前会话默认模型，未配置时为 null */
   defaultModel: z.string().nullable(),
+  /** 可选：压缩摘要路由模型，未配置时为 null */
+  summaryModel: z.string().nullable(),
+  /** 可选：plan 模式规划路由模型，未配置时为 null */
+  planModel: z.string().nullable(),
 })
 export type ProviderListResult = z.infer<typeof ProviderListResult>
 

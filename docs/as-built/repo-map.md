@@ -43,7 +43,7 @@ vibecoding/
 | `src/index/*.ts` | 849 | L1 代码索引：`tokenize` / `bm25` / `chunker` / `code-index`（无原生模块、不落盘） |
 | `src/provider/anthropic.ts` | — | Anthropic 原生 Messages API 流式客户端（tool_use/tool_result 翻译、SSE 事件、错误映射） |
 | `src/provider/openai.ts` | — | OpenAI 兼容 `/chat/completions` 流式客户端 |
-| `src/compaction.ts` | — | 多轮历史压缩：按模型窗口把最老完整轮次压成摘要、保留最近完整轮次、不拆散工具配对 |
+| `src/compaction.ts` | — | 多轮历史压缩：按模型窗口把最老完整轮次压成摘要、保留最近完整轮次、不拆散工具配对；小上下文模型更早压缩并截短历史工具结果 |
 | `src/rpc.ts` | 227 | `Peer` 类：帧读写、id 分配、超时、反向调用 `call()`、错误信封 |
 | `src/editor-gateway.ts` | 155 | `EditorGateway`：把 `fsRead/fsWrite/fsList/fsSearch/fsGlob/diagnostics/runTerminal/checkpoint*` 变成 `request/editor` 往返 |
 | `src/version.ts` | 1 | 版本号单一来源（`--version` 与握手都用它） |

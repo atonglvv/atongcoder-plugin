@@ -35,7 +35,7 @@ import { EditorGateway } from './editor-gateway.js'
 import { CodeIndex, type IndexStats } from './index/code-index.js'
 import { PermissionBroker } from './permission-broker.js'
 import { PermissionEngine } from './permission.js'
-import { ProviderRegistry } from './provider/registry.js'
+import { ProviderRegistry, type ResolvedProvider } from './provider/registry.js'
 import { streamAnthropicChat } from './provider/anthropic.js'
 import {
   ProviderError,
@@ -46,7 +46,17 @@ import {
   type ToolDef,
 } from './provider/openai.js'
 import { budgetForModel, buildContext } from './context.js'
-import { compactHistory, historyBudgetForModel, summarySystemMessage } from './compaction.js'
+import {
+  MAX_SUMMARY_CHARS,
+  SMALL_WINDOW_TOOL_RESULT_CHARS,
+  clipToolResults,
+  compactHistory,
+  historyBudgetForModel,
+  isSmallContext,
+  mergeSummary,
+  messageChars,
+  summarySystemMessage,
+} from './compaction.js'
 import { estimateCost, systemPrompt } from './prompt.js'
 import { RpcError, type Peer } from './rpc.js'
 import { TOOL_CATALOG, ToolLayer, type ToolOutcome } from './tools.js'
@@ -280,7 +290,11 @@ export class AgentServer {
       })
     }
     const id = `sess_${++this.sessionSeq}`
-    const resolved = this.providers.resolve(parsed.data.model)
+    const planned =
+      parsed.data.model === undefined && parsed.data.mode === 'plan'
+        ? this.providers.resolvePlan()
+        : null
+    const resolved = planned ?? this.providers.resolve(parsed.data.model)
     // 没有可用模型时不拦着开会话：用户可能还没填 key，壳需要能创建会话再去设置里配。
     // 但要在返回值里如实写 none，别假装已选好模型。
     const model = 'error' in resolved ? 'none' : resolved.model
@@ -420,6 +434,12 @@ export class AgentServer {
 
       /** 端点明确拒收 tools 时降级为纯对话（只降一次），并把这件事如实告诉用户 */
       let useTools = true
+      const smallWindow = isSmallContext(resolved.caps.maxContext)
+      const baseSystemPrompt = systemPrompt(this.requireInit())
+      const systemContent = smallWindow
+        ? baseSystemPrompt +
+          '\n\n注意：当前模型上下文窗口较小，请小步推进：每次只读/改必要的文件，工具结果可能被截断，需要准确内容时重新读取。'
+        : baseSystemPrompt
 
       for (let step = 1; ; step++) {
         if (signal.aborted) {
@@ -439,22 +459,41 @@ export class AgentServer {
           break
         }
 
-        // 历史超预算时先压缩最老的完整轮次；最近几轮原样保留
-        const compacted = compactHistory(session.messages, session.summary, {
+        // 历史超预算时先压缩最老的完整轮次；最近几轮原样保留。
+        // 小上下文模型额外把历史工具结果截短（只影响发出去的副本/压缩后的历史，不丢工具配对）。
+        const historyInput = smallWindow
+          ? clipToolResults(session.messages, SMALL_WINDOW_TOOL_RESULT_CHARS)
+          : session.messages
+        const compacted = compactHistory(historyInput, session.summary, {
           budgetChars: historyBudgetForModel(resolved.caps.maxContext),
         })
+        let historyForRequest = compacted.messages
         if (compacted.changed) {
+          let finalSummary = compacted.summary
+          let summaryChars = compacted.summaryChars
+          let afterChars = compacted.afterChars
+          const summaryTarget = this.providers.resolveSummary()
+          if (summaryTarget && compacted.droppedMessages.length > 0 && compacted.summary !== '') {
+            const generated = await this.summarizeHistory(summaryTarget, compacted.summary, signal)
+            if (generated !== null) {
+              finalSummary = mergeSummary('', generated, MAX_SUMMARY_CHARS)
+              summaryChars = finalSummary.length
+              afterChars =
+                finalSummary.length + compacted.messages.reduce((n, m) => n + messageChars(m), 0)
+            }
+          }
           session.messages = compacted.messages
-          session.summary = compacted.summary
+          session.summary = finalSummary
           this.emit({
             type: 'compaction',
             turnId,
             beforeChars: compacted.beforeChars,
-            afterChars: compacted.afterChars,
+            afterChars,
             summarizedMessages: compacted.summarizedMessages,
-            summaryChars: compacted.summaryChars,
+            summaryChars,
           })
         }
+        historyForRequest = compacted.messages
 
         let assistant = ''
         const calls = new Map<number, { id: string; name: string; args: string }>()
@@ -463,9 +502,9 @@ export class AgentServer {
           apiKey: resolved.apiKey,
           model: resolved.model,
           messages: [
-            { role: 'system' as const, content: systemPrompt(this.requireInit()) },
+            { role: 'system' as const, content: systemContent },
             ...(session.summary !== '' ? [summarySystemMessage(session.summary)] : []),
-            ...session.messages,
+            ...historyForRequest,
           ],
           signal,
           maxTokens: resolved.caps.maxOutput,
@@ -723,6 +762,49 @@ export class AgentServer {
     } finally {
       this.inflight.delete(turnId)
     }
+  }
+
+  /**
+   * 可选的摘要路由：用配置的小/本地模型把压缩摘要再浓缩一遍。
+   * 只负责返回文本；调用失败返回 null，由调用方回退确定性摘要（不能因为摘要失败让整轮断掉）。
+   */
+  private async summarizeHistory(
+    target: ResolvedProvider,
+    source: string,
+    signal: AbortSignal,
+  ): Promise<string | null> {
+    const maxContext = target.caps.maxContext > 0 ? target.caps.maxContext : 32_000
+    const maxInput = Math.max(2_000, Math.min(12_000, Math.floor(maxContext * 4 * 0.5)))
+    const clipped = source.length > maxInput ? source.slice(source.length - maxInput) : source
+    const options = {
+      baseUrl: target.baseUrl,
+      apiKey: target.apiKey,
+      model: target.model,
+      messages: [
+        {
+          role: 'system' as const,
+          content:
+            '你是对话摘要助手。把给定的会话摘要压缩成简洁的中文要点，保留用户目标、已修改文件、' +
+            '工具结论、失败/未完成事项；不要编造摘要里没有内容；只输出摘要正文。',
+        },
+        { role: 'user' as const, content: clipped },
+      ],
+      signal,
+      maxTokens: Math.min(1024, target.caps.maxOutput > 0 ? target.caps.maxOutput : 1024),
+    }
+    let out = ''
+    try {
+      const stream =
+        target.provider === 'anthropic' ? streamAnthropicChat(options) : streamChat(options)
+      for await (const chunk of stream) {
+        if (chunk.text) out += chunk.text
+      }
+    } catch (err) {
+      if (err instanceof ProviderError && err.code === 'CANCELLED') throw err
+      return null
+    }
+    const text = out.trim()
+    return text === '' ? null : text
   }
 
   /** 单次工具结果 → toolCall 事件的终态（done / denied / failed） */

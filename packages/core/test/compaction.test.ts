@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  clipToolResults,
   compactHistory,
   historyBudgetForModel,
+  isSmallContext,
+  mergeSummary,
   MAX_SUMMARY_CHARS,
   messageChars,
   summarySystemMessage,
@@ -21,10 +24,31 @@ const toolTurn = (id: string, name: string, args: string, result: string): ChatM
 ]
 
 describe('historyBudgetForModel', () => {
-  it('按窗口 65% 估算并夹在 8k–160k 字符，未知窗口按 32k token', () => {
+  it('普通模型按窗口 65% 估算（夹 8k–160k），未知窗口按 32k token', () => {
     expect(historyBudgetForModel(undefined)).toBe(83_200)
-    expect(historyBudgetForModel(1_000)).toBe(8_000)
+    expect(historyBudgetForModel(64_000)).toBe(160_000)
     expect(historyBudgetForModel(1_000_000)).toBe(160_000)
+  })
+
+  it('小上下文模型（≤32k，典型本地模型）更早压缩：35% 且夹 4k–16k', () => {
+    expect(isSmallContext(32_768)).toBe(true)
+    expect(isSmallContext(32_769)).toBe(false)
+    expect(isSmallContext(undefined)).toBe(false)
+    expect(historyBudgetForModel(1_000)).toBe(4_000)
+    expect(historyBudgetForModel(8_192)).toBe(11_468)
+    expect(historyBudgetForModel(32_768)).toBe(16_000)
+  })
+
+  it('小上下文模型把历史工具结果截短并明确标注，仍保留配对', () => {
+    const long = 'r'.repeat(800)
+    const messages = [user('u'), ...toolTurn('c1', 'read_file', '{}', long)]
+    const clipped = clipToolResults(messages, 500)
+    expect(clipped).toHaveLength(3)
+    expect(clipped[1]?.tool_calls?.[0]?.id).toBe('c1')
+    expect(clipped[2]?.tool_call_id).toBe('c1')
+    expect(String(clipped[2]?.content)).toContain('工具结果已截断，原长 800 字符')
+    expect(String(clipped[2]?.content).length).toBeLessThan(600)
+    expect(clipToolResults(messages, 1000)).toBe(messages)
   })
 })
 

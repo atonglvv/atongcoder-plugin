@@ -1502,6 +1502,162 @@ describe('Core 端到端', () => {
     }
   })
 
+  it('小上下文模型降级：系统提示要求小步走，历史工具结果被截短并标注', async () => {
+    const model = await startScriptedModel([
+      toolCallDeltas('call_big', 'read_file', '{"path":"src/big.ts"}'),
+      [{ content: '看完了' }],
+    ])
+    try {
+      const c = makeClient()
+      await c.request(Methods.initialize, INIT_PARAMS)
+      await c.request(Methods.providerConfigure, {
+        provider: 'ollama',
+        baseUrl: model.url,
+        model: 'qwen2.5-coder:7b',
+      })
+      const created = await c.request(Methods.sessionCreate, {})
+      const sessionId = (created['result'] as Json)['sessionId'] as string
+
+      const promptPromise = c.request(Methods.sessionPrompt, { sessionId, text: '读 src/big.ts' })
+      const readReq = await c.expectMessage(
+        (m) => m['method'] === Methods.requestEditor && (m['params'] as Json)['op'] === 'fs/read',
+        'fs/read',
+      )
+      c.respond(readReq['id'], {
+        text: 'A'.repeat(2_000),
+        version: 'v1',
+        eol: '\n',
+        fromBuffer: true,
+        truncated: false,
+      })
+      await promptPromise
+      await c.expectMessage(
+        (m) => m['params'] != null && (m['params'] as Json)['type'] === 'turnEnd',
+        'turnEnd',
+      )
+
+      const second = JSON.parse(model.requests.at(-1)!.body) as {
+        messages: Array<{ role: string; content: string | null }>
+      }
+      expect(String(second.messages[0]?.content)).toContain('上下文窗口较小')
+      const toolMsg = second.messages.find((m) => m.role === 'tool')
+      expect(String(toolMsg?.content)).toContain('工具结果已截断，原长')
+      expect(String(toolMsg?.content).length).toBeLessThan(650)
+    } finally {
+      await model.close()
+    }
+  })
+
+  it('摘要路由：配置 summaryModel 后压缩摘要交给小模型生成，主请求带上模型摘要', async () => {
+    const main = await startMockModel({ chunks: ['收到'], finishReason: 'stop' })
+    const summary = await startMockModel({ chunks: ['模型摘要：早期轮次已合并'], finishReason: 'stop' })
+    try {
+      const c = makeClient()
+      await c.request(Methods.initialize, INIT_PARAMS)
+      await c.request(Methods.providerConfigure, {
+        provider: 'openai-compatible',
+        baseUrl: main.url,
+        apiKey: 'sk-e2e-test',
+        model: 'mock-coder',
+      })
+      await c.request(Methods.providerConfigure, {
+        provider: 'ollama',
+        baseUrl: summary.url,
+        model: 'qwen2.5-coder:7b',
+      })
+      await c.request(Methods.providerConfigure, {
+        provider: 'openai-compatible',
+        summaryModel: 'qwen2.5-coder:7b',
+      })
+      const listed = await c.request(Methods.providerList)
+      expect((listed['result'] as Json)['summaryModel']).toBe('qwen2.5-coder:7b')
+
+      const created = await c.request(Methods.sessionCreate, { model: 'mock-coder' })
+      const sessionId = (created['result'] as Json)['sessionId'] as string
+      const big = 'x'.repeat(30_000)
+      for (let i = 1; i <= 6; i++) {
+        await c.request(Methods.sessionPrompt, { sessionId, text: `第${i}轮 ${big}` })
+        await c.expectMessage(
+          (m) =>
+            m['params'] != null &&
+            (m['params'] as Json)['type'] === 'turnEnd' &&
+            (m['params'] as Json)['turnId'] === `turn_${i}`,
+          `第 ${i} 轮 turnEnd`,
+        )
+      }
+
+      expect(summary.requests.length).toBeGreaterThanOrEqual(1)
+      const summaryBody = JSON.parse(summary.requests[0]!.body) as {
+        model: string
+        messages: Array<{ role: string; content: string }>
+        tools?: unknown
+      }
+      expect(summaryBody.model).toBe('qwen2.5-coder:7b')
+      expect(summaryBody.tools).toBeUndefined()
+      expect(summaryBody.messages[0]?.role).toBe('system')
+      expect(summaryBody.messages[1]?.content).toContain('第1轮')
+
+      const mainBody = JSON.parse(main.requests.at(-1)!.body) as {
+        messages: Array<{ role: string; content: string | null }>
+      }
+      expect(String(mainBody.messages[1]?.content)).toContain('模型摘要：早期轮次已合并')
+    } finally {
+      await main.close()
+      await summary.close()
+    }
+  })
+
+  it('plan 模式路由：配置 planModel 后 plan 会话走规划模型，act 会话仍走默认模型', async () => {
+    const main = await startMockModel({ chunks: ['默认模型回答'], finishReason: 'stop' })
+    const plan = await startMockModel({ chunks: ['规划模型回答'], finishReason: 'stop' })
+    try {
+      const c = makeClient()
+      await c.request(Methods.initialize, INIT_PARAMS)
+      await c.request(Methods.providerConfigure, {
+        provider: 'openai-compatible',
+        baseUrl: main.url,
+        apiKey: 'sk-e2e-test',
+        model: 'mock-coder',
+      })
+      await c.request(Methods.providerConfigure, {
+        provider: 'ollama',
+        baseUrl: plan.url,
+        model: 'qwen2.5-coder:7b',
+      })
+      await c.request(Methods.providerConfigure, {
+        provider: 'openai-compatible',
+        model: 'mock-coder',
+        planModel: 'qwen2.5-coder:7b',
+      })
+
+      const planned = await c.request(Methods.sessionCreate, { mode: 'plan' })
+      const planSession = (planned['result'] as Json)['sessionId'] as string
+      expect((planned['result'] as Json)['model']).toBe('qwen2.5-coder:7b')
+      expect((planned['result'] as Json)['provider']).toBe('ollama')
+      await c.request(Methods.sessionPrompt, { sessionId: planSession, text: '先规划一下' })
+      await c.expectMessage(
+        (m) => m['params'] != null && (m['params'] as Json)['type'] === 'turnEnd',
+        'plan turnEnd',
+      )
+      expect(plan.requests.length).toBe(1)
+      expect(main.requests.length).toBe(0)
+
+      const acted = await c.request(Methods.sessionCreate, { mode: 'act' })
+      const actSession = (acted['result'] as Json)['sessionId'] as string
+      expect((acted['result'] as Json)['model']).toBe('mock-coder')
+      await c.request(Methods.sessionPrompt, { sessionId: actSession, text: '直接改' })
+      await c.expectMessage(
+        (m) => m['params'] != null && (m['params'] as Json)['type'] === 'turnEnd',
+        'act turnEnd',
+      )
+      expect(main.requests.length).toBe(1)
+      expect(plan.requests.length).toBe(1)
+    } finally {
+      await main.close()
+      await plan.close()
+    }
+  })
+
   it('上下文：@文件 经壳的 fs/read 展开进提示词，并推送 context 统计事件', async () => {
     const model = await startMockModel({ chunks: ['好的'], finishReason: 'stop' })
     try {

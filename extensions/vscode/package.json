@@ -87,6 +87,16 @@
           "type": "string",
           "default": "",
           "description": "模型 id。留空使用提供方默认模型。自建端点必须填。"
+        },
+        "vibecoding.summaryModel": {
+          "type": "string",
+          "default": "",
+          "description": "可选的摘要/压缩路由模型 id（建议小模型或本地模型）。留空则使用确定性本地摘要；解析不到时也会自动回退。"
+        },
+        "vibecoding.planModel": {
+          "type": "string",
+          "default": "",
+          "description": "可选的 plan 模式规划路由模型 id（建议强模型）。留空或解析不到时使用默认模型。"
         }
       }
     }

@@ -7,6 +7,23 @@
 
 ## [Unreleased]
 
+### 新增（M2 · 小上下文降级与模型路由）
+
+- `provider/configure` 新增可选 `summaryModel`（省略保持不变、空字符串清除），`provider/list` 返回
+  `summaryModel`；VS Code 壳新增 `vibecoding.summaryModel` 设置项并随配置下发（JetBrains 暂未提供设置入口）
+- 历史压缩触发时若 `summaryModel` 可解析（已配置提供方且就绪），用该模型（不带工具、摘要专用系统提示）
+  重新浓缩压缩摘要；调用失败/返回空/模型未配置时回退确定性摘要，不影响本轮；摘要请求用量**暂不计入本轮 token/成本汇总**
+- 小上下文模型（`maxContext ≤ 32768` token，典型为本地 Ollama/LM Studio）：
+  - 历史预算从窗口 65%（夹 8k–160k 字符）改为 35%（夹 4k–16k 字符），更早压缩、最近轮次规则不变
+  - 发送前把历史工具结果截到 500 字符并明确标注原长（不拆 `assistant(tool_calls)`/`tool` 配对）
+  - 系统提示追加「上下文窗口较小，请小步推进」的行为约束
+- `provider/configure` 另新增可选 `planModel`（省略保持、空串清除），`provider/list` 返回 `planModel`；
+  新建 `mode:'plan'` 且未显式指定模型时优先使用可解析的 `planModel`，否则回退默认模型
+  （plan 会话整轮走该模型，未做会话内步骤级切换）；VS Code 新增 `vibecoding.planModel` 设置项；
+  JetBrains 暂未提供 `summaryModel`/`planModel` 设置入口
+- 验证：core 测试 186 → 193（compaction +2、provider registry +2、e2e +3，共 30 项 e2e）。
+  仅用本地假模型端点验证路由与降级行为；**未在真小模型/真摘要模型上验证摘要质量；planModel 只做会话级路由，更细粒度 planning 步骤未做**
+
 ### 新增（M2 · Anthropic 原生 Provider 适配）
 
 - 新增 `packages/core/src/provider/anthropic.ts`：Anthropic Messages API 流式客户端

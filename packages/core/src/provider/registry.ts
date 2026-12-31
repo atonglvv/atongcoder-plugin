@@ -27,12 +27,18 @@ interface ProviderState {
 export class ProviderRegistry {
   private readonly states = new Map<ProviderId, ProviderState>()
   private defaultModel: string | null = null
+  /** 摘要/压缩步骤的可选路由模型；null = 不路由（确定性摘要） */
+  private summaryModel: string | null = null
+  /** plan 模式规划步骤的可选强模型；null = 用默认模型 */
+  private planModel: string | null = null
 
   configure(input: {
     provider: ProviderId
     baseUrl?: string
     apiKey?: string
     model?: string
+    summaryModel?: string
+    planModel?: string
   }): ProviderConfigureResult {
     const defaults = defaultsFor(input.provider)
     const prev = this.states.get(input.provider)
@@ -59,6 +65,14 @@ export class ProviderRegistry {
     if (input.model && !this.findModel(input.provider, input.model)) {
       state.extraModels = [makeUnknownModel(input.provider, input.model), ...state.extraModels]
     }
+    if (input.summaryModel !== undefined) {
+      const trimmed = input.summaryModel.trim()
+      this.summaryModel = trimmed === '' ? null : trimmed
+    }
+    if (input.planModel !== undefined) {
+      const trimmed = input.planModel.trim()
+      this.planModel = trimmed === '' ? null : trimmed
+    }
 
     return { ok: true, entry: this.entryOf(input.provider) }
   }
@@ -67,7 +81,30 @@ export class ProviderRegistry {
     // 全部列出（未配置的 hasApiKey=false），让 UI 能"点一下就配"，
     // 而不是让用户先猜我们支持哪些提供方
     const providers: ProviderEntry[] = ALL_PROVIDERS.map((id) => this.entryOf(id))
-    return { providers, defaultModel: this.defaultModel }
+    return {
+      providers,
+      defaultModel: this.defaultModel,
+      summaryModel: this.summaryModel,
+      planModel: this.planModel,
+    }
+  }
+
+  /** 摘要步骤路由目标；没配置或当前解析不了（缺 key 等）返回 null，由调用方回退确定性摘要 */
+  resolveSummary(): ResolvedProvider | null {
+    if (this.summaryModel === null) return null
+    const resolved = this.resolve(this.summaryModel)
+    return 'error' in resolved ? null : resolved
+  }
+
+  configuredSummaryModel(): string | null {
+    return this.summaryModel
+  }
+
+  /** plan 模式路由目标；没配置或解析不了（缺 key 等）返回 null，由调用方用默认模型 */
+  resolvePlan(): ResolvedProvider | null {
+    if (this.planModel === null) return null
+    const resolved = this.resolve(this.planModel)
+    return 'error' in resolved ? null : resolved
   }
 
   /** 有 key 或本地端点 = 可以直接用 */

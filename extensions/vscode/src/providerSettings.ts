@@ -28,6 +28,10 @@ export interface ProviderSettings {
   baseUrl?: string
   model?: string
   apiKey?: string
+  /** 可选：历史压缩/摘要路由模型 id（留空走确定性摘要） */
+  summaryModel?: string
+  /** 可选：plan 模式规划路由强模型 id（留空用默认模型） */
+  planModel?: string
 }
 
 /**
@@ -53,11 +57,15 @@ export async function readProviderSettings(
 
   const baseUrl = cfg.get<string>('baseUrl', '').trim()
   const model = cfg.get<string>('model', '').trim()
+  const summaryModel = cfg.get<string>('summaryModel', '').trim()
+  const planModel = cfg.get<string>('planModel', '').trim()
 
   return {
     provider,
     ...(baseUrl ? { baseUrl } : {}),
     ...(model ? { model } : {}),
+    ...(summaryModel ? { summaryModel } : {}),
+    ...(planModel ? { planModel } : {}),
     ...(apiKey ? { apiKey } : {}),
   }
 }

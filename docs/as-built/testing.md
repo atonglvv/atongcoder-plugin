@@ -18,7 +18,7 @@ pnpm verify          # = typecheck + build + plain:check + 所有测试 + VS Cod
 | 1 | `pnpm typecheck` | 全仓 `tsc --noEmit`，严格模式 |
 | 2 | `pnpm build` | protocol → core → vscode 依次构建（**顺序不能反**） |
 | 3 | `pnpm plain:check` | Core 零原生模块护栏 |
-| 4 | `pnpm -r test` | protocol 37 项 + core 186 项 + VS Code 壳 66 项 |
+| 4 | `pnpm -r test` | protocol 37 项 + core 193 项 + VS Code 壳 66 项 |
 | 5 | `pnpm smoke` | VS Code 无头冒烟（真实起进程） |
 
 > 第 2 步的顺序是踩过的坑：`core` 依赖 `protocol/dist`，
@@ -32,10 +32,10 @@ pnpm verify          # = typecheck + build + plain:check + 所有测试 + VS Cod
 | 契约：协议 fixture | `packages/protocol/src/fixtures.test.ts` | 27 | 两端共用的帧样例可解析、错误用例被拒 |
 | 单元：SSE 解析 | `packages/core/test/sse.test.ts` | 7 | 任意切分下解析结果一致（含逐字节喂入、CRLF、多行 data、无尾空行） |
 | 单元：provider + 注册表 | `packages/core/test/provider.test.ts` | 17 | 真 HTTP 假端点上的流式/错误映射/取消；密钥三态与自建端点 |
-| 集成：Core 端到端 | `packages/core/test/e2e.test.ts` | 27 | 真实 spawn 子进程后的完整协议行为，含真流式往返、取消中断、工具循环与审批往返、`find_symbol` 建索引路径、`get_diagnostics` 与写完自动回灌、`run_terminal` 审批后跑命令、`@文件` 上下文经壳 `fs/read` 展开并推 `context` 事件、连续 6 轮 30k 字符触发历史压缩并断言摘要 system 消息、Anthropic 原生协议工具循环（请求头/请求体/tool_use+tool_result 翻译） |
+| 集成：Core 端到端 | `packages/core/test/e2e.test.ts` | 30 | 真实 spawn 子进程后的完整协议行为，含真流式往返、取消中断、工具循环与审批往返、`find_symbol` 建索引路径、`get_diagnostics` 与写完自动回灌、`run_terminal` 审批后跑命令、`@文件` 上下文经壳 `fs/read` 展开并推 `context` 事件、连续 6 轮 30k 字符触发历史压缩并断言摘要 system 消息、Anthropic 原生协议工具循环（请求头/请求体/tool_use+tool_result 翻译）、小上下文降级（系统提示+工具结果截断）、`summaryModel` 摘要路由、`planModel` 规划路由（plan/act 会话） |
 | 单元：上下文构建器 | `packages/core/test/context.test.ts` | 6 | `@文件`/`@文件夹/`（含引号路径、忽略代码块与邮箱）解析、模型窗口预算夹取、优先级与去重、超限头尾裁剪与省略标记、预算耗尽记 `skipped`、无上下文直通 |
 | 单元：Anthropic 适配 | `packages/core/test/anthropic.test.ts` | 5 | `/v1/messages` 路径拼接、system 顶层提取、tool_use/tool_result 翻译与连续 user 合并、工具定义 `input_schema`、SSE 事件（文本/思考/工具参数分片/usage/stop_reason）解析、401 错误映射 |
-| 单元：历史压缩 | `packages/core/test/compaction.test.ts` | 7 | 窗口预算夹取、预算内不动、超预算丢最老完整轮次并生成摘要、工具调用与结果不拆散、最近单元保留、摘要上限与省略标记、`summarySystemMessage` 与消息字符估算 |
+| 单元：历史压缩 | `packages/core/test/compaction.test.ts` | 9 | 窗口预算夹取（含小上下文 35%/4k–16k）、预算内不动、超预算丢最老完整轮次并生成摘要、工具调用与结果不拆散、最近单元保留、摘要上限与省略标记、`summarySystemMessage` 与消息字符估算、小上下文工具结果截短并标注、被压消息/增量摘要返回 |
 | 单元：代码索引 | `packages/core/test/index.test.ts` | 23 | 标识符切分、BM25 排序与增量、符号切块行号、`CodeIndex` 构建/刷新/截断/进度 |
 | 单元：权限 / 审批往返 / 工具 / 回滚 | `packages/core/test/{permission,permission-broker,tools,checkpoint}.test.ts` | 31 / 6 / 36 / 8 | 路径逃逸与模式、审批超时拒绝、工具经壳执行与拒绝零 IPC、诊断过滤与截断、`run_terminal` 审批/越界/超时/截断、快照幂等 |
 | 单元：终端输出截断 | `packages/core/test/terminal-output.test.ts` | 10 | 头 25%/尾 75% 预算、永不超上限、多字节不留 `U+FFFD`、正好等于上限不算截断、退化只留尾 |

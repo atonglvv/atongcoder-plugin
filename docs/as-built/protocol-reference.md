@@ -46,7 +46,7 @@ Content-Length: <字节数>\r\n
 | `session/load` | 壳 → Core | ❌ 未注册 → `methodNotFound` |
 | `permission/respond` | 壳 → Core | ❌ 未注册 |
 | `provider/list` | 壳 → Core | ✅ 已实现（列出 6 个提供方，未配置的 `hasApiKey=false`） |
-| `provider/configure` | 壳 → Core | ✅ 已实现（下发 baseUrl/model/apiKey，**密钥只存内存、不落盘**） |
+| `provider/configure` | 壳 → Core | ✅ 已实现（下发 baseUrl/model/apiKey/summaryModel/planModel，**密钥只存内存、不落盘**；summaryModel 仅摘要路由，planModel 仅 plan 模式会话默认路由） |
 | `provider/probe` | 壳 → Core | ✅ 已实现（`max_tokens:1` 的真实往返，返回延迟与回显，用于验证"通道真的通"） |
 | `index/build` | 壳 → Core | ✅ 建/重建 L1 词法索引，返回 `IndexStats{files,symbols,chunks,bytes,truncatedGlob,skippedLarge,builtAt}`；`force=false` 时已建好就直接复用（`reused:true`）。`index/status` 仍未注册（进度走 `indexStatus` 事件） |
 | `checkpoint/list` `checkpoint/restore` | 壳 → Core | ❌ 未注册 |
@@ -205,8 +205,8 @@ JSON-RPC 层标准码另有一套：`-32700` 解析错误、`-32600` 非法请�
 
 | 方法 | 请求 | 响应 |
 |---|---|---|
-| `provider/list` | 无 | `{providers: ProviderEntry[], defaultModel}` |
-| `provider/configure` | `{provider, baseUrl?, apiKey?, model?}` | `{ok, entry}` |
+| `provider/list` | 无 | `{providers: ProviderEntry[], defaultModel, summaryModel, planModel}` |
+| `provider/configure` | `{provider, baseUrl?, apiKey?, model?, summaryModel?, planModel?}` | `{ok, entry}` |
 | `provider/probe` | `{model?}` | `{ok, model, latencyMs, reply}` |
 
 `ProviderEntry = {provider, label, baseUrl, hasApiKey, models: ModelInfo[]}`。

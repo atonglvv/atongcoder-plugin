@@ -17,9 +17,16 @@ import type { ChatMessage } from './provider/openai.js'
 const APPROX_CHARS_PER_TOKEN = 4
 /** 历史最多占模型窗口的 65%，给系统提示、当前输出留余地 */
 const HISTORY_WINDOW_FRACTION = 0.65
+/** 小上下文模型（本地 8k/16k 档）：更早压缩，只给小比例的历史预算 */
+const SMALL_CONTEXT_TOKENS = 32_768
+const SMALL_HISTORY_WINDOW_FRACTION = 0.35
+const SMALL_MIN_HISTORY_BUDGET = 4_000
+const SMALL_MAX_HISTORY_BUDGET = 16_000
 const DEFAULT_MAX_CONTEXT = 32_000
 const MIN_HISTORY_BUDGET = 8_000
 const MAX_HISTORY_BUDGET = 160_000
+/** 小上下文模型保留的最近工具结果上限；避免一条长日志把窗口撑爆 */
+export const SMALL_WINDOW_TOOL_RESULT_CHARS = 500
 /** 摘要默认上限；再大就失去了压缩的意义 */
 export const MAX_SUMMARY_CHARS = 6_000
 /** 每个单元摘要里各部分的截断上限 */
@@ -45,16 +52,43 @@ export interface CompactionResult {
   afterChars: number
   summarizedMessages: number
   summaryChars: number
+  /** 被压掉的原始消息（供可选的小模型摘要路由使用） */
+  droppedMessages: ChatMessage[]
+  /** 被压掉的消息拼成的确定性摘要（未合并旧摘要前的增量） */
+  droppedSummary: string
 }
 
 /**
- * 历史预算：取模型窗口的 65%，夹在 [8000, 160000] 字符之间。
+ * 历史预算：普通模型取窗口的 65%（夹 8000–160000 字符）；小上下文模型
+ * （≤32k token，典型是本地 Ollama/LM Studio）改用 35%（夹 4000–16000 字符）更早压缩。
  * 窗口未知时按 32k token 估算（和上下文构建器同一口径）。
  */
+export function isSmallContext(maxContext: number | undefined): boolean {
+  return typeof maxContext === 'number' && maxContext > 0 && maxContext <= SMALL_CONTEXT_TOKENS
+}
+
 export function historyBudgetForModel(maxContext: number | undefined): number {
   const tokens = typeof maxContext === 'number' && maxContext > 0 ? maxContext : DEFAULT_MAX_CONTEXT
+  if (isSmallContext(maxContext)) {
+    const raw = Math.floor(tokens * APPROX_CHARS_PER_TOKEN * SMALL_HISTORY_WINDOW_FRACTION)
+    return Math.max(SMALL_MIN_HISTORY_BUDGET, Math.min(SMALL_MAX_HISTORY_BUDGET, raw))
+  }
   const raw = Math.floor(tokens * APPROX_CHARS_PER_TOKEN * HISTORY_WINDOW_FRACTION)
   return Math.max(MIN_HISTORY_BUDGET, Math.min(MAX_HISTORY_BUDGET, raw))
+}
+
+/** 小上下文模型：把历史里的长工具结果截到上限（不拆工具调用/结果配对，只截内容） */
+export function clipToolResults(messages: ChatMessage[], maxChars: number): ChatMessage[] {
+  let changed = false
+  const out = messages.map((m) => {
+    if (m.role !== 'tool' || m.content === null || m.content.length <= maxChars) return m
+    changed = true
+    return {
+      ...m,
+      content: `${m.content.slice(0, maxChars)}\n…（工具结果已截断，原长 ${m.content.length} 字符）`,
+    }
+  })
+  return changed ? out : messages
 }
 
 /** 估算一条消息占多少字符：正文 + 工具调用名/参数，另加固定结构开销 */
@@ -122,7 +156,7 @@ function renderUnit(unit: ChatMessage[]): string {
 }
 
 /** 旧摘要 + 新摘要，超出上限时保留最新部分并明确说明省略了更早内容 */
-function mergeSummary(previous: string, added: string, maxChars: number): string {
+export function mergeSummary(previous: string, added: string, maxChars: number): string {
   const joined = [previous.trim(), added.trim()].filter((s) => s !== '').join('\n')
   if (joined.length <= maxChars) return joined
   const marker = '…（更早的摘要已省略）…\n'
@@ -160,6 +194,8 @@ export function compactHistory(
     afterChars: beforeChars,
     summarizedMessages: 0,
     summaryChars: summary.length,
+    droppedMessages: [],
+    droppedSummary: '',
   }
   if (beforeChars <= options.budgetChars) return unchanged
 
@@ -171,6 +207,8 @@ export function compactHistory(
   let chosenSummary = summary
   let chosenKept = messages
   let chosenAfter = beforeChars
+  let chosenDropped: ChatMessage[] = []
+  let chosenAdded = ''
 
   for (let drop = 1; drop <= maxDrop; drop++) {
     const dropped = units.slice(0, drop)
@@ -183,6 +221,8 @@ export function compactHistory(
     chosenSummary = candidateSummary
     chosenKept = keptFlat
     chosenAfter = after
+    chosenDropped = dropped.flat()
+    chosenAdded = added
     if (after <= options.budgetChars) break
   }
 
@@ -196,5 +236,7 @@ export function compactHistory(
     afterChars: chosenAfter,
     summarizedMessages,
     summaryChars: chosenSummary.length,
+    droppedMessages: chosenDropped,
+    droppedSummary: chosenAdded,
   }
 }
