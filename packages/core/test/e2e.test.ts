@@ -1426,7 +1426,7 @@ describe('Core 端到端', () => {
         messages: Array<{ role: string; content: Array<Record<string, unknown>> }>
         tools?: Array<{ name: string }>
       }
-      expect(firstBody.system).toContain('vibecoding')
+      expect(firstBody.system).toContain('当前 IDE：')
       expect(firstBody.messages.some((m) => m.role === 'system')).toBe(false)
       expect(firstBody.tools?.map((t) => t.name)).toContain('read_file')
 

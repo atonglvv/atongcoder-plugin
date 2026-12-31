@@ -312,7 +312,7 @@ export class McpServer {
           const line = lines[i] ?? ''
           regex.lastIndex = 0
           if (regex.test(line)) {
-            results.push(`${relative(this.root, file)}:${i + 1}: ${line.slice(0, 500)}`)
+            results.push(`${relative(this.root, file).split(sep).join('/')}:${i + 1}: ${line.slice(0, 500)}`)
             if (results.length >= maxResults) return
           }
         }
@@ -385,6 +385,6 @@ export class McpServer {
     }
     mkdirSync(resolve(path, '..'), { recursive: true })
     writeFileSync(path, content, 'utf8')
-    return `已写入 ${relative(this.root, path)}（version=${sha256(content)}）`
+    return `已写入 ${relative(this.root, path).split(sep).join('/')}（version=${sha256(content)}）`
   }
 }
