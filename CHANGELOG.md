@@ -7,6 +7,15 @@
 
 ## [Unreleased]
 
+### 修复（provider 路由与黄金任务 live 报错）
+
+- `ProviderRegistry.resolve`：同名模型出现在多个提供方时（例如目录里的 `deepseek-chat` 与用户自建
+  `openai-compatible` 端点上的同名模型），按「已配 key / 本地可用 > 显式配置过 > 目录顺序」挑，
+  不再把请求发给没配 key 的目录项并误报「还没有 API Key」；新增单测（core 162 → 163）
+- `scripts/golden.mjs`：live 模式下 `turnEnd.stopReason === 'error'` 会把 `error` 事件的 code/detail
+  写进报告 `error` 字段（之前报告里只有「隐藏测试未通过」，看不到失败原因）
+- 如实说明：live 模式仍未产出任何分数——2026-12-31 用本机 key 试跑，真端点鉴权通过但账户余额为 0（HTTP 402）
+
 ### 新增（M2 · 黄金任务集 v1：给 Agent 效果一个可重复的分数）
 
 - **夹具** `golden/workspace/`：零依赖 ESM JS 小库（`strings`/`arrays`/`validate`/`csv`/`retry`/`date`），

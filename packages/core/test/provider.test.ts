@@ -352,6 +352,22 @@ describe('ProviderRegistry', () => {
     if (!('error' in resolved)) expect(resolved.baseUrl).toBe('http://10.0.0.5:8000/v1')
   })
 
+  it('自建端点配置了同名目录模型时，优先用已配 key 的那个提供方', () => {
+    const r = new ProviderRegistry()
+    r.configure({
+      provider: 'openai-compatible',
+      baseUrl: 'http://10.0.0.5:8000/v1',
+      apiKey: 'k',
+      model: 'deepseek-chat',
+    })
+    const resolved = r.resolve(undefined)
+    expect('error' in resolved).toBe(false)
+    if (!('error' in resolved)) {
+      expect(resolved.provider).toBe('openai-compatible')
+      expect(resolved.baseUrl).toBe('http://10.0.0.5:8000/v1')
+    }
+  })
+
   it('本地端点（ollama）不需要 key 也能解析', () => {
     const r = new ProviderRegistry()
     const resolved = r.resolve('qwen2.5-coder:7b')

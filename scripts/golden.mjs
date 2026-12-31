@@ -658,11 +658,10 @@ async function runTask(task) {
         const end = core.events.find((e) => e.type === 'turnEnd')
         if (end) {
           record.stopReason = end.stopReason
-          break
-        }
-        const err = core.events.find((e) => e.type === 'error')
-        if (err && err.code !== 'rateLimited') {
-          record.error = `Agent 报错：${err.code} ${err.detail}`
+          if (end.stopReason === 'error') {
+            const ev = core.events.find((e) => e.type === 'error')
+            record.error = ev ? `Agent 报错：${ev.code} ${ev.detail ?? ''}` : 'Agent 报错（没有 error 事件细节）'
+          }
           break
         }
         if (Date.now() > deadline) {

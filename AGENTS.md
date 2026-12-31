@@ -112,7 +112,7 @@ Gradle 跑不动时（沙箱/网络受限）：`scripts/check-kotlin.sh` 用 IDE
 | `request/permission` 往返 | ✅ Core 侧 `PermissionBroker`（5 分钟超时；超时/非法/`requestId` 不匹配一律拒绝），壳侧两端有最小应答 |
 | Agent 循环 | ✅ v1（模型 → 工具 → 回灌，最多 12 步；步数/重复/取消三道刹车） |
 | checkpoint / 回滚 | ✅ VS Code：每轮第一次改文件前自动建快照（影子 git 仓库，不碰用户 `.git`），本轮结束补记"写完之后"；命令「回滚到某个版本」按文件回滚，用户手改过的只报冲突不覆盖。11 例真 git 单测 + 冒烟真回滚；**JetBrains 无**（如实声明 `checkpoint: false`），**没有真机人手点击验证** |
-| 黄金任务集（M2 评测） | 🟡 v1 起步：**12 个任务**（目标 30），夹具为零依赖 JS 小库；`pnpm golden:replay` 在 CI 里守 harness 与隐藏测试（12/12，负向对照全红，判分器做过变异验证）。**live 真模型跑分一次没跑过，无成功率/成本基线**；评测壳自实现 fs/terminal，不走真 IDE 壳，`diagnostics/get` 恒 `analyzed:0`。详见 [`docs/as-built/golden-tasks.md`](docs/as-built/golden-tasks.md) |
+| 黄金任务集（M2 评测） | 🟡 v1 起步：**12 个任务**（目标 30），夹具为零依赖 JS 小库；`pnpm golden:replay` 在 CI 里守 harness 与隐藏测试（12/12，负向对照全红，判分器做过变异验证）。**live 真模型无分数**（2026-12-31 试跑：真端点鉴权通过但余额 0，HTTP 402）；评测壳自实现 fs/terminal，不走真 IDE 壳，`diagnostics/get` 恒 `analyzed:0`。详见 [`docs/as-built/golden-tasks.md`](docs/as-built/golden-tasks.md) |
 | 代码索引（L1） | ✅ **词法**索引，不是语义检索：`fs/glob` 枚举 → `fs/read` 读文本 → 正则切符号块（function/class/method/interface/type/const/enum/module）+ BM25 排序 + 符号表；`index/build` 可显式重建，进度经 `indexStatus` 事件（scanning/ready/failed）推到两端壳；`find_symbol` / `file_outline` 两个只读工具，`write_file` 成功后自动 `refresh` 该文件。**只在内存里，不落盘**；`semanticIndex` 仍为 `false`（没有向量/嵌入） |
 
 **写代码前先确认真实状态**，别基于"应该有"的假设扩展。协议里定义了 ≠ Core 注册了。

@@ -86,27 +86,47 @@ export class ProviderRegistry {
       return { error: '还没有配置模型', hint: '在设置里填入 API Key 与模型，或运行 provider/probe 触发配置' }
     }
 
-    // 先按目录找，找不到就看是否属于某个已配置的提供方（自建端点任意模型名）
+    // 同名模型可能出现在多个提供方（例如目录里的 deepseek-chat + 用户自建端点的同名模型）。
+    // 优先级：已配 key / 本地可用的 > 已显式配置过的 > 目录顺序，避免把请求发给没配 key 的目录项。
+    const candidates: Array<{ id: ProviderId; found: ModelInfo; score: number }> = []
     for (const id of ALL_PROVIDERS) {
       const found = this.findModel(id, target)
-      if (found) {
-        const s = this.states.get(id)
-        const baseUrl = s?.baseUrl ?? defaultsFor(id).baseUrl
-        if (!baseUrl) {
+      if (!found) continue
+      const s = this.states.get(id)
+      const ready = defaultsFor(id).local || Boolean(s?.apiKey)
+      candidates.push({ id, found, score: (ready ? 2 : 0) + (s ? 1 : 0) })
+    }
+    candidates.sort((a, b) => b.score - a.score)
+    for (const { id, found } of candidates) {
+      const s = this.states.get(id)
+      const baseUrl = s?.baseUrl ?? defaultsFor(id).baseUrl
+      if (!baseUrl) {
+        if (candidates.length === 1) {
           return { error: `提供方 ${id} 没有端点地址`, hint: '配置 baseUrl' }
         }
-        if (!defaultsFor(id).local && !s?.apiKey) {
+        continue
+      }
+      if (!defaultsFor(id).local && !s?.apiKey) {
+        if (candidates.length === 1) {
           return { error: `${defaultsFor(id).label} 还没有 API Key`, hint: '填入 API Key 后重试' }
         }
-        return {
-          provider: id,
-          model: found.id,
-          baseUrl,
-          apiKey: s?.apiKey ?? '',
-          local: found.local,
-          caps: found.caps,
-          pricing: found.pricing,
-        }
+        continue
+      }
+      return {
+        provider: id,
+        model: found.id,
+        baseUrl,
+        apiKey: s?.apiKey ?? '',
+        local: found.local,
+        caps: found.caps,
+        pricing: found.pricing,
+      }
+    }
+    if (candidates.length > 0 && candidates[0]) {
+      const id = candidates[0].id
+      return {
+        error: `${defaultsFor(id).label} 还没有 API Key`,
+        hint: '填入 API Key 后重试',
       }
     }
 

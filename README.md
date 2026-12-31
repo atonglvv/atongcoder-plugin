@@ -194,7 +194,7 @@ pnpm run probe dist/core/vibecoding-core-darwin-arm64
 6. **黄金任务集只有 12 个任务，且没有真模型基线**（M2 起步）：
    `pnpm golden:replay` 在 CI 里跑（12/12），但它用的是**脚本化假模型**（按 `solution.json` 写入），
    只证明链路与判分器不坏，**不代表 Agent 效果**；`pnpm golden:live` 需要 `GOLDEN_API_KEY` 等，
-   **一次没跑过**，仓库里没有任何真实成功率/成本数字。任务都在一个故意带缺陷的小 JS 库上，
+   2026-12-31 试跑到达真端点但账户余额为 0（HTTP 402），**没有任何真实成功率/成本数字**。任务都在一个故意带缺陷的小 JS 库上，
    评测壳自实现 fs/terminal、不走真 IDE 壳。详见 [`docs/as-built/golden-tasks.md`](docs/as-built/golden-tasks.md)。
 7. **代码索引只是词法层（L1）**：正则切符号 + BM25 排序，没有向量/嵌入，
    `semanticIndex` 仍为 `false`；没有真解析器（注释/字符串里的花括号会切歪）；
