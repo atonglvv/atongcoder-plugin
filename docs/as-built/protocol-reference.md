@@ -1,6 +1,6 @@
 # as-built · 协议参考（vibe-agent v0.1）
 
-> 状态：现行 · 最后更新 2026-12-29 · 事实来源：`packages/protocol/src/index.ts`（523 行）
+> 状态：现行 · 最后更新 2026-12-31 · 事实来源：`packages/protocol/src/index.ts`
 >
 > 本文是**代码的说明书**，两者冲突时以代码为准并修正本文。协议为何这么设计见
 > [`../vibecoding-plan/01-架构设计.md`](../vibecoding-plan/01-架构设计.md) §3。
@@ -50,6 +50,7 @@ Content-Length: <字节数>\r\n
 | `provider/probe` | 壳 → Core | ✅ 已实现（`max_tokens:1` 的真实往返，返回延迟与回显，用于验证"通道真的通"） |
 | `model/complete` | 壳 → Core | ✅ 已实现（一次性模型补全：流式文本走 `modelDelta` 事件，工具调用在 result 返回；供 VS Code `LanguageModelChatProvider` 等壳侧入口使用） |
 | `model/cancel` | 壳 → Core | ✅ 已实现（按 `completionId` 中止进行中的补全） |
+| `tool/invoke` | 壳 → Core | ✅ 已实现（独立只读工具调用：仅 `read_file`/`list_dir`/`search_files`/`find_symbol`/`file_outline`/`get_diagnostics`；`write_file`/`run_terminal` 返回 `unsupportedOp`） |
 | `index/build` | 壳 → Core | ✅ 建/重建 L1 词法索引，返回 `IndexStats{files,symbols,chunks,bytes,truncatedGlob,skippedLarge,builtAt}`；`force=false` 时已建好就直接复用（`reused:true`）。`index/status` 仍未注册（进度走 `indexStatus` 事件） |
 | `checkpoint/list` `checkpoint/restore` | 壳 → Core | ✅ 已实现（Core 转发到壳；VS Code 壳支持，JetBrains 壳无 checkpoint） |
 | `event` | Core → 壳（通知） | ✅ 已实现 |
@@ -271,6 +272,23 @@ ModelCompleteResult { model, provider, text, toolCalls: Array<{id, name, argumen
   provider 错误文案（带 `code`/`hint`），不做静默降级。
 - 取消：`model/cancel` 找到对应 `AbortController` 时中止网络请求并让 `model/complete` 以
   超时/取消错误返回。
+
+## 7.7 `tool/invoke`（VS Code 原生 Chat 工具接入）
+
+给 VS Code `LanguageModelTool` 用的独立调用入口，不走 Agent 会话、不改变会话历史，也不经过
+`request/permission`（只开放只读工具）。
+
+| 方法 | 请求 | 响应 |
+|---|---|---|
+| `tool/invoke` | `ToolInvokeParams { name, args }` | `ToolInvokeResult { status, text }` |
+
+- `status`：`done`（执行完成，`text` 为工具结果）、`denied`（权限层拒绝）、`failed`（参数/执行失败）。
+- `name` 只允许 6 个只读工具：`read_file` / `list_dir` / `search_files` / `find_symbol` /
+  `file_outline` / `get_diagnostics`；`write_file` / `run_terminal` 等其余工具直接返回
+  `unsupportedOp(-32001)`，错误文案含「只读」。
+- 未 `initialize` 时调用返回 `invalidRequest`。
+- `args` 仍由 Core `ToolLayer` 按原工具 schema 校验，路径越界等错误以 `status:'denied'` 或
+  `status:'failed'` 返回，不伪装成功。
 
 ## 8. 改协议的规则（硬约束）
 

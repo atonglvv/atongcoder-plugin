@@ -118,6 +118,7 @@ const posted = [] // 发给 webview 的消息
 const outputs = [] // 输出通道里的日志
 const commands = new Map()
 const lmProviders = new Map()
+const lmTools = new Map()
 let webviewMessageHandler = null
 
 // ── vscode API stub（只覆盖扩展实际用到的表面）────────────
@@ -142,11 +143,20 @@ const vscodeStub = {
       this.content = Array.isArray(content) ? content : [content]
     }
   },
+  LanguageModelToolResult: class {
+    constructor(content) {
+      this.content = Array.isArray(content) ? content : [content]
+    }
+  },
   LanguageModelChatMessageRole: { User: 1, Assistant: 2 },
   LanguageModelChatToolMode: { Auto: 1, Required: 2 },
   lm: {
     registerLanguageModelChatProvider: (vendor, provider) => {
       lmProviders.set(vendor, provider)
+      return { dispose() {} }
+    },
+    registerTool: (name, tool) => {
+      lmTools.set(name, tool)
       return { dispose() {} }
     },
   },
@@ -548,6 +558,29 @@ const lmText = lmParts
 if (lmText !== '反向调用链路可用') fail(`LM Provider 文本不对：${JSON.stringify(lmText)}`)
 if (await lm.provideTokenCount(lmModel, 'abcdefgh') !== 2) fail('LM Provider token 估算不对')
 console.log('✓ VS Code LM Provider：列模型 → 经 Core 流式补全 → progress 文本增量')
+
+// ── 第七轮：原生 Chat 的只读 LanguageModelTool（真 Core、真工作区文件）──────────
+if (lmTools.size !== 6) fail(`只读工具数量不对：${lmTools.size}（${[...lmTools.keys()].join(', ')}）`)
+if (lmTools.has('vibecoding_write_file') || lmTools.has('vibecoding_run_terminal')) {
+  fail('写/终端工具不该出现在原生 Chat 只读工具里')
+}
+const readTool = lmTools.get('vibecoding_read_file')
+if (!readTool) fail('未注册 vibecoding_read_file')
+const prepared = await readTool.prepareInvocation({ input: { path: 'src/server.ts' } }, lmToken)
+if (!String(prepared.invocationMessage).includes('src/server.ts')) {
+  fail(`prepareInvocation 没带出路径：${JSON.stringify(prepared)}`)
+}
+const toolResult = await readTool.invoke({ input: { path: 'src/server.ts' } }, lmToken)
+const toolText = toolResult.content
+  .filter((p) => p instanceof vscodeStub.LanguageModelTextPart)
+  .map((p) => p.value)
+  .join('')
+if (!toolText.includes('smoke: 反向读取')) fail(`LanguageModelTool 没读到工作区文件：${toolText.slice(0, 200)}`)
+// 路径越界由 Core 的路径围栏拦下，不是在扩展里做字符串判断
+const escaped = await readTool.invoke({ input: { path: '../outside.txt' } }, lmToken)
+const escapedText = escaped.content.map((p) => p.value).join('')
+if (!/执行失败|越界|工作区/.test(escapedText)) fail(`越界路径没有被拒绝：${escapedText}`)
+console.log('✓ VS Code LanguageModelTool：6 个只读工具 → 经 Core tool/invoke 读真文件 → 越界被拒')
 
 // 收尸：必须能干净退出，不留孤儿进程，临时工作区也不留在磁盘上
 for (const dir of [WS_ROOT, STORAGE_DIR]) {

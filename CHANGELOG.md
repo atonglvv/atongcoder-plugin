@@ -19,9 +19,21 @@
   `languageModelChatProviders` 贡献点：把已配置且可用的模型暴露给 VS Code 原生 Chat，
   文本增量经 `modelDelta` 转发到 `progress`，工具调用通过 `LanguageModelToolCallPart`
   交回 VS Code 执行；旧版 VS Code 无该 API 时跳过注册、不影响主面板
-- 验证：protocol 37、core 196（e2e 33，新增 3 项 `model/*` 真实子进程测试）、MCP 7、VS Code 66；VS Code 冒烟新增一轮 LM Provider 列模型 → 经 Core 流式补全 → `progress` 文本增量；
-  **MCP server 未在真实 MCP 客户端中手工验证；VS Code LM Provider 未在真实 VS Code Chat
-  中手工验证；未实现 `LanguageModelTool` 自定义工具注册**
+- VS Code 壳新增 6 个只读 `LanguageModelTool` 注册（`vibecoding_read_file` / `list_dir` /
+  `search_files` / `find_symbol` / `file_outline` / `get_diagnostics`），触发 VS Code 原生 Chat 的工具调用；
+  新增 `tool/invoke` 只为这组只读工具开放，`write_file`/`run_terminal` 在 Core 侧直接以
+  `unsupportedOp` 拒绝；写入与终端继续走 VS Code 原生 Chat 自身路径，避免第二条写/执行通道
+- Core 启动改为懒启动且幂等：`LanguageModelChatProvider` 列模型、只读 `LanguageModelTool` 调用与面板
+  首次发送都会按需启动并握手 Core；设置变化仍刷新 Chat 模型列表
+- 验证：protocol 37、core 199（e2e 36，新增 3 项 `tool/invoke` 真实子进程测试）、MCP 9、VS Code 66；
+  VS Code 冒烟新增 LM Provider 列模型与只读工具经 Core 读真文件/越界拒绝
+- 真实宿主/客户端验证（2026-12-31）：MCP server 用官方 `@modelcontextprotocol/sdk` 的 `Client` +
+  `StdioClientTransport` 真实启动 `packages/mcp/dist/index.js`，走通 `initialize` → `tools/list` →
+  `tools/call`，并验证 `--allow-write` 的 `baseVersion` 缺失/错误/正确三种结果；VS Code 1.116.0
+  隔离 profile 安装本地 VSIX 后，真实扩展宿主验证模型列表、`model.sendRequest` 流式文本、工具定义、
+  `LanguageModelToolCallPart`、`vscode.lm.invokeTool` 经 Core 读文件与越界拒绝
+  **未验证：Cursor/Claude Code 客户端内配置；原生 Chat 界面由 Chat Agent 自动编排并回灌工具结果
+  （测试宿主未提供 Chat Agent）；真实外部模型端点往返**
 ### 新增（M2 · 小上下文降级与模型路由）
 
 - `provider/configure` 新增可选 `summaryModel`（省略保持不变、空字符串清除），`provider/list` 返回

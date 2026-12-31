@@ -10,7 +10,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { FrameDecoder, Methods, encodeFrame } from '@vibecoding/protocol'
+import { FrameDecoder, Methods, RpcErrorCodes, encodeFrame } from '@vibecoding/protocol'
 import { afterEach, describe, expect, it } from 'vitest'
 
 const HERE = fileURLToPath(new URL('.', import.meta.url))
@@ -372,6 +372,53 @@ describe('Core 端到端', () => {
     await c.request(Methods.initialize, INIT_PARAMS)
     const res = await c.request(Methods.sessionPrompt, { sessionId: 'sess_1' }) // 缺 text
     expect((res['error'] as Json)['code']).toBe(-32602)
+  })
+
+  it('tool/invoke 只读工具：read_file 经壳 fs/read 返回结构化结果', async () => {
+    const c = makeClient()
+    await c.request(Methods.initialize, INIT_PARAMS)
+    const pending = c.request(Methods.toolInvoke, {
+      name: 'read_file',
+      args: { path: 'packages/core/src/tools.ts' },
+    })
+    const req = await c.expectMessage(
+      (m) => m['method'] === Methods.requestEditor && (m['params'] as Json)?.['op'] === 'fs/read',
+      'fs/read 反向调用',
+    )
+    expect((req['params'] as Json)['path']).toBe('packages/core/src/tools.ts')
+    c.respond(req['id'], {
+      text: 'export const answer = 42\n',
+      version: 'v1',
+      eol: '\n',
+      fromBuffer: false,
+      truncated: false,
+    })
+    const res = await pending
+    expect(res['error']).toBeUndefined()
+    const result = res['result'] as Json
+    expect(result['status']).toBe('done')
+    const text = String(result['text'])
+    expect(text).toContain('export const answer = 42')
+    expect(text).toContain('"path": "packages/core/src/tools.ts"')
+  })
+
+  it('tool/invoke 拒绝非只读工具，不开放第二条写/终端通道', async () => {
+    const c = makeClient()
+    await c.request(Methods.initialize, INIT_PARAMS)
+    for (const name of ['write_file', 'run_terminal']) {
+      const res = await c.request(Methods.toolInvoke, {
+        name,
+        args: { path: 'a.ts', content: 'x', command: 'echo hi' },
+      })
+      expect((res['error'] as Json)['code']).toBe(RpcErrorCodes.unsupportedOp)
+      expect(String((res['error'] as Json)['message'])).toContain('只读')
+    }
+  })
+
+  it('tool/invoke 未 initialize 被拒绝', async () => {
+    const c = makeClient()
+    const res = await c.request(Methods.toolInvoke, { name: 'list_dir', args: {} })
+    expect((res['error'] as Json)['code']).toBe(-32600)
   })
 
   it('没配模型时给出可执行的错误，而不是静默失败', async () => {

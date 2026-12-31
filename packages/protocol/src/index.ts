@@ -479,6 +479,20 @@ export const ToolSpec = z.object({
 })
 export type ToolSpec = z.infer<typeof ToolSpec>
 
+/** 从壳侧单独调用 Core 的一个只读工具（VS Code 原生 Chat 的 LanguageModelTool 用） */
+export const ToolInvokeParams = z.object({
+  name: ToolName,
+  args: z.record(z.string(), z.unknown()).default({}),
+})
+export type ToolInvokeParams = z.infer<typeof ToolInvokeParams>
+
+export const ToolInvokeResult = z.object({
+  status: z.enum(['done', 'denied', 'failed']),
+  /** 给模型/用户看的纯文本结果；失败时是原因 */
+  text: z.string(),
+})
+export type ToolInvokeResult = z.infer<typeof ToolInvokeResult>
+
 /** 工具参数：与 ToolSpec.params 一一对应，Core 侧用它们做入参校验 */
 export const ReadFileArgs = z.object({
   path: z.string().min(1),
@@ -914,6 +928,8 @@ export const Methods = {
   checkpointRestore: 'checkpoint/restore',
   modelComplete: 'model/complete',
   modelCancel: 'model/cancel',
+  /** 壳按需执行 Core 的只读工作区工具（不建会话、不跑模型） */
+  toolInvoke: 'tool/invoke',
   // Core → 壳
   event: 'event',
   requestPermission: 'request/permission',

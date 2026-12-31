@@ -38,6 +38,8 @@ import {
   type ProviderEntry,
   type ProviderListResult,
   type TerminalResult,
+  type ToolInvokeResult,
+  type ToolName,
 } from '@vibecoding/protocol'
 import * as vscode from 'vscode'
 
@@ -100,6 +102,8 @@ export class CoreClient {
   private nextId = 1
   private initialized = false
   private disposed = false
+  /** 所有入口（面板 / 原生 Chat / 只读工具）共用一次启动，避免并发启动互相踩 */
+  private startPromise: Promise<InitializeResult> | undefined
   /** 每个工作区一份影子仓库（懒建：没用到 checkpoint 就一个文件都不写） */
   private readonly stores = new Map<string, CheckpointStore>()
   private readonly eventListeners = new Set<(evt: Event) => void>()
@@ -132,6 +136,22 @@ export class CoreClient {
         `已查找:\n${candidates.map((c) => `  - ${c}`).join('\n')}\n` +
         `请在设置 vibecoding.corePath 指定路径，或先运行 pnpm core:pack。`,
     )
+  }
+
+  /**
+   * 幂等启动：已经连上就直接返回；正在启动就复用同一个 promise；
+   * 失败时原样抛出（协议不兼容时带 Core 的 message）。
+   */
+  async ensureStarted(workspaceRoots: string[]): Promise<void> {
+    if (this.isRunning()) return
+    if (workspaceRoots.length === 0) throw new Error('请先打开一个工作区文件夹')
+    if (!this.startPromise) {
+      this.startPromise = this.start(workspaceRoots).finally(() => {
+        this.startPromise = undefined
+      })
+    }
+    const result = await this.startPromise
+    if (!result.compatible) throw new Error(result.message ?? '协议不兼容')
   }
 
   async start(workspaceRoots: string[]): Promise<InitializeResult> {
@@ -240,6 +260,11 @@ export class CoreClient {
 
   async cancelModel(completionId: string): Promise<void> {
     await this.request(Methods.modelCancel, { completionId })
+  }
+
+  /** 调用 Core 的一个只读工作区工具（原生 Chat 的 LanguageModelTool 用） */
+  async invokeTool(name: ToolName, args: Record<string, unknown>): Promise<ToolInvokeResult> {
+    return (await this.request(Methods.toolInvoke, { name, args })) as ToolInvokeResult
   }
 
   async configureProvider(params: {

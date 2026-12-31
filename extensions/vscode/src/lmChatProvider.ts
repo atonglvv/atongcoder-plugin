@@ -106,10 +106,19 @@ export class VibecodingLanguageModelProvider implements vscode.LanguageModelChat
     for (const listener of [...this.changeListeners]) listener()
   }
 
-  async provideLanguageModelChatInformation(): Promise<vscode.LanguageModelChatInformation[]> {
+  private async ensureClient(): Promise<CoreClient> {
     const client = this.getClient()
-    if (!client?.isRunning()) return []
+    if (!client) throw new Error('Vibecoding Core 未初始化')
+    if (client.isRunning()) return client
+    const roots = (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath)
+    await client.ensureStarted(roots)
+    return client
+  }
+
+  async provideLanguageModelChatInformation(): Promise<vscode.LanguageModelChatInformation[]> {
     try {
+      // 原生 Chat 第一次列模型时懒启动 Core；用户不需要先去面板里发一条消息
+      const client = await this.ensureClient()
       const list = await client.listProviders()
       const models: vscode.LanguageModelChatInformation[] = []
       const next = new Map<string, string>()
@@ -150,8 +159,12 @@ export class VibecodingLanguageModelProvider implements vscode.LanguageModelChat
     progress: vscode.Progress<vscode.LanguageModelResponsePart>,
     token: vscode.CancellationToken,
   ): Promise<void> {
-    const client = this.getClient()
-    if (!client?.isRunning()) throw new Error('Vibecoding 尚未连接 Core，请先打开面板')
+    let client: CoreClient
+    try {
+      client = await this.ensureClient()
+    } catch (err) {
+      throw new Error(err instanceof Error ? err.message : String(err))
+    }
 
     const completionId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
     let streamedText = ''

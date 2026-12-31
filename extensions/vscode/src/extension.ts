@@ -7,6 +7,7 @@ import * as vscode from 'vscode'
 import { ChatPanel } from './chatPanel'
 import { CoreClient } from './coreClient'
 import { LM_VENDOR, VibecodingLanguageModelProvider } from './lmChatProvider'
+import { registerReadOnlyTools } from './lmTools'
 import { API_KEY_SECRET, applyProviderSettings } from './providerSettings'
 
 let client: CoreClient | undefined
@@ -45,6 +46,12 @@ export function activate(context: vscode.ExtensionContext): void {
     )
   } else {
     output.appendLine('[lm] 当前 VS Code 不支持 LanguageModelChatProvider，跳过注册')
+  }
+  // 原生 Chat 的自定义工具：调 Core 的只读工作区工具（不是复制读写逻辑）
+  const lmTools = registerReadOnlyTools(() => client)
+  context.subscriptions.push(...lmTools)
+  if (lmTools.length === 0) {
+    output.appendLine('[lm] 当前 VS Code 不支持 LanguageModelTool 注册，跳过只读工具')
   }
 
   context.subscriptions.push(

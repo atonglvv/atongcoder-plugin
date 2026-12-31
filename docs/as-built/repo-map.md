@@ -1,6 +1,6 @@
 # as-built · 仓库地图（新人 tour）
 
-> 状态：现行 · 最后更新 2026-12-29 · 全仓源码约 4000 行
+> 状态：现行 · 最后更新 2026-12-31
 >
 > 用途：知道"想改某件事该动哪个文件"。**先读本文再读代码，能省半天。**
 
@@ -37,7 +37,7 @@ vibecoding/
 | 文件 | 行数 | 干什么 |
 |---|---|---|
 | `src/main.ts` | 87 | 入口：`--stdio` / `--version` 参数、stdout 纪律、进程生命周期 |
-| `src/server.ts` | 890 | 方法分发（switch）、`initialize` 校验与能力声明、会话记账、turn 循环、`index/build`、`shutdown` |
+| `src/server.ts` | — | 方法分发（switch）、`initialize` 校验与能力声明、会话记账、turn 循环、`model/*`、只读 `tool/invoke`、`index/build`、`shutdown` |
 | `src/tools.ts` | 774 | 八个工具的目录（risk 唯一来源）与参数解析、`ToolLayer`、审批循环、写前 `prepareWrite`、`describe()` 一行摘要 |
 | `src/terminal-output.ts` | 70 | 终端输出的**展示级**截断（头 25% + 尾 75%，按字节且不切多字节字符，标记计入预算） |
 | `src/permission.ts` + `permission-broker.ts` | 约 400 | 纯函数式判定 + `request/permission` 往返（超时/非法一律拒绝） |
@@ -50,7 +50,7 @@ vibecoding/
 | `src/version.ts` | 1 | 版本号单一来源（`--version` 与握手都用它） |
 | `scripts/pack.ts` | 191 | `TARGETS` 表（5 平台）→ `bun build --compile`，先确保 protocol 已构建 |
 | `scripts/check-plain.ts` | 154 | `plain:check`：扫 Core 源码禁止出现 fs/child_process/vscode/com.intellij 等符号 |
-| `test/e2e.test.ts` | — | 27 项端到端测试（真实 spawn 子进程 + 真 SSE + 假壳） |
+| `test/e2e.test.ts` | — | 36 项端到端测试（真实 spawn 子进程 + 真 SSE + 假壳） |
 | `test/index.test.ts` | 320 | 23 项索引单测（切分/BM25/切块/增量刷新/截断/进度） |
 
 ### packages/mcp（独立 MCP server）
@@ -60,21 +60,23 @@ vibecoding/
 | `src/server.ts` | — | MCP JSON-RPC 处理器：initialize / tools/list / tools/call / ping；read_file、list_dir、search_files（默认只读），`--allow-write` 时加 write_file（baseVersion 乐观锁）；工作区路径与符号链接逃逸检查 |
 | `src/index.ts` | — | stdio 入口：换行分隔 JSON-RPC，日志只进 stderr；`--workspace`、`--allow-write`、`--version` |
 | `test/mcp.test.mjs` | 7 | 初始化/工具列表/读写工具/路径越界/符号链接/乐观锁/错误处理 |
+| `test/client.test.mjs` | 2 | 官方 `@modelcontextprotocol/sdk` Client + StdioClientTransport 真实子进程：initialize/tools/list/tools/call、只读拒绝写入、--allow-write 乐观锁、符号链接越界 |
 
 ### extensions/vscode（约 930 行）
 
 | 文件 | 行数 | 干什么 |
 |---|---|---|
-| `src/extension.ts` | 49 | 激活入口：注册命令、`LanguageModelChatProvider`（`vendor: vibecoding`） |
-| `src/coreClient.ts` | 875 | 起子进程、握手、请求/响应配对、**实现 `request/editor` 的 `fs/*` / `diagnostics/get` / `terminal/run` / `checkpoint/*` / `open/show`**、`fs/write` 乐观锁 |
+| `src/extension.ts` | — | 激活入口：注册命令、`LanguageModelChatProvider`（`vendor: vibecoding`）、6 个只读 `LanguageModelTool` |
+| `src/coreClient.ts` | — | 起子进程、**幂等懒启动 `ensureStarted()`**、握手、请求/响应配对、**实现 `request/editor` 的 `fs/*` / `diagnostics/get` / `terminal/run` / `checkpoint/*` / `open/show`**、`fs/write` 乐观锁 |
 | `src/terminal.ts` | 330 | `terminal/run` 的纯逻辑（不 import vscode）：`buildSpawn`（posix / win32 `cmd /d /s /c`）、有界累积、超时 SIGTERM→2s→SIGKILL、交互式启发式 |
 | `src/fileOps.ts` | 190 | 列目录 / 检索 / `fs/glob` 的纯逻辑（注入 `findFiles` 以便纯 node 单测） |
 | `src/context.ts` | — | 上下文采集纯逻辑：活动编辑器选区 / 当前文件 / 诊断（error/warning ≤20 条；>200k 字符的巨文件不传） |
 | `src/chatPanel.ts` | — | Webview 面板：渲染事件流、CSP、主题颜色变量 |
-| `src/lmChatProvider.ts` | — | VS Code 原生 Chat 的 `LanguageModelChatProvider`：列模型、消息/工具翻译、流式文本、回传工具调用 |
+| `src/lmChatProvider.ts` | — | VS Code 原生 Chat 的 `LanguageModelChatProvider`：列模型、消息/工具翻译、流式文本、回传工具调用；列模型/补全前懒启动 Core |
+| `src/lmTools.ts` | — | 6 个只读 `LanguageModelTool`：参数校验、`prepareInvocation`、经 Core `tool/invoke` 调用、懒启动 Core |
 | `test/smoke.mjs` | 195 | 无头冒烟：不开编辑器窗口，直接跑 Core 链路，验退出与孤儿进程 |
 | `esbuild.mjs` | — | 打包成单文件 `out/extension.js` |
-| `package.json` | — | 配置项 `corePath` / `coreArgs` / `logCoreStderr`、命令、菜单 |
+| `package.json` | — | 配置项 `corePath` / `coreArgs` / `logCoreStderr`、命令、菜单、`languageModelChatProviders` 与 `languageModelTools` 贡献点 |
 
 ### extensions/jetbrains（约 670 行 Kotlin）
 

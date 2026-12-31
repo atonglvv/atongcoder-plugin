@@ -106,6 +106,172 @@
         "displayName": "Vibecoding",
         "managementCommand": "vibecoding.open"
       }
+    ],
+    "languageModelTools": [
+      {
+        "name": "vibecoding_read_file",
+        "displayName": "Vibecoding Read File",
+        "toolReferenceName": "vibecoding_read_file",
+        "canBeReferencedInPrompt": true,
+        "modelDescription": "读取工作区内的文件内容。支持按行号范围读取；返回路径、版本与文本。路径必须落在工作区内。",
+        "userDescription": "读取工作区文件",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "description": "相对于工作区根的文件路径"
+            },
+            "startLine": {
+              "type": "number",
+              "description": "可选：1-based 起始行；缺省读全文（受 Core 截断策略约束）"
+            },
+            "endLine": {
+              "type": "number",
+              "description": "可选：1-based 结束行（含）"
+            }
+          },
+          "required": [
+            "path"
+          ]
+        }
+      },
+      {
+        "name": "vibecoding_list_dir",
+        "displayName": "Vibecoding List Directory",
+        "toolReferenceName": "vibecoding_list_dir",
+        "canBeReferencedInPrompt": true,
+        "modelDescription": "列出工作区内某个目录的内容（文件/子目录），可控制递归深度（1–3）。",
+        "userDescription": "列出工作区目录",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "description": "目录路径，默认 \".\"（工作区根）"
+            },
+            "depth": {
+              "type": "number",
+              "description": "递归深度 1–3，默认 1"
+            }
+          }
+        }
+      },
+      {
+        "name": "vibecoding_search_files",
+        "displayName": "Vibecoding Search Files",
+        "toolReferenceName": "vibecoding_search_files",
+        "canBeReferencedInPrompt": true,
+        "modelDescription": "按文本或正则搜索工作区文件内容，返回匹配的文件与行；可加 glob 过滤文件。",
+        "userDescription": "搜索工作区文件内容",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "query": {
+              "type": "string",
+              "description": "要搜索的文本或正则"
+            },
+            "isRegex": {
+              "type": "boolean",
+              "description": "是否按正则解释 query，默认 false"
+            },
+            "caseSensitive": {
+              "type": "boolean",
+              "description": "是否区分大小写，默认 false"
+            },
+            "glob": {
+              "type": "string",
+              "description": "可选的文件过滤，如 src/**/*.ts"
+            }
+          },
+          "required": [
+            "query"
+          ]
+        }
+      },
+      {
+        "name": "vibecoding_find_symbol",
+        "displayName": "Vibecoding Find Symbol",
+        "toolReferenceName": "vibecoding_find_symbol",
+        "canBeReferencedInPrompt": true,
+        "modelDescription": "按符号名或关键词定位代码位置（函数/类/方法/接口/类型/常量），返回文件、行号与声明行。词法索引，不是语义搜索；拿到候选后仍应读取文件确认。",
+        "userDescription": "查找代码符号",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "query": {
+              "type": "string",
+              "description": "符号名或关键词，如 getUserProfile、用户 校验"
+            },
+            "kind": {
+              "type": "string",
+              "description": "可选：function/class/method/interface/type/const/enum/module"
+            },
+            "path": {
+              "type": "string",
+              "description": "可选：只看某个文件或目录下的结果（路径前缀）"
+            },
+            "limit": {
+              "type": "number",
+              "description": "返回条数 1–50，默认 10"
+            }
+          },
+          "required": [
+            "query"
+          ]
+        }
+      },
+      {
+        "name": "vibecoding_file_outline",
+        "displayName": "Vibecoding File Outline",
+        "toolReferenceName": "vibecoding_file_outline",
+        "canBeReferencedInPrompt": true,
+        "modelDescription": "列出一个源文件的符号大纲（声明名、种类、起止行号），快速了解文件结构。",
+        "userDescription": "查看文件符号大纲",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "description": "相对于工作区根的文件路径"
+            }
+          },
+          "required": [
+            "path"
+          ]
+        }
+      },
+      {
+        "name": "vibecoding_get_diagnostics",
+        "displayName": "Vibecoding Get Diagnostics",
+        "toolReferenceName": "vibecoding_get_diagnostics",
+        "canBeReferencedInPrompt": true,
+        "modelDescription": "读取 IDE 对这些文件报的诊断（编译错误/警告），用来验证刚改的代码是否真的能过。空数组只说明没有报错；壳没分析的文件不计入 analyzed。",
+        "userDescription": "读取文件诊断",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "paths": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "要查的文件（相对工作区），最多 50 个"
+            },
+            "minSeverity": {
+              "type": "string",
+              "description": "只看不低于此级别的诊断：error（默认）/warning/info/hint"
+            },
+            "limit": {
+              "type": "number",
+              "description": "返回条数 1–200，默认 50"
+            }
+          },
+          "required": [
+            "paths"
+          ]
+        }
+      }
     ]
   },
   "scripts": {

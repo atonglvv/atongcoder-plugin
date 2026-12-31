@@ -125,12 +125,8 @@ export class ChatPanel implements vscode.Disposable {
           this.postStatus('error', '请先打开一个工作区文件夹')
           return
         }
-        const init = await this.client.start(roots)
-        if (!init.compatible) {
-          // 协议不兼容必须原样展示 Core 的原话，不做美化、不静默降级
-          this.postStatus('error', init.message ?? '协议不兼容')
-          return
-        }
+        // 原生 Chat / 工具也可能已经先把 Core 拉起来了：幂等启动，不能报“已在运行”
+        await this.client.ensureStarted(roots)
         this.sessionId = await this.client.createSession('act')
       }
       const context = await collectPromptContext(this.promptContextHost())

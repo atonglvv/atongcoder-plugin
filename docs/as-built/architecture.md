@@ -1,6 +1,6 @@
 # as-built · 架构（已实现形态）
 
-> 状态：现行，随代码更新 · 最后更新 2026-12-29 · 对应代码版本 0.1.0（M0）
+> 状态：现行，随代码更新 · 最后更新 2026-12-31 · 对应代码版本 0.1.0
 >
 > **本文只描述代码里真实存在的东西。** 设计意图、为什么这么选、未来要怎么长，
 > 在 [`../vibecoding-plan/01-架构设计.md`](../vibecoding-plan/01-架构设计.md)。
@@ -34,6 +34,9 @@ IDE 进程（VS Code 扩展宿主 / IDEA 的 JVM）
   └─ 就绪：用户输入 → session/prompt → Core 推 event 流 → 壳渲染
 ```
 
+Core 启动是**懒启动且幂等**：面板首次发送、VS Code `LanguageModelChatProvider` 列模型、
+只读 `LanguageModelTool` 调用都会调用 `ensureStarted()`；没有工作区时直接报可执行错误，不拉起进程。
+
 版本不兼容时的行为是刻意设计的：`compatible=false` + 一句人话。宁可让用户看到
 "插件 0.3 与 Core 0.1 不匹配，请升级"，也不要带着半工作状态跑出奇怪的错误。
 
@@ -47,6 +50,7 @@ Core 里**没有 fs、没有 child_process**（`plain:check` 强制）。它要�
 | 壳 → Core | `initialize` `shutdown` `session/create` `session/prompt` `session/cancel` `provider/*` `index/build` `checkpoint/list` `checkpoint/restore` | 已实现 |
 | 壳 → Core | `session/load` `permission/respond` `index/status` | 协议已定义，Core 未注册（调用会得到 `methodNotFound`） |
 | 壳 → Core | `model/complete` `model/cancel` | 已实现：给 VS Code `LanguageModelChatProvider` 等壳侧入口做一次模型补全，可用 `modelDelta` 事件流式取文本；工具调用在 result 中返回，由壳执行 |
+| 壳 → Core | `tool/invoke` | 已实现：VS Code 原生 Chat 只读 `LanguageModelTool` 的独立调用入口；仅允许 6 个只读工具，写入/终端在 Core 侧以 `unsupportedOp` 拒绝 |
 | Core → 壳 | `request/editor` | 读写文件、跑终端、取诊断（唯一副作用出口） |
 | Core → 壳 | `request/permission` | 审批（`destructive` 硬编码必问） |
 | Core → 壳 | `event`（通知，无 id，不需应答） | 流式文本、工具调用状态、错误、turn 结束、`modelDelta` 补全增量 |
@@ -73,7 +77,7 @@ Core 里**没有 fs、没有 child_process**（`plain:check` 强制）。它要�
 |---|---|---|
 | `packages/protocol` | 帧编解码、zod schema、枚举、方法名、错误码 | 任何 I/O、任何业务逻辑（纯数据） |
 | `packages/core` | 帧收发、方法分发、会话记账、能力声明、编辑器网关、**provider 抽象与 OpenAI 兼容/Anthropic 原生流式客户端**、Agent 工具循环、上下文/压缩、L1 词法索引、checkpoint 转发、`model/complete`/`model/cancel` | 密钥持久化（无 fs 权限，刻意做不到）、工具执行、checkpoint 实际落盘 |
-| `extensions/vscode` | 启动 Core、握手、`fs/*` 与 `open/show` 实现、Webview 面板、冒烟测试、**从设置 + SecretStorage 取 provider 配置并下发**、**`LanguageModelChatProvider`（把 Core 模型暴露给 VS Code 原生 Chat）** | Agent 逻辑（不放在壳里）、密钥落盘到设置文件（只进钥匙串）、`LanguageModelTool` 自定义工具注册（未做） |
+| `extensions/vscode` | 按需启动 Core（懒启动且幂等）、握手、`fs/*` 与 `open/show` 实现、Webview 面板、冒烟测试、**从设置 + SecretStorage 取 provider 配置并下发**、**`LanguageModelChatProvider`（把 Core 模型暴露给 VS Code 原生 Chat）**、**6 个只读 `LanguageModelTool`（经 `tool/invoke` 调到工作区）** | Agent 逻辑（不放在壳里）、密钥落盘到设置文件（只进钥匙串）、写入/终端工具注册（写与执行仍走 VS Code 原生 Chat 自己的路径） |
 | `extensions/jetbrains` | JCEF 面板、启动 Core、握手、`fs/stat`、`fs/read`、**设置页 + 钥匙串 + provider 配置下发** | `fs/write`（返回 `-32001`）、`terminal/run`（同上） |
 
 JetBrains 侧故意不实现写入：写入必须走 PSI + `WriteCommandAction` 才能进 undo 栈，
@@ -129,8 +133,8 @@ JetBrains 侧故意不实现写入：写入必须走 PSI + `WriteCommandAction` 
 - **JetBrains 无写入与内置终端**：`fs/write` / `terminal/run` 返回 `-32001`，无 checkpoint，未做实数 IDE 手工验证
 - **MCP 只有 server，没有 client**：独立包 `packages/mcp` 让外部 MCP 客户端读写工作区；Core 不会消费外部 MCP 工具
 - **MCP server 未提供终端**：MCP 链路没有人类审批通道，按 fail-closed 不暴露 `run_terminal`
-- **VS Code 没有 `LanguageModelTool` 自定义工具注册**：`LanguageModelChatProvider` 只负责把 Core 模型和工具调用协议暴露给原生 Chat；工具执行由 VS Code 宿主完成
-- **MCP server / VS Code LM Provider 未在真实客户端手工验证**：只有单元测试、假端点与本地协议测试
+- **VS Code 只注册了只读 `LanguageModelTool`**：`vibecoding_write_file` / `vibecoding_run_terminal` 不存在；原生 Chat 的工具调用组件已可产出、`vscode.lm.invokeTool` 能经 Core 读文件，但**真实 Chat 界面内 Chat Agent 自动编排并回灌工具结果尚未验证**（测试宿主没有可用 Chat Agent）
+- **MCP server 已用官方 SDK Client 验证真实 stdio 协议链路**，但**Cursor / Claude Code 等客户端内配置与交互未手测**；Core 仍不会消费外部 MCP 工具
 - **没有共享 UI**：两端各自写了最小面板，没有共用组件
 
 这份清单是有意维护的：新人和 AI agent 最容易的错误就是**假设某个能力已经存在**并据此写代码。

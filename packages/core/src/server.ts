@@ -22,6 +22,7 @@ import {
   RpcErrorCodes,
   SessionCreateParams,
   SessionCreateResult,
+  ToolInvokeParams,
   SUPPORTED_PROTOCOL_VERSIONS,
   PROTOCOL_VERSION,
   type CheckpointInfo,
@@ -31,6 +32,7 @@ import {
   type ModelCompleteResult,
   type ProviderConfigureResult,
   type ProviderProbeResult,
+  type ToolInvokeResult,
 } from '@vibecoding/protocol'
 
 import { CheckpointError, TurnCheckpoint } from './checkpoint.js'
@@ -163,11 +165,69 @@ export class AgentServer {
         return this.modelComplete(rawParams)
       case Methods.modelCancel:
         return this.modelCancel(rawParams)
+      case Methods.toolInvoke:
+        return this.toolInvokeTool(rawParams)
       case Methods.shutdown:
         return this.shutdown()
       default:
         throw new RpcError(RpcErrorCodes.methodNotFound, `未知方法: ${method}`)
     }
+  }
+
+  // ── 单独调用只读工具（VS Code 原生 Chat 的 LanguageModelTool 用）──
+  //
+  // 这里刻意只放只读工具：原生 Chat 自己负责改文件/跑终端，Core 不再开第二条
+  // 写入或执行通道。调用仍走 ToolLayer 的参数校验、路径围栏与权限判定，
+  // 但不是会话、不调模型、不触发审批（只读工具在 act 模式下本就放行）。
+  private async toolInvokeTool(rawParams: unknown): Promise<ToolInvokeResult> {
+    this.requireInit()
+    const parsed = ToolInvokeParams.safeParse(rawParams)
+    if (!parsed.success) {
+      throw new RpcError(RpcErrorCodes.invalidParams, 'tool/invoke 参数不合法', {
+        issues: parsed.error.issues,
+      })
+    }
+    const readOnly = new Set([
+      'read_file',
+      'list_dir',
+      'search_files',
+      'find_symbol',
+      'file_outline',
+      'get_diagnostics',
+    ])
+    if (!readOnly.has(parsed.data.name)) {
+      throw new RpcError(
+        RpcErrorCodes.unsupportedOp,
+        `tool/invoke 只开放只读工具，拒绝: ${parsed.data.name}`,
+      )
+    }
+    const tools = new ToolLayer(
+      this.editor,
+      new PermissionEngine({
+        workspaceRoots: this.init?.workspaceRoots ?? [],
+        mode: 'act',
+      }),
+      undefined,
+      this.index,
+      { autoDiagnostics: this.init?.capabilities.diagnostics ?? false },
+    )
+    const outcome = await tools.invoke({
+      tool: parsed.data.name,
+      args: parsed.data.args,
+      turnId: 'tool-invoke',
+      callId: 'tool-invoke',
+    })
+    if (outcome.status === 'done') {
+      const text =
+        typeof outcome.result === 'string'
+          ? outcome.result
+          : (JSON.stringify(outcome.result, null, 2) ?? String(outcome.result))
+      return { status: 'done', text }
+    }
+    if (outcome.status === 'denied') {
+      return { status: 'denied', text: outcome.reason }
+    }
+    return { status: 'failed', text: outcome.error }
   }
 
   // ── checkpoint 查询 / 回滚（执行仍在壳里，Core 只做转发与校验）──────

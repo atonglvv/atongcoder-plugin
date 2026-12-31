@@ -4,7 +4,7 @@
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-当前状态：**M1 可用 + M2 部分完成**（协议、Core、两个壳、Agent 工具循环、回滚点、L1 索引、多提供方接入均已落地；MCP server 与 VS Code 原生 Chat Provider 已接入但未在真实客户端手工验证；真模型效果无数据）。
+当前状态：**M1 可用 + M2 部分完成**（协议、Core、两个壳、Agent 工具循环、回滚点、L1 索引、多提供方接入均已落地；MCP server 已用官方 MCP SDK 客户端走通真实 stdio 调用，VS Code 原生 Chat Provider 与只读 `LanguageModelTool` 已在真实 VS Code 扩展宿主验证；真实 Cursor/Claude Code 配置与原生 Chat 界面的 Agent 编排仍未手测；真模型效果无数据）。
 
 设计文档、路线图、风险清单、架构决策记录都在 [`docs/`](docs/README.md)，本文件只讲**怎么跑起来**。
 
@@ -82,13 +82,30 @@ node packages/mcp/dist/index.js --workspace /path/to/workspace --allow-write
 MCP 客户端配置里用 `command: "node"`、`args: ["<仓库绝对路径>/packages/mcp/dist/index.js", "--workspace", "<工作区绝对路径>"]`。
 默认只读工具：`read_file` / `list_dir` / `search_files`；`--allow-write` 才暴露 `write_file`，
 覆写已存在文件必须带 `read_file` 返回的 `baseVersion` 乐观锁。**不提供终端执行**（MCP 没有审批通道，
-按 fail-closed 不暴露），也不读取 IDE 未保存 buffer。**尚未在真实 MCP 客户端（Cursor/Claude Code 等）里手工验证。**
+按 fail-closed 不暴露），也不读取 IDE 未保存 buffer。
+**已验证**：用官方 `@modelcontextprotocol/sdk` 的 `Client` + `StdioClientTransport` 连接真实启动的
+`packages/mcp/dist/index.js`，走通 `initialize` → `tools/list` → `tools/call`（只读三工具、越界拒绝）
+以及 `--allow-write` 下缺 `baseVersion` 拒绝、错版本冲突、正确版本写入。
+**尚未验证**：Cursor / Claude Code 等客户端里的实际配置与交互（本机未安装对应客户端）。
 
 ### VS Code 原生 Chat 模型接入
 
 在面板里配置好 provider 后，VS Code Chat 的模型选择器会出现 `Vibecoding` 下的模型（`contributes.languageModelChatProviders`，
-`vendor: vibecoding`），文本增量经 Core 的 `model/complete` + `modelDelta` 流式回传，模型发起的工具调用交回 VS Code 执行。
-**尚未在真实 VS Code Chat 中手工验证；`LanguageModelTool` 自定义工具注册未实现。**
+`vendor: vibecoding`），文本增量经 Core 的 `model/complete` + `modelDelta` 流式回传，模型发起的工具调用以
+`LanguageModelToolCallPart` 交回 VS Code 执行。
+
+扩展同时注册 6 个只读 `LanguageModelTool`（`vibecoding_read_file` / `vibecoding_list_dir` /
+`vibecoding_search_files` / `vibecoding_find_symbol` / `vibecoding_file_outline` /
+`vibecoding_get_diagnostics`），经 Core 新方法 `tool/invoke` 调用工作区能力；写入与终端仍由 VS Code
+原生 Chat 自己处理，不开放第二条写/执行路径。模型列表、只读工具调用和 Provider 都支持懒启动 Core，
+不要求先打开面板或发送一次 prompt。
+
+**已验证**（VS Code 1.116.0 扩展宿主 + 隔离 profile 安装本地 VSIX）：`selectChatModels` 列出
+`vibecoding:openai-compatible:real-vscode-model`；`model.sendRequest` 流式收到文本；请求里带 6 个工具定义；
+模型返回 `read_file` 工具调用时，Provider 发出对应的 `LanguageModelToolCallPart`；`vscode.lm.tools` 能看到
+6 个只读工具、`vscode.lm.invokeTool('vibecoding_read_file', ...)` 真正经 Core 读到文件，越界路径被拒。
+**未验证**：真实 Chat 界面里由 Chat Agent 自动编排并回灌工具结果（测试宿主没有可用的 Chat Agent，
+干净 profile 下 `workbench.action.chat.open` 不会发起模型请求），以及真实外部模型端点的效果。
 
 ### 在 VS Code 里手测
 
