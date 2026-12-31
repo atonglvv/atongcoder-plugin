@@ -66,18 +66,7 @@ jobs:
         run: pnpm run build
 
       - name: Test
-        shell: bash
-        run: |
-          set +e
-          pnpm -r --if-present run test > test-output.log 2>&1
-          code=$?
-          if [ "$code" -ne 0 ]; then
-            # 失败时把关键行打成 annotation，避免只能看完整日志才能定位
-            msg=$(grep -n -E 'FAIL|Failed Tests|AssertionError|Error:|✖|not ok|unhandled' test-output.log | tail -n 12 | tr '\n' '|')
-            echo "::error title=Test failure::${msg}"
-            tail -n 120 test-output.log
-            exit "$code"
-          fi
+        run: pnpm -r --if-present run test
 
       # 冒烟测试会去找属于本平台的二进制，所以先按宿主机编一个
       # （不全量编四个平台：那要下载四份运行时，在三个 runner 上重复四次纯浪费）
