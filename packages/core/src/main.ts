@@ -65,6 +65,7 @@ function main(): void {
   const server = new AgentServer(peer)
 
   peer.onRequest((params, method) => server.handle(method, params))
+  peer.onNotification((params, method) => server.handleNotification(method, params))
 
   // 壳断开时优雅退出。不这么做会留下孤儿进程，用户关 IDE 后 Core 还在跑。
   const bye = (): void => {

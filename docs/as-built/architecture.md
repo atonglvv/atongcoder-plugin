@@ -47,7 +47,8 @@ Core 里**没有 fs、没有 child_process**（`plain:check` 强制）。它要�
 
 | 方向 | 方法 | 用途 |
 |---|---|---|
-| 壳 → Core | `initialize` `shutdown` `session/create` `session/prompt` `session/cancel` `session/load` `provider/*` `index/build` `checkpoint/list` `checkpoint/restore` | 已实现（`session/load` 及自动持久化需壳声明 `storage: true`） |
+| 壳 → Core | `initialize` `shutdown` `session/create` `session/prompt` `session/cancel` `session/load` `provider/*` `index/build` `checkpoint/list` `checkpoint/restore` | 已实现（`session/load`、会话自动持久化与索引缓存需壳声明 `storage: true`） |
+| 壳 → Core | `editor/changed`（通知，无 id） | 已实现：两端壳在用户编辑文档后 300ms 防抖通知相对工作区路径，Core 忽略越界路径并刷新该文件的 L1 索引 |
 | 壳 → Core | `permission/respond` `index/status` | 协议已定义，Core 未注册（调用会得到 `methodNotFound`） |
 | 壳 → Core | `model/complete` `model/cancel` | 已实现：给 VS Code `LanguageModelChatProvider` 等壳侧入口做一次模型补全，可用 `modelDelta` 事件流式取文本；工具调用在 result 中返回，由壳执行 |
 | 壳 → Core | `tool/invoke` | 已实现：VS Code 原生 Chat 只读 `LanguageModelTool` 的独立调用入口；仅允许 6 个只读工具，写入/终端在 Core 侧以 `unsupportedOp` 拒绝 |
@@ -66,7 +67,7 @@ Core 里**没有 fs、没有 child_process**（`plain:check` 强制）。它要�
 | 侧 | 字段 | 当前真实值 |
 |---|---|---|
 | Core → 壳 | `streaming` / `checkpoint` / `mcpServer` / `semanticIndex` / `codeIndex` | `streaming=true`；`checkpoint` 跟随壳能力（两端壳均可建回滚点，因此为 `true`）；`mcpServer=false`（MCP 是独立包 `packages/mcp`，不随 Core 进程启动）；`semanticIndex=false`；`codeIndex=true`（L1 词法索引） |
-| 壳 → Core | `diffPreview` / `terminal` / `diagnostics` / `psiAwareEdit?` / `checkpoint?` | VS Code：`diffPreview`/`terminal`/`diagnostics`/`checkpoint` 均 `true`；JetBrains：`terminal`/`diagnostics`/`psiAwareEdit`/`checkpoint` 为 `true`，`diffPreview` 仍为 `false`。`diagnostics` 决定 Core 写完之后要不要自动回灌一次诊断，`checkpoint` 决定写入前是否建回滚点 |
+| 壳 → Core | `diffPreview` / `terminal` / `diagnostics` / `psiAwareEdit?` / `checkpoint?` / `storage?` | VS Code：`diffPreview`/`terminal`/`diagnostics`/`checkpoint`/`storage` 均 `true`；JetBrains：`terminal`/`diagnostics`/`psiAwareEdit`/`checkpoint`/`storage` 为 `true`，`diffPreview` 仍为 `false`。`diagnostics` 决定 Core 写完之后要不要自动回灌一次诊断，`checkpoint` 决定写入前是否建回滚点，`storage` 决定是否启用会话存档与索引缓存 |
 
 为什么较真：能力位一旦说谎，上层就会去调用不存在的功能，最后表现为"某个按钮偶尔没反应"。
 测试里专门有一条断言"未实现的能力必须如实为 false"（`packages/core/test/e2e.test.ts`）。
@@ -76,9 +77,9 @@ Core 里**没有 fs、没有 child_process**（`plain:check` 强制）。它要�
 | 组件 | 有 | 明确没有 |
 |---|---|---|
 | `packages/protocol` | 帧编解码、zod schema、枚举、方法名、错误码 | 任何 I/O、任何业务逻辑（纯数据） |
-| `packages/core` | 帧收发、方法分发、会话记账与存档、能力声明、编辑器网关、**provider 抽象与 OpenAI 兼容/Anthropic 原生流式客户端**、Agent 工具循环、上下文/压缩、L1 词法索引、checkpoint 转发、`model/complete`/`model/cancel` | 密钥持久化（无 fs 权限，刻意做不到）、工具执行、checkpoint/会话存档实际落盘 |
-| `extensions/vscode` | 按需启动 Core（懒启动且幂等）、握手、`fs/*` 与 `open/show` 实现、Webview 面板、冒烟测试、**从设置 + SecretStorage 取 provider 配置并下发**、**`LanguageModelChatProvider`（把 Core 模型暴露给 VS Code 原生 Chat）**、**6 个只读 `LanguageModelTool`（经 `tool/invoke` 调到工作区）** | Agent 逻辑（不放在壳里）、密钥落盘到设置文件（只进钥匙串）、写入/终端工具注册（写与执行仍走 VS Code 原生 Chat 自己的路径） |
-| `extensions/jetbrains` | JCEF 面板、启动 Core、握手、`fs/stat`、`fs/read`、`fs/write`（`WriteCommandAction` + `Document.setText`，进 undo 栈、乐观锁）、`fs/list`、`fs/search`、`fs/glob`、`terminal/run`、`diagnostics/get`、`request/permission` 原生审批框、`checkpoint/*`（影子 git 仓库，覆盖未保存缓冲区）、**设置页 + 钥匙串 + provider 配置下发** | `fs/previewDiff`、`open/show`；二进制文件不直接回滚 |
+| `packages/core` | 帧收发、方法分发、会话记账与存档、能力声明、编辑器网关、**provider 抽象与 OpenAI 兼容/Anthropic 原生流式客户端**、Agent 工具循环、上下文/压缩、L1 词法索引（含缓存校验与落盘队列）、checkpoint 转发、`model/complete`/`model/cancel` | 密钥持久化（无 fs 权限，刻意做不到）、工具执行、checkpoint/会话/索引存档实际落盘（只能经壳 `storage/*`） |
+| `extensions/vscode` | 按需启动 Core（懒启动且幂等）、握手、`fs/*` 与 `open/show` 实现、`fs/stat` 版本与打开缓冲区一致、`editor/changed` 300ms 防抖通知、Webview 面板、冒烟测试、**从设置 + SecretStorage 取 provider 配置并下发**、**`LanguageModelChatProvider`（把 Core 模型暴露给 VS Code 原生 Chat）**、**6 个只读 `LanguageModelTool`（经 `tool/invoke` 调到工作区）** | Agent 逻辑（不放在壳里）、密钥落盘到设置文件（只进钥匙串）、写入/终端工具注册（写与执行仍走 VS Code 原生 Chat 自己的路径） |
+| `extensions/jetbrains` | JCEF 面板、启动 Core、握手、`fs/stat` 版本与可见缓冲区一致、`editor/changed` 300ms 防抖通知、`fs/read`、`fs/write`（`WriteCommandAction` + `Document.setText`，进 undo 栈、乐观锁）、`fs/list`、`fs/search`、`fs/glob`、`terminal/run`、`diagnostics/get`、`request/permission` 原生审批框、`checkpoint/*`（影子 git 仓库，覆盖未保存缓冲区）、**设置页 + 钥匙串 + provider 配置下发** | `fs/previewDiff`、`open/show`；二进制文件不直接回滚 |
 
 JetBrains 的写入与回滚都走 IDE API：写入和回滚已打开文件用 `WriteCommandAction` + `Document.setText`
 保住 undo 栈，回滚未打开文件走 VFS；不会绕过 IDE 直接覆盖用户文件。
@@ -128,7 +129,7 @@ JetBrains 的写入与回滚都走 IDE API：写入和回滚已打开文件用 `
 
 ## 8. 当前不存在的部分（避免误以为有）
 
-- **索引只有 L1 词法层**：`index/build` 已注册，`find_symbol`/`file_outline` 走 `CodeIndex`（内存、不落盘、无向量）；`index/status` 仍未注册，L2 语义检索未做
+- **索引只有 L1 词法层**：`index/build` 已注册，`find_symbol`/`file_outline` 走 `CodeIndex`（无向量）；索引在有 `storage` 能力的壳上以 `index_l1_v1` 落盘缓存，靠 `fs/stat.version` 校准和 `editor/changed` 刷新，损坏/旧版本回退重建；`index/status` 仍未注册，L2 语义检索未做
 - **`permission/respond` 未注册**：外部应答审批仍未接；`session/load` 已由 Core 与两端壳接入（存档经壳 `storage/*` 落盘）
 - **JetBrains 写、终端、回滚点已实现但未人工点过**：`fs/write`、`terminal/run`、`checkpoint/*` 都有实现与断言，回滚点另经隔离 IDEA 自动链路验证；审批弹窗、终端和回滚菜单尚未在真 IDE 里人工操作
 - **MCP 只有 server，没有 client**：独立包 `packages/mcp` 让外部 MCP 客户端读写工作区；Core 不会消费外部 MCP 工具

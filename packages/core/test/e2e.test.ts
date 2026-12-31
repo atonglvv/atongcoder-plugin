@@ -250,6 +250,11 @@ class TestClient {
     this.child.stdin.write(Buffer.from(encodeFrame(msg)))
   }
 
+  /** 壳 → Core 的无响应通知 */
+  notify(method: string, params: unknown): void {
+    this.write({ jsonrpc: '2.0', method, params })
+  }
+
   request(method: string, params?: unknown): Promise<Json> {
     const id = this.nextId++
     this.write(params === undefined ? { jsonrpc: '2.0', id, method } : { jsonrpc: '2.0', id, method, params })
@@ -263,6 +268,24 @@ class TestClient {
         resolve(msg)
       })
     })
+  }
+
+  /** 轮询取消息；done() 为 true 且 inbox 无匹配时返回 null（不留下悬挂的 waiter） */
+  async takeMessageWhile(
+    predicate: (m: Json) => boolean,
+    done: () => boolean,
+    label: string,
+  ): Promise<Json | null> {
+    const deadline = Date.now() + 10_000
+    for (;;) {
+      const idx = this.inbox.findIndex(predicate)
+      if (idx !== -1) return this.inbox.splice(idx, 1)[0]!
+      if (done()) return null
+      if (Date.now() > deadline) {
+        throw new Error(`等待「${label}」超时。已收到: ${JSON.stringify(this.inbox)}\nstderr:\n${this.stderr}`)
+      }
+      await new Promise((r) => setTimeout(r, 10))
+    }
   }
 
   /** 等一条满足条件的消息（请求或通知），已到达的也会命中 */
@@ -703,6 +726,130 @@ describe('Core 端到端', () => {
     } finally {
       await model.close()
     }
+  })
+
+  it('L1 索引落盘跨重启复用、编辑通知刷新并回写缓存', async () => {
+    type FileState = { text: string; version: string }
+    const files: Record<string, FileState> = {
+      'src/user.ts': {
+        text: 'export function getUserProfile(): void {}\n',
+        version: 'v1',
+      },
+    }
+    const storage = new Map<string, string>()
+    const serveIndex = async (
+      c: TestClient,
+      toolName: string,
+      args: Record<string, unknown>,
+    ): Promise<{ result: Json; ops: string[] }> => {
+      let done = false
+      const pending = c.request(Methods.toolInvoke, { name: toolName, args })
+      void pending.then(() => {
+        done = true
+      })
+      const ops: string[] = []
+      for (;;) {
+        const msg = await c.takeMessageWhile(
+          (m) => m['method'] === Methods.requestEditor,
+          () => done,
+          '索引 fs 反向调用',
+        )
+        if (msg === null) break
+        const params = msg['params'] as Json
+        const op = String(params['op'])
+        ops.push(op)
+        const path = String(params['path'] ?? '')
+        if (op === 'fs/glob') {
+          const ext = String(params['pattern']).replace('**/*.', '')
+          const matched = Object.keys(files).filter((p) => p.endsWith(`.${ext}`)).sort()
+          c.respond(msg['id'], { files: matched, truncated: false })
+        } else if (op === 'fs/read') {
+          const file = files[path]
+          if (file === undefined) c.respondError(msg['id'], -32000, `文件不存在: ${path}`)
+          else
+            c.respond(msg['id'], {
+              text: file.text,
+              version: file.version,
+              eol: '\n',
+              fromBuffer: true,
+              truncated: false,
+            })
+        } else if (op === 'fs/stat') {
+          const file = files[path]
+          c.respond(msg['id'], file === undefined ? { exists: false } : { exists: true, version: file.version })
+        } else {
+          c.respondError(msg['id'], -32001, `没料到索引会发 ${op}`)
+        }
+      }
+      const res = await pending
+      if (res['error'] !== undefined) throw new Error(JSON.stringify(res['error']))
+      return { result: res['result'] as Json, ops }
+    }
+    const waitFor = async (predicate: () => boolean, label: string): Promise<void> => {
+      const deadline = Date.now() + 5_000
+      while (!predicate()) {
+        if (Date.now() > deadline) throw new Error(`等待超时: ${label}`)
+        await new Promise((r) => setTimeout(r, 20))
+      }
+    }
+
+    const first = makeClient(storage)
+    await first.request(Methods.initialize, INIT_PARAMS)
+    const built = await serveIndex(first, 'find_symbol', { query: 'getUserProfile' })
+    expect(String(built.result['text'])).toContain('getUserProfile')
+    expect(built.ops).toContain('fs/glob')
+    expect(built.ops).toContain('fs/read')
+    expect(storage.get('index_l1_v1')).toContain('getUserProfile')
+
+    // 用户手改（未保存 buffer）：壳发通知 → Core 重读该文件、刷新符号并回写缓存
+    files['src/user.ts'] = {
+      text: 'export function editedSymbol(): void {}\n',
+      version: 'v2',
+    }
+    first.notify(Methods.editorChanged, { path: 'src/user.ts' })
+    const changed = await first.expectMessage(
+      (m) =>
+        m['method'] === Methods.requestEditor &&
+        (m['params'] as Json)['op'] === 'fs/read' &&
+        (m['params'] as Json)['path'] === 'src/user.ts',
+      '通知后的 fs/read',
+    )
+    first.respond(changed['id'], {
+      text: files['src/user.ts']!.text,
+      version: 'v2',
+      eol: '\n',
+      fromBuffer: true,
+      truncated: false,
+    })
+    await waitFor(() => storage.get('index_l1_v1')?.includes('editedSymbol') === true, '刷新后缓存写入')
+    const afterEdit = await first.request(Methods.toolInvoke, {
+      name: 'find_symbol',
+      args: { query: 'editedSymbol' },
+    })
+    expect(String((afterEdit['result'] as Json)['text'])).toContain('editedSymbol')
+    first.kill()
+
+    // 重启后：同版本缓存直接复用，不重读正文
+    const second = makeClient(storage)
+    await second.request(Methods.initialize, INIT_PARAMS)
+    const reused = await serveIndex(second, 'find_symbol', { query: 'editedSymbol' })
+    expect(reused.ops).not.toContain('fs/read')
+    expect(reused.ops).toContain('fs/stat')
+    expect(String(reused.result['text'])).toContain('editedSymbol')
+    second.kill()
+
+    // 再重启：磁盘/缓冲区版本变了 → 只重读变更文件并更新缓存
+    files['src/user.ts'] = {
+      text: 'export function symbolsAfterRestart(): void {}\n',
+      version: 'v3',
+    }
+    const third = makeClient(storage)
+    await third.request(Methods.initialize, INIT_PARAMS)
+    const reconciled = await serveIndex(third, 'find_symbol', { query: 'symbolsAfterRestart' })
+    expect(reconciled.ops.filter((op) => op === 'fs/read')).toEqual(['fs/read'])
+    expect(String(reconciled.result['text'])).toContain('symbolsAfterRestart')
+    expect(storage.get('index_l1_v1')).toContain('symbolsAfterRestart')
+    third.kill()
   })
 
   it('诊断回灌：get_diagnostics 把 IDE 的编译错误带回模型，且不会把"没分析"当没错误', async () => {

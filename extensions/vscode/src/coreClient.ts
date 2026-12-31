@@ -243,6 +243,16 @@ export class CoreClient {
     })
   }
 
+  /** 壳 → Core 的无响应通知；连接未就绪时静默丢弃（下次读文件/建索引会拿到最新内容） */
+  notifyEditorChanged(path: string): void {
+    if (!this.isRunning()) return
+    try {
+      this.write({ jsonrpc: '2.0', method: Methods.editorChanged, params: { path } })
+    } catch (err) {
+      this.opts.output.appendLine(`[index] 发送 editor/changed 失败: ${(err as Error).message}`)
+    }
+  }
+
   async prompt(sessionId: string, text: string, context: unknown[] = []): Promise<string> {
     const res = (await this.request(Methods.sessionPrompt, { sessionId, text, context })) as {
       turnId: string
@@ -587,13 +597,36 @@ export class CoreClient {
 
   private async fsStat(path: string): Promise<FsStatResult> {
     const uri = this.uri(path)
-    try {
-      const s = await vscode.workspace.fs.stat(uri)
+    // 索引校准用：有打开缓冲区时必须返回和 fsRead(buffer) 一致的 doc 版本
+    const doc = vscode.workspace.textDocuments.find((d) => d.uri.toString() === uri.toString())
+    if (doc) {
+      const text = doc.getText()
       return {
         exists: true,
-        isFile: (s.type & vscode.FileType.File) !== 0,
+        isFile: true,
+        isDirectory: false,
+        size: Buffer.byteLength(text, 'utf8'),
+        version: this.versionOf(text, doc),
+      }
+    }
+    try {
+      const s = await vscode.workspace.fs.stat(uri)
+      const isFile = (s.type & vscode.FileType.File) !== 0
+      let version: string | undefined
+      if (isFile) {
+        try {
+          const bytes = await vscode.workspace.fs.readFile(uri)
+          version = this.versionOf(Buffer.from(bytes).toString('utf8'))
+        } catch {
+          // 读不到内容就只报存在：Core 会退回 fs/read 再试，不误判没变
+        }
+      }
+      return {
+        exists: true,
+        isFile,
         isDirectory: (s.type & vscode.FileType.Directory) !== 0,
         size: s.size,
+        ...(version === undefined ? {} : { version }),
       }
     } catch {
       return { exists: false, isFile: false, isDirectory: false }

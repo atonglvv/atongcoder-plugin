@@ -2,6 +2,7 @@
 // 职责刻意很薄：建输出通道、建 Core 客户端、开面板、转发事件。
 // 任何业务逻辑都不写在这里——壳要能被替换，Core 才是唯一的大脑。
 
+import { isAbsolute, relative, sep } from 'node:path'
 import * as vscode from 'vscode'
 
 import { ChatPanel } from './chatPanel'
@@ -121,6 +122,34 @@ export function activate(context: vscode.ExtensionContext): void {
         lmProvider?.refresh()
       }
     }),
+  )
+
+  // 用户编辑（含未保存 buffer）→ 延迟通知 Core 刷新 L1 索引；按路径防抖
+  const pendingIndexRefresh = new Map<string, ReturnType<typeof setTimeout>>()
+  context.subscriptions.push(
+    vscode.workspace.onDidChangeTextDocument((evt) => {
+      if (evt.contentChanges.length === 0 || evt.document.uri.scheme !== 'file') return
+      const folder = vscode.workspace.workspaceFolders?.[0]
+      if (!folder) return
+      const rel = relative(folder.uri.fsPath, evt.document.uri.fsPath)
+      if (rel === '' || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return
+      const path = rel.split(sep).join('/')
+      const previous = pendingIndexRefresh.get(path)
+      if (previous !== undefined) clearTimeout(previous)
+      pendingIndexRefresh.set(
+        path,
+        setTimeout(() => {
+          pendingIndexRefresh.delete(path)
+          coreClient.notifyEditorChanged(path)
+        }, 300),
+      )
+    }),
+    {
+      dispose: () => {
+        for (const timer of pendingIndexRefresh.values()) clearTimeout(timer)
+        pendingIndexRefresh.clear()
+      },
+    },
   )
 
   // 退出时一定要收尸，否则用户关 IDE 后 Core 会变成孤儿进程

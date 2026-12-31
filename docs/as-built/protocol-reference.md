@@ -51,7 +51,8 @@ Content-Length: <字节数>\r\n
 | `model/complete` | 壳 → Core | ✅ 已实现（一次性模型补全：流式文本走 `modelDelta` 事件，工具调用在 result 返回；供 VS Code `LanguageModelChatProvider` 等壳侧入口使用） |
 | `model/cancel` | 壳 → Core | ✅ 已实现（按 `completionId` 中止进行中的补全） |
 | `tool/invoke` | 壳 → Core | ✅ 已实现（独立只读工具调用：仅 `read_file`/`list_dir`/`search_files`/`find_symbol`/`file_outline`/`get_diagnostics`；`write_file`/`run_terminal` 返回 `unsupportedOp`） |
-| `index/build` | 壳 → Core | ✅ 建/重建 L1 词法索引，返回 `IndexStats{files,symbols,chunks,bytes,truncatedGlob,skippedLarge,builtAt}`；`force=false` 时已建好就直接复用（`reused:true`）。`index/status` 仍未注册（进度走 `indexStatus` 事件） |
+| `index/build` | 壳 → Core | ✅ 建/重建 L1 词法索引，返回 `IndexStats & {reused: boolean}`，字段为 `{files,symbols,tokens,skippedLarge,truncatedFiles,truncatedGlob,builtAt,reused}`；`force=false` 时走 `ensureBuilt()`：先尝试恢复并校准缓存，已建好则直接复用（`reused:true`）。`index/status` 仍未注册（进度走 `indexStatus` 事件） |
+| `editor/changed` | 壳 → Core（通知） | ✅ 已实现：`EditorChangedParams{path}`，仅相对工作区路径、最长 4096；Core 忽略绝对路径/盘符/`..` 越界，防抖由壳负责（两端 300ms），Core 收到后刷新该文件 L1 索引；无效/越界路径静默忽略 |
 | `checkpoint/list` `checkpoint/restore` | 壳 → Core | ✅ 已实现（Core 转发到壳；VS Code 与 JetBrains 壳都声明 `checkpoint: true`） |
 | `event` | Core → 壳（通知） | ✅ 已实现 |
 | `request/editor` | Core → 壳（反向请求） | ✅ 已实现 |
@@ -138,14 +139,14 @@ SessionArchive = SessionLoadResult & { version: 1 }   // 壳侧持久化的存�
 |---|---|---|
 | `fs/read` | `path`, `prefer: 'buffer' \| 'disk'` | `FsReadResult{text, version, eol, fromBuffer, truncated}` |
 | `fs/write` | `path`, `content`, `baseVersion`, `eol` | `FsWriteResult{ok, newVersion, appliedVia, conflict?}` |
-| `fs/stat` | `path` | `FsStatResult{exists, isFile, isDirectory, size?, version?}` |
+| `fs/stat` | `path` | `FsStatResult{exists, isFile, isDirectory, size?, version?}`；`version` 与同壳 `fs/read` 同文件一致（VS Code 打开缓冲区 `doc:<version>`、磁盘 `sha1:<hash>`；JetBrains 用可见文本的 `WritePlan.version`），供 L1 缓存校准时避免重读 |
 | `fs/glob` | `pattern`（如 `**/*.ts`）, `limit=500` | `FsGlobResult{files, truncated}`；路径相对工作区根、`/` 分隔、已排序 |
 | `fs/previewDiff` | `diff` | 只预览不落盘 |
 | `terminal/run` | `command`, `cwd`, `timeoutMs=120000`, `maxOutputBytes=65536` | `TerminalResult{exitCode, stdout, stderr, truncated, timedOut, interactiveDetected}` |
 | `diagnostics/get` | `paths[]`（**必填**，1–50 个，相对工作区） | `DiagnosticsResult{items[], truncated, analyzed}`：`items[].path/line/column`（1-based）、`severity: error\|warning\|info\|hint`、`message`、`source?`、`code?` |
 | `open/show` | `path`, `line?` | 打开某文件某行 |
-| `storage/read` | `key` | `StorageReadResult{content: string \| null}`；缺失返回 `content: null` |
-| `storage/write` | `key`, `content` | `StorageWriteResult{ok: boolean}`；两端壳按工作区隔离目录、临时文件 + 原子重命名落盘 |
+| `storage/read` | `key` | `StorageReadResult{content: string \| null}`；缺失返回 `content: null`；key 仅允许 `[A-Za-z0-9._-]` 且最长 200，当前用于 `session_<id>` 与 `index_l1_v1` |
+| `storage/write` | `key`, `content` | `StorageWriteResult{ok: boolean}`；两端壳按工作区隔离目录、临时文件 + 原子重命名落盘；L1 索引存档 key 为 `index_l1_v1`（v1 JSON） |
 
 `terminal/run` 的语义要点：`stdin` 立即关闭（子进程**没有 TTY**，交互式程序只能读到 EOF 或挂到超时）；
 `exitCode` 为 `null` 表示被信号杀死/超时终止后拿不到退出码（**绝不编造 0**）；
@@ -173,7 +174,7 @@ SessionArchive = SessionLoadResult & { version: 1 }   // 壳侧持久化的存�
 | `terminal/run` | ✅ `spawn('/bin/sh' 或 cmd.exe /d /s /c)`，`stdio: ['ignore','pipe','pipe']`，`close` 收尾；单流上限 `maxOutputBytes*4`；SIGTERM → 2s → SIGKILL；cwd 越界拒绝；仅纯逻辑单测（`test/terminal.test.mjs` 16 例） | ✅ `ProcessBuilder` + 两个 daemon 读线程 + `BoundedSink`（同上限）；`destroy()` → 2s → `destroyForcibly()`；stdin 立刻 close；`Terminal.resolveCwd` 拒越界/不存在目录；仅编译 + `TerminalCheck` 19 项断言 |
 | `diagnostics/get` | ✅ `languages.getDiagnostics`（先 `openTextDocument` 触发分析，再最多 3×150ms 轮询；打不开的文件跳过且不计入 `analyzed`） | ✅ `DaemonCodeAnalyzerImpl.getHighlights`（读不到高亮时**最多** `restart(vf)` 一次再读，不 sleep；未分析到的文件写日志，不假装 0 问题） |
 | `checkpoint/*` | ✅ 影子 git 仓库；快照覆盖未保存缓冲区，merge 冲突保护/hard，二进制文件报告冲突 | ✅ 影子仓库在 IDE 系统目录；快照用未保存缓冲区覆盖 index，回滚已打开文件走 `Document.setText`（进 undo 栈），未打开文件走 VFS，二进制文件不直接恢复 |
-| `storage/read` `storage/write` | ✅ `globalStorage/sessions/<工作区哈希>/<key>.json`，临时文件 + 原子重命名 | ✅ IDE 系统目录 `vibecoding/sessions/<工作区哈希>/<key>.json`，临时文件 + 原子重命名；纯逻辑由 `SessionStorageCheck` 5 项校验 |
+| `storage/read` `storage/write` | ✅ `globalStorage/sessions/<工作区哈希>/<key>.json`，临时文件 + 原子重命名；会话存档与 L1 缓存 `index_l1_v1` 共用 | ✅ IDE 系统目录 `vibecoding/sessions/<工作区哈希>/<key>.json`，临时文件 + 原子重命名；纯逻辑由 `SessionStorageCheck` 5 项校验；索引缓存已接入同通道 |
 
 JetBrains 侧的写**只能**经 `WriteCommandAction` + `Document` 完成：直接 `File.writeText`
 会绕开 undo 栈，用户按 Ctrl+Z 撤不回来。写完之后文件在 IDEA 里是"未保存的脏缓冲区"，
@@ -317,7 +318,7 @@ ModelCompleteResult { model, provider, text, toolCalls: Array<{id, name, argumen
 
 代码里 `index.ts` 末尾已列 4 个未决问题，抄录于此以免丢：
 
-1. 多窗口同仓库：索引属主与文件锁归谁？（当前：每个 Core 进程各自一份内存索引，不落盘、不加锁）
+1. 多窗口同仓库：索引属主与文件锁归谁？（当前：每个 Core 进程各自维护一份内存索引与工作区缓存 `index_l1_v1`，经壳 `storage/*` 落盘但不加跨进程锁；并发窗口可能互相覆盖缓存，打开期间仍靠各窗口自己的编辑通知刷新）
 2. Core 崩溃后的会话恢复语义（进行中的 turn 丢弃还是续跑？）
 3. Remote-SSH：二进制分发与平台判定细节（`platform` 必须是远端）
 4. `baseVersion` 冲突的完整交互（目前只定义了错误码与 `conflicts` 字段）

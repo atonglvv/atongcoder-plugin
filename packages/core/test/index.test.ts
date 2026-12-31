@@ -163,6 +163,8 @@ describe('chunker：符号块切分', () => {
 /** 假壳：文件内容驻留内存，读一次记一次数 */
 function fakeSource(files: Record<string, string>) {
   const reads: string[] = []
+  const stats: string[] = []
+  const versionOf = (path: string) => `v:${files[path] ?? ''}`
   const source: IndexSource = {
     async glob(pattern: string, limit: number) {
       const ext = pattern.replace('**/*.', '')
@@ -171,10 +173,19 @@ function fakeSource(files: Record<string, string>) {
     },
     async read(path: string) {
       reads.push(path)
-      return { text: files[path] ?? '', version: `v:${path}` }
+      const text = files[path]
+      if (text === undefined) throw new Error(`文件不存在: ${path}`)
+      return { text, version: versionOf(path) }
+    },
+    async stat(path: string) {
+      stats.push(path)
+      const text = files[path]
+      return text === undefined
+        ? { exists: false }
+        : { exists: true, version: versionOf(path) }
     },
   }
-  return { source, reads }
+  return { source, reads, stats }
 }
 
 const project = (): Record<string, string> => ({
@@ -317,5 +328,174 @@ describe('CodeIndex：构建、检索、增量', () => {
     const stats = await index.build()
     expect(stats.files).toBe(1)
     expect(index.findSymbols('ok')[0]?.path).toBe('src/ok.ts')
+  })
+})
+describe('CodeIndex：磁盘缓存与编辑校准', () => {
+  function memoryStore(initial: string | null = null) {
+    let content = initial
+    let saves = 0
+    return {
+      store: {
+        async load() {
+          return content
+        },
+        async save(next: string) {
+          saves++
+          content = next
+        },
+      },
+      get content() {
+        return content
+      },
+      get saves() {
+        return saves
+      },
+    }
+  }
+
+  it('构建后写入存档；新进程加载缓存且文件版本未变时不重读正文', async () => {
+    const files = project()
+    const first = fakeSource(files)
+    const store = memoryStore()
+    const index1 = new CodeIndex(first.source, { store: store.store })
+    await index1.build()
+    expect(store.content).not.toBeNull()
+    expect(store.saves).toBeGreaterThan(0)
+
+    const second = fakeSource(files)
+    const index2 = new CodeIndex(second.source, { store: store.store })
+    const stats = await index2.ensureBuilt()
+    expect(second.reads).toEqual([])
+    expect(second.stats.length).toBe(3)
+    expect(stats.files).toBe(index1.snapshot.files)
+    expect(stats.symbols).toBe(index1.snapshot.symbols)
+    expect(index2.findSymbols('getUserProfile')[0]?.name).toBe('getUserProfile')
+  })
+
+  it('加载缓存后校准：变更/新增文件重读，删除文件移除，未变文件不重读', async () => {
+    const files = project()
+    const store = memoryStore()
+    await new CodeIndex(fakeSource(files).source, { store: store.store }).build()
+
+    files['src/user.ts'] = 'export function createUser(): void {}\n'
+    files['src/new.ts'] = 'export function addedLater(): void {}\n'
+    delete files['src/util.py']
+    const second = fakeSource(files)
+    const index = new CodeIndex(second.source, { store: store.store })
+    await index.ensureBuilt()
+
+    expect(second.reads.sort()).toEqual(['src/new.ts', 'src/user.ts'])
+    expect(index.findSymbols('getUserProfile').some((h) => h.name === 'getUserProfile')).toBe(false)
+    expect(index.findSymbols('createUser')[0]?.name).toBe('createUser')
+    expect(index.findSymbols('addedLater')[0]?.name).toBe('addedLater')
+    expect(index.findSymbols('helper').some((h) => h.name === 'helper')).toBe(false)
+    expect(index.snapshot.files).toBe(3)
+  })
+
+  it('refresh 后立即写回缓存，下一次加载能看到编辑后的符号', async () => {
+    const files = project()
+    const store = memoryStore()
+    const index1 = new CodeIndex(fakeSource(files).source, { store: store.store })
+    await index1.build()
+    const savesAfterBuild = store.saves
+    files['src/user.ts'] = 'export function editedSymbol(): void {}\n'
+    await index1.refresh('src/user.ts')
+    expect(store.saves).toBeGreaterThan(savesAfterBuild)
+    expect(store.content).toContain('editedSymbol')
+
+    const index2 = new CodeIndex(fakeSource(files).source, { store: store.store })
+    await index2.ensureBuilt()
+    expect(index2.findSymbols('editedSymbol')[0]?.name).toBe('editedSymbol')
+    expect(index2.findSymbols('getUserProfile').some((h) => h.name === 'getUserProfile')).toBe(false)
+  })
+
+  it('缓存损坏或版本过旧时整体拒绝并回退重建', async () => {
+    for (const bad of ['{not json', JSON.stringify({ version: 999, files: [] })]) {
+      const files = project()
+      const src = fakeSource(files)
+      const index = new CodeIndex(src.source, { store: memoryStore(bad).store })
+      const stats = await index.ensureBuilt()
+      expect(src.reads.length).toBe(3)
+      expect(stats.files).toBe(3)
+    }
+  })
+
+  it('存档里单个坏符号会让整份缓存失效，不留下半截检索结果', async () => {
+    const files = project()
+    const store = memoryStore()
+    await new CodeIndex(fakeSource(files).source, { store: store.store }).build()
+    const archive = JSON.parse(store.content!) as { files: Array<{ symbols: unknown[] }> }
+    archive.files[0]!.symbols.push({ name: 42 })
+    const src = fakeSource(files)
+    const index = new CodeIndex(src.source, { store: memoryStore(JSON.stringify(archive)).store })
+    await index.ensureBuilt()
+    expect(src.reads.sort()).toEqual(['src/payment.ts', 'src/user.ts', 'src/util.py'])
+    expect(index.findSymbols('getUserProfile')[0]?.name).toBe('getUserProfile')
+  })
+
+  it('缓存读/写失败只报告错误，不阻断构建、编辑刷新和检索', async () => {
+    const files = project()
+    const errors: unknown[] = []
+    let failSave = true
+    const store = {
+      async load(): Promise<string | null> {
+        throw new Error('storage/read failed')
+      },
+      async save(): Promise<void> {
+        if (failSave) throw new Error('storage/write failed')
+      },
+    }
+    const index = new CodeIndex(fakeSource(files).source, {
+      store,
+      onPersistError: (err) => errors.push(err),
+    })
+    await expect(index.build()).resolves.toMatchObject({ files: 3 })
+    expect(errors.length).toBeGreaterThanOrEqual(1)
+
+    files['src/user.ts'] = 'export function survivesFailure(): void {}\n'
+    await expect(index.refresh('src/user.ts')).resolves.toEqual({ updated: true })
+    expect(index.findSymbols('survivesFailure')[0]?.name).toBe('survivesFailure')
+    expect(errors.length).toBeGreaterThanOrEqual(2)
+    failSave = false
+  })
+
+  it('截断与超大文件计数在替换/删除后准确回退，并随缓存恢复', async () => {
+    const files: Record<string, string> = {
+      'src/trunc.ts': 'export function truncOld(): void {}\n',
+      'src/large.ts': 'export function largeOld(): void {}\n',
+    }
+    const source: IndexSource = {
+      async glob() {
+        return { files: Object.keys(files), truncated: false }
+      },
+      async read(path: string) {
+        const text = files[path]
+        if (text === undefined) throw new Error('not found')
+        return {
+          text,
+          version: `v:${text}`,
+          truncated: path === 'src/trunc.ts' && text.includes('truncOld'),
+        }
+      },
+    }
+    const store = memoryStore()
+    const index = new CodeIndex(source, { store: store.store, maxFileBytes: 20 })
+    const built = await index.build()
+    expect(built.truncatedFiles).toBe(1)
+    expect(built.skippedLarge).toBe(2)
+
+    files['src/trunc.ts'] = 'function a(){}\n'
+    await index.refresh('src/trunc.ts')
+    expect(index.snapshot.truncatedFiles).toBe(0)
+    expect(index.snapshot.skippedLarge).toBe(1)
+
+    delete files['src/large.ts']
+    await index.refresh('src/large.ts')
+    expect(index.snapshot.skippedLarge).toBe(0)
+
+    const restored = new CodeIndex(source, { store: store.store, maxFileBytes: 20 })
+    await restored.ensureBuilt()
+    expect(restored.snapshot.truncatedFiles).toBe(0)
+    expect(restored.snapshot.skippedLarge).toBe(0)
   })
 })

@@ -189,6 +189,13 @@ export const SessionMessage = z.object({
 })
 export type SessionMessage = z.infer<typeof SessionMessage>
 
+/** 壳 → Core 通知：IDE 里的文档内容发生变化（含未保存 buffer），请求刷新该文件的 L1 索引 */
+export const EditorChangedParams = z.object({
+  /** 工作区相对路径，分隔符统一为 `/` */
+  path: z.string().min(1).max(4096),
+})
+export type EditorChangedParams = z.infer<typeof EditorChangedParams>
+
 /**
  * session/load：按 id 恢复会话。
  * Core 只在内存或壳存储里找到完整存档时才返回成功，绝不"新建一个空会话假装恢复"。
@@ -991,6 +998,8 @@ export const Methods = {
   modelCancel: 'model/cancel',
   /** 壳按需执行 Core 的只读工作区工具（不建会话、不跑模型） */
   toolInvoke: 'tool/invoke',
+  /** 壳 → Core 通知（无 id）：文档内容变了，刷新对应文件的 L1 索引 */
+  editorChanged: 'editor/changed',
   // Core → 壳
   event: 'event',
   requestPermission: 'request/permission',

@@ -3,10 +3,12 @@
 // 边界（写清楚，免得后来人误会它是"语义索引"）：
 //   • 词法级：标识符切分 + BM25 打分 + 符号表，**没有** embedding/向量/模型调用
 //   • 文件一律经壳读取（Core 不许碰 fs），因此索引速度受 IPC 往返限制
-//   • 内存驻留：不落盘、不跨进程共享；进程退出即丢，下次按需重建
+//   • 结果通过壳的 storage 能力落盘（版本化 JSON）：重启后加载，按文件版本
+//     增量校准；壳未声明 storage 时纯内存运行，不假装已经持久化
 //   • 忠实记录跳过/截断（skippedLarge / truncatedFiles），不假装覆盖全量
 
 import { Bm25Index } from './bm25.js'
+import { INDEX_ARCHIVE_VERSION, parseIndexArchive, type IndexArchive } from './cache.js'
 import { INDEXABLE_EXTENSIONS, langOf, outline, type SymbolChunk, type SymbolKind } from './chunker.js'
 import { queryTokens, tokenize } from './tokenize.js'
 
@@ -14,6 +16,14 @@ import { queryTokens, tokenize } from './tokenize.js'
 export interface IndexSource {
   glob(pattern: string, limit: number): Promise<{ files: string[]; truncated: boolean }>
   read(path: string): Promise<{ text: string; version: string; truncated?: boolean }>
+  /** 只取版本、不搬正文：缓存校准时用；壳拿不到版本时退化为重新读取 */
+  stat?(path: string): Promise<{ exists: boolean; version?: string }>
+}
+
+/** 磁盘缓存的抽象存取口；Core 只通过它调壳的 storage/read|write */
+export interface IndexStore {
+  load(): Promise<string | null>
+  save(content: string): Promise<void>
 }
 
 export interface IndexProgress {
@@ -42,7 +52,11 @@ export interface IndexOptions {
   concurrency?: number
   /** 每个 glob 最多要多少条（聚合后再按 maxFiles 截断） */
   globLimit?: number
+  /** 壳支持 storage 时传入；缺省表示只驻留内存 */
+  store?: IndexStore
   onProgress?: (p: IndexProgress) => void
+  /** 缓存读写失败只报告、不影响索引与对话 */
+  onPersistError?: (err: unknown) => void
 }
 
 export interface SymbolHit {
@@ -59,6 +73,10 @@ export interface SymbolHit {
 export interface FileRecord {
   version: string
   symbols: SymbolChunk[]
+  /** 壳读取时已截断：计数在增量更新/删除时也要能正确回退 */
+  truncated: boolean
+  /** 超过 Core 字节上限：统计同样要跟着文件走 */
+  skippedLarge: boolean
 }
 
 const DEFAULT_MAX_FILES = 400
@@ -71,7 +89,8 @@ export class CodeIndex {
   /** 文档 id → 符号元数据（文档 id 形如 `path#name#startLine`） */
   private readonly entries = new Map<string, SymbolHit & { text: string }>()
   private readonly files = new Map<string, FileRecord>()
-  private readonly opts: Required<Omit<IndexOptions, 'onProgress'>> & Pick<IndexOptions, 'onProgress'>
+  private readonly opts: Required<Omit<IndexOptions, 'onProgress' | 'store' | 'onPersistError'>> &
+    Pick<IndexOptions, 'onProgress' | 'store' | 'onPersistError'>
   private stats: IndexStats = {
     files: 0,
     symbols: 0,
@@ -82,6 +101,9 @@ export class CodeIndex {
     builtAt: '',
   }
   private buildPromise: Promise<IndexStats> | undefined
+  private loadAttempted = false
+  private saveDirty = false
+  private savePromise: Promise<void> | undefined
 
   constructor(private readonly source: IndexSource, options: IndexOptions = {}) {
     this.opts = {
@@ -89,7 +111,9 @@ export class CodeIndex {
       maxFileBytes: options.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES,
       concurrency: options.concurrency ?? DEFAULT_CONCURRENCY,
       globLimit: options.globLimit ?? DEFAULT_GLOB_LIMIT,
+      ...(options.store === undefined ? {} : { store: options.store }),
       ...(options.onProgress === undefined ? {} : { onProgress: options.onProgress }),
+      ...(options.onPersistError === undefined ? {} : { onPersistError: options.onPersistError }),
     }
   }
 
@@ -111,9 +135,30 @@ export class CodeIndex {
     return this.buildPromise
   }
 
-  /** 只建一次：已建过就直接返回当前 stats */
+  /**
+   * 只建一次：已建过就直接返回当前 stats。
+   * 首次调用先尝试加载磁盘缓存并按版本校准；缓存不可用时才全量重建。
+   */
   async ensureBuilt(): Promise<IndexStats> {
     if (this.built) return this.snapshot
+    if (!this.loadAttempted && this.opts.store !== undefined) {
+      this.loadAttempted = true
+      try {
+        const raw = await this.opts.store.load()
+        if (raw !== null && this.restoreArchive(raw)) {
+          try {
+            await this.reconcile()
+          } catch (err) {
+            // 缓存本身可用：校准失败时保留旧索引，下次检索仍能工作
+            this.reportPersistError(err)
+          }
+          await this.flushPersistence()
+          if (this.built) return this.snapshot
+        }
+      } catch (err) {
+        this.reportPersistError(err)
+      }
+    }
     return await this.build()
   }
 
@@ -184,6 +229,8 @@ export class CodeIndex {
         total: listed.length,
         message: `索引就绪：${this.stats.files} 个文件 / ${this.stats.symbols} 个符号`,
       })
+      this.queueSave()
+      await this.flushPersistence()
       return this.snapshot
     } catch (err) {
       progress?.({
@@ -205,19 +252,18 @@ export class CodeIndex {
       // 单个文件读失败不该让整次构建失败（权限/被删/超大）；它只是不在索引里
       return
     }
-    // 壳的 read 是截断过的：截断只影响块正文，不影响"这个文件被索引过"
-    if (read.truncated === true) this.stats.truncatedFiles++
-    if (byteLength(read.text) > this.opts.maxFileBytes) this.stats.skippedLarge++
-    this.applyFile(path, read.version, read.text)
+    this.applyFile(path, read)
   }
 
-  private applyFile(path: string, version: string, text: string): void {
-    this.dropFile(path)
-    let chunks = outline(path, text)
+  private applyFile(
+    path: string,
+    read: { text: string; version: string; truncated?: boolean },
+  ): void {
+    let chunks = outline(path, read.text)
 
     // 没有识别到声明的文件：退化成整文件块（文件名/路径本身也是检索线索）
-    if (chunks.length === 0 && langOf(path) !== undefined && text.trim() !== '') {
-      const lines = text.split('\n')
+    if (chunks.length === 0 && langOf(path) !== undefined && read.text.trim() !== '') {
+      const lines = read.text.split('\n')
       chunks = [
         {
           name: basename(path),
@@ -229,12 +275,24 @@ export class CodeIndex {
       ]
     }
 
-    const record: FileRecord = { version, symbols: chunks }
+    this.installFile(path, {
+      version: read.version,
+      symbols: chunks,
+      // 壳的 read 截断只影响块正文，不影响"这个文件被索引过"
+      truncated: read.truncated === true,
+      skippedLarge: byteLength(read.text) > this.opts.maxFileBytes,
+    })
+  }
+
+  private installFile(path: string, record: FileRecord): void {
+    this.dropFile(path)
     this.files.set(path, record)
-    for (let i = 0; i < chunks.length; i++) {
-      const c = chunks[i]!
+    if (record.truncated) this.stats.truncatedFiles++
+    if (record.skippedLarge) this.stats.skippedLarge++
+    for (const c of record.symbols) {
       const id = `${path}#${c.name}#${c.startLine}`
-      const head = (text.split('\n')[c.startLine - 1] ?? '').trim()
+      // 存档里的块正文从声明行开始；首行就是给模型看的声明原文
+      const head = (c.text.split('\n')[0] ?? '').trim()
       this.entries.set(id, {
         path,
         name: c.name,
@@ -254,21 +312,190 @@ export class CodeIndex {
     for (const id of [...this.entries.keys()]) {
       if (id.startsWith(`${path}#`)) this.entries.delete(id)
     }
+    const old = this.files.get(path)
+    if (old !== undefined) {
+      if (old.truncated) this.stats.truncatedFiles = Math.max(0, this.stats.truncatedFiles - 1)
+      if (old.skippedLarge) this.stats.skippedLarge = Math.max(0, this.stats.skippedLarge - 1)
+    }
     this.files.delete(path)
   }
 
-  /** 单文件增量刷新（写文件之后调用；文件被删就只摘掉，不报错） */
+  /** 单文件增量刷新（写文件或用户编辑通知后调用；文件被删就只摘掉，不报错） */
   async refresh(path: string): Promise<{ updated: boolean }> {
-    const before = this.files.has(path)
+    const result = await this.refreshInternal(normalizePath(path), true)
+    if (result.changed) {
+      this.queueSave()
+      await this.flushPersistence()
+    }
+    return { updated: result.updated }
+  }
+
+  private async refreshInternal(
+    path: string,
+    force: boolean,
+  ): Promise<{ updated: boolean; changed: boolean }> {
+    const before = this.files.get(path)
     try {
       const read = await this.source.read(path)
-      this.applyFile(normalizePath(path), read.version, read.text)
+      if (
+        !force &&
+        before !== undefined &&
+        before.version === read.version &&
+        before.truncated === (read.truncated === true) &&
+        before.skippedLarge === (byteLength(read.text) > this.opts.maxFileBytes)
+      ) {
+        return { updated: true, changed: false }
+      }
+      this.applyFile(path, read)
       this.syncStats()
-      return { updated: true }
+      return { updated: true, changed: true }
     } catch {
-      this.dropFile(normalizePath(path))
+      if (before === undefined) return { updated: false, changed: false }
+      this.dropFile(path)
       this.syncStats()
-      return { updated: before }
+      return { updated: true, changed: true }
+    }
+  }
+
+  /** 加载缓存后的校准：列目录、只对变更文件读取，删除已消失的文件。 */
+  async reconcile(): Promise<{ changed: boolean }> {
+    const patterns = INDEXABLE_EXTENSIONS.map((ext) => `**/*.${ext}`)
+    const discovered = new Set<string>()
+    let truncatedGlob = false
+    for (const pattern of patterns) {
+      const res = await this.source.glob(pattern, this.opts.globLimit)
+      if (res.truncated) truncatedGlob = true
+      for (const f of res.files) discovered.add(normalizePath(f))
+    }
+    const all = [...discovered].sort()
+    const listed = all.slice(0, this.opts.maxFiles)
+    const truncated = truncatedGlob || all.length > listed.length
+    const listedSet = new Set(listed)
+    let changed = false
+
+    if (!truncated) {
+      for (const p of [...this.files.keys()]) {
+        if (!listedSet.has(p)) {
+          this.dropFile(p)
+          changed = true
+        }
+      }
+    }
+
+    const queue = [...listed]
+    const workers: Promise<void>[] = []
+    for (let w = 0; w < this.opts.concurrency; w++) {
+      workers.push(
+        (async () => {
+          for (;;) {
+            const path = queue.shift()
+            if (path === undefined) return
+            const record = this.files.get(path)
+            let canSkip = false
+            if (this.source.stat !== undefined) {
+              try {
+                const st = await this.source.stat(path)
+                if (!st.exists) {
+                  if (record !== undefined) {
+                    this.dropFile(path)
+                    changed = true
+                  }
+                  canSkip = true
+                } else if (record !== undefined && st.version !== undefined && record.version === st.version) {
+                  canSkip = true
+                }
+              } catch {
+                // stat 失败时退回读取，不能用“拿不到版本”推断文件没变
+              }
+            }
+            if (canSkip) continue
+            const res = await this.refreshInternal(path, false)
+            if (res.changed) changed = true
+          }
+        })(),
+      )
+    }
+    await Promise.all(workers)
+
+    const metaChanged = this.stats.truncatedGlob !== truncated
+    this.stats.truncatedGlob = truncated
+    this.syncStats()
+    if (changed || metaChanged) {
+      this.queueSave()
+      return { changed: true }
+    }
+    return { changed: false }
+  }
+
+  exportArchive(): IndexArchive {
+    const files = [...this.files.entries()]
+      .map(([path, r]) => ({
+        path,
+        version: r.version,
+        symbols: r.symbols,
+        truncated: r.truncated,
+        skippedLarge: r.skippedLarge,
+      }))
+      .sort((a, b) => a.path.localeCompare(b.path))
+    return {
+      version: INDEX_ARCHIVE_VERSION,
+      builtAt: this.stats.builtAt,
+      truncatedGlob: this.stats.truncatedGlob,
+      files,
+    }
+  }
+
+  /** 从校验过的存档恢复；任何坏数据都不改变当前状态并返回 false。 */
+  restoreArchive(raw: string): boolean {
+    const archive = parseIndexArchive(raw)
+    if (archive === null) return false
+    this.reset()
+    for (const f of archive.files) {
+      this.installFile(f.path, {
+        version: f.version,
+        symbols: f.symbols,
+        truncated: f.truncated,
+        skippedLarge: f.skippedLarge,
+      })
+    }
+    this.stats.truncatedGlob = archive.truncatedGlob
+    this.stats.builtAt = archive.builtAt
+    this.syncStats()
+    return true
+  }
+
+  private queueSave(): void {
+    if (this.opts.store === undefined || !this.built) return
+    this.saveDirty = true
+    if (this.savePromise !== undefined) return
+    this.savePromise = (async () => {
+      while (this.saveDirty) {
+        this.saveDirty = false
+        if (!this.built || this.opts.store === undefined) continue
+        const payload = JSON.stringify(this.exportArchive())
+        try {
+          await this.opts.store.save(payload)
+        } catch (err) {
+          this.reportPersistError(err)
+        }
+      }
+    })().finally(() => {
+      this.savePromise = undefined
+    })
+  }
+
+  /** 等待当前排队的缓存写入结束（构建/刷新返回前和 shutdown 用） */
+  async flushPersistence(): Promise<void> {
+    while (this.savePromise !== undefined) await this.savePromise
+  }
+
+  private reportPersistError(err: unknown): void {
+    if (this.opts.onPersistError !== undefined) {
+      try {
+        this.opts.onPersistError(err)
+      } catch {
+        /* 报告失败的兜底：缓存不是正确性依赖 */
+      }
     }
   }
 

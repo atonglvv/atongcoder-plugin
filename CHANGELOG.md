@@ -7,6 +7,23 @@
 
 ## [Unreleased]
 
+### 新增（L1 索引落盘缓存与编辑后刷新）
+
+- 新增 `packages/core/src/index/cache.ts`：L1 索引存档 `IndexArchive v1` 严格校验
+  （版本、长度、符号类型/行号、路径唯一性、数量上限），损坏或旧版本一律拒绝并回退重建
+- `CodeIndex` 在壳声明 `capabilities.storage: true` 时通过 `storage/read` / `storage/write` 读写 key `index_l1_v1`：
+  启动先恢复缓存并用 `fs/stat.version` 逐文件校准（版本未变的文件不再由 Core `fs/read` 和重新切块，变更补读，删除移除；壳计算版本时仍可能读取内容）；
+  写入排队合并、失败只记 stderr、shutdown 前 flush，不阻断索引与对话
+- `fs/stat` 增加可选 `version`（VS Code 打开缓冲区 `doc:<version>` / 磁盘 `sha1:<hash>`；
+  JetBrains 用可见文本的 `WritePlan.version`），供缓存校准时避免读取全文
+- 协议新增壳 → Core 的无响应通知 `editor/changed`（`EditorChangedParams{path}`），Core 忽略越界与非法路径并刷新相对工作区文件；
+  两端壳都在文档编辑后 300ms 防抖发送（VS Code `onDidChangeTextDocument`；JetBrains `DocumentListener`）
+- 测试：protocol 41、Core 210（新增 6 项缓存/校准/降级单测与 1 项跨重启 e2e）；
+  VS Code 冒烟新增未保存 buffer 编辑通知刷新与 `index_l1_v1` 落盘断言（22 项断言）
+- **验证边界**：Core 跨重启复用/校准与 VS Code 冒烟已覆盖；JetBrains 编辑监听仅通过编译与既有纯逻辑检查，
+  **真 IDEA 中编辑后的索引刷新未人工验证**；多窗口同仓库缓存无跨进程锁
+- 顺手修正文档中的过时信息（L1 不再宣称只内存/不落盘，测试数量与协议字段与代码对齐）
+
 ### 新增（跨进程会话恢复）
 
 - 协议新增 `session/load`（`SessionLoadParams` / `SessionLoadResult`）与 `SessionArchive v1`，

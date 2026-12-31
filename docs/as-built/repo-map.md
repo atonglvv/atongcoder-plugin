@@ -32,16 +32,17 @@ vibecoding/
 | `src/fixtures.test.ts` | 88 | 27 项契约测试：两端共用的 `fixtures/protocol/` 样例必须仍能解析 |
 | `package.json` | — | `@vibecoding/protocol`，build = `tsc`（产出 dist 供另两个包消费） |
 
-### packages/core（约 2900 行）
+### packages/core（约 6200 行）
 
 | 文件 | 行数 | 干什么 |
 |---|---|---|
 | `src/main.ts` | 87 | 入口：`--stdio` / `--version` 参数、stdout 纪律、进程生命周期 |
-| `src/server.ts` | — | 方法分发（switch）、`initialize` 校验与能力声明、会话记账、turn 循环、`model/*`、只读 `tool/invoke`、`index/build`、`shutdown` |
+| `src/server.ts` | — | 方法分发（switch）、`initialize` 校验与能力声明、会话记账、turn 循环、`model/*`、只读 `tool/invoke`、`index/build`、`editor/changed` 通知处理、索引缓存存取、`shutdown` |
 | `src/tools.ts` | 774 | 八个工具的目录（risk 唯一来源）与参数解析、`ToolLayer`、审批循环、写前 `prepareWrite`、`describe()` 一行摘要 |
 | `src/terminal-output.ts` | 70 | 终端输出的**展示级**截断（头 25% + 尾 75%，按字节且不切多字节字符，标记计入预算） |
 | `src/permission.ts` + `permission-broker.ts` | 约 400 | 纯函数式判定 + `request/permission` 往返（超时/非法一律拒绝） |
-| `src/index/*.ts` | 849 | L1 代码索引：`tokenize` / `bm25` / `chunker` / `code-index`（无原生模块、不落盘） |
+| `src/index/*.ts` | 1179 | L1 代码索引：`tokenize` / `bm25` / `chunker` / `code-index`（内存索引、刷新与落盘队列）/ `cache`（v1 存档校验，经 `IndexStore` 接壳 storage；无原生模块） |
+| `src/index/cache.ts` | 103 | L1 索引存档 `IndexArchive v1` 严格解析：版本/长度/符号类型/行号/路径唯一性校验，损坏或旧版返回 `null` 触发重建 |
 | `src/provider/anthropic.ts` | — | Anthropic 原生 Messages API 流式客户端（tool_use/tool_result 翻译、SSE 事件、错误映射） |
 | `src/provider/openai.ts` | — | OpenAI 兼容 `/chat/completions` 流式客户端 |
 | `src/compaction.ts` | — | 多轮历史压缩：按模型窗口把最老完整轮次压成摘要、保留最近完整轮次、不拆散工具配对；小上下文模型更早压缩并截短历史工具结果 |
@@ -50,8 +51,8 @@ vibecoding/
 | `src/version.ts` | 1 | 版本号单一来源（`--version` 与握手都用它） |
 | `scripts/pack.ts` | 191 | `TARGETS` 表（5 平台）→ `bun build --compile`，先确保 protocol 已构建 |
 | `scripts/check-plain.ts` | 154 | `plain:check`：扫 Core 源码禁止出现 fs/child_process/vscode/com.intellij 等符号 |
-| `test/e2e.test.ts` | — | 36 项端到端测试（真实 spawn 子进程 + 真 SSE + 假壳） |
-| `test/index.test.ts` | 320 | 23 项索引单测（切分/BM25/切块/增量刷新/截断/进度） |
+| `test/e2e.test.ts` | — | 40 项端到端测试（真实 spawn 子进程 + 真 SSE + 假壳；含索引缓存跨重启复用、编辑通知刷新回写） |
+| `test/index.test.ts` | 501 | 30 项索引单测（切分/BM25/切块/增量刷新/截断/进度/磁盘缓存与版本校准/失败降级） |
 
 ### packages/mcp（独立 MCP server）
 
@@ -66,7 +67,7 @@ vibecoding/
 
 | 文件 | 行数 | 干什么 |
 |---|---|---|
-| `src/extension.ts` | — | 激活入口：注册命令、`LanguageModelChatProvider`（`vendor: vibecoding`）、6 个只读 `LanguageModelTool` |
+| `src/extension.ts` | — | 激活入口：注册命令、`LanguageModelChatProvider`（`vendor: vibecoding`）、6 个只读 `LanguageModelTool`、文档编辑监听（300ms 防抖发 `editor/changed`） |
 | `src/coreClient.ts` | — | 起子进程、**幂等懒启动 `ensureStarted()`**、握手、请求/响应配对、**实现 `request/editor` 的 `fs/*` / `diagnostics/get` / `terminal/run` / `checkpoint/*` / `open/show`**、`fs/write` 乐观锁 |
 | `src/terminal.ts` | 330 | `terminal/run` 的纯逻辑（不 import vscode）：`buildSpawn`（posix / win32 `cmd /d /s /c`）、有界累积、超时 SIGTERM→2s→SIGKILL、交互式启发式 |
 | `src/fileOps.ts` | 190 | 列目录 / 检索 / `fs/glob` 的纯逻辑（注入 `findFiles` 以便纯 node 单测） |

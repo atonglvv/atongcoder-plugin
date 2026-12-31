@@ -1,7 +1,17 @@
 import { describe, expect, it } from 'vitest'
 
 import { FrameDecoder, FrameError, encodeFrame, MAX_FRAME_BYTES } from './framing.js'
-import { EditorOp, ReadFileArgs, SearchFilesArgs, SessionArchive, SessionLoadParams, ToolSpec } from './index.js'
+import {
+  EditorChangedParams,
+  EditorOp,
+  FsStatResult,
+  Methods,
+  ReadFileArgs,
+  SearchFilesArgs,
+  SessionArchive,
+  SessionLoadParams,
+  ToolSpec,
+} from './index.js'
 
 describe('帧编解码', () => {
   it('单帧往返', () => {
@@ -108,6 +118,16 @@ describe('会话恢复与壳存储协议', () => {
     expect(SessionLoadParams.safeParse({ sessionId: 'sess_0' }).success).toBe(false)
     expect(SessionLoadParams.safeParse({ sessionId: 'sess_' + '9'.repeat(16) }).success).toBe(false)
     expect(SessionLoadParams.safeParse({ sessionId: 'sess_' + '1'.repeat(200) }).success).toBe(false)
+  })
+
+  it('editor/changed 通知路径只接受非空字符串，fs/stat.version 可携带', () => {
+    expect(Methods.editorChanged).toBe('editor/changed')
+    expect(EditorChangedParams.safeParse({ path: 'src/user.ts' }).success).toBe(true)
+    expect(EditorChangedParams.safeParse({ path: '' }).success).toBe(false)
+    expect(EditorChangedParams.safeParse({ path: 'x'.repeat(4097) }).success).toBe(false)
+    expect(EditorChangedParams.safeParse({}).success).toBe(false)
+    expect(FsStatResult.safeParse({ exists: true, isFile: true, isDirectory: false, version: 'v1' }).success).toBe(true)
+    expect(FsStatResult.safeParse({ exists: false, isFile: false, isDirectory: false }).success).toBe(true)
   })
 
   it('存档 version 只能是 1，消息工具调用字段是 camelCase', () => {

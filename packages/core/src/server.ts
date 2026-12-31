@@ -11,6 +11,7 @@
 import {
   CancelParams,
   CheckpointRestoreParams,
+  EditorChangedParams,
   InitializeParams,
   InitializeResult,
   Methods,
@@ -41,6 +42,7 @@ import {
 import { CheckpointError, TurnCheckpoint } from './checkpoint.js'
 import { EditorGateway } from './editor-gateway.js'
 import { CodeIndex, type IndexStats } from './index/code-index.js'
+import { INDEX_CACHE_KEY } from './index/cache.js'
 import { PermissionBroker } from './permission-broker.js'
 import { PermissionEngine } from './permission.js'
 import { ProviderRegistry, type ResolvedProvider } from './provider/registry.js'
@@ -117,8 +119,25 @@ export class AgentServer {
           const r = await this.editor.fsRead(path, 'buffer')
           return { text: r.text, version: r.version, truncated: r.truncated }
         },
+        stat: async (path) => {
+          const r = await this.editor.fsStat(path)
+          return { exists: r.exists, ...(r.version === undefined ? {} : { version: r.version }) }
+        },
       },
       {
+        store: {
+          load: async () => {
+            if (this.init?.capabilities.storage !== true) return null
+            return (await this.editor.storageRead(INDEX_CACHE_KEY)).content
+          },
+          save: async (content) => {
+            if (this.init?.capabilities.storage !== true) return
+            await this.editor.storageWrite(INDEX_CACHE_KEY, content)
+          },
+        },
+        onPersistError: (err) => {
+          process.stderr.write(`[core] 索引缓存读写失败（不影响检索）: ${(err as Error).message}\n`)
+        },
         onProgress: (p) => {
           // 索引进度必须能被看见：建索引可能几秒到几十秒，
           // 不报进度的话用户只会觉得"卡住了"
@@ -132,6 +151,28 @@ export class AgentServer {
         },
       },
     )
+  }
+
+  /** 壳 → Core 的通知（无响应）；未知通知忽略，坏参数不崩溃。 */
+  handleNotification(method: string, rawParams: unknown): void {
+    if (method !== Methods.editorChanged) return
+    const parsed = EditorChangedParams.safeParse(rawParams)
+    if (!parsed.success) {
+      process.stderr.write(`[core] 忽略非法 editor/changed 通知: ${parsed.error.message}\n`)
+      return
+    }
+    const path = parsed.data.path
+    if (
+      path.startsWith('/') ||
+      /^[A-Za-z]:/.test(path) ||
+      path.replaceAll('\\', '/').split('/').includes('..')
+    ) {
+      return
+    }
+    if (!this.index.built) return
+    void this.index.refresh(path).catch((err: unknown) => {
+      process.stderr.write(`[core] 文档变更刷新索引失败 ${path}: ${(err as Error).message}\n`)
+    })
   }
 
   /** 统一入口：按 method 分发。未注册的方法返回 methodNotFound（不误报 success）。 */
@@ -387,7 +428,7 @@ export class AgentServer {
     if (!force && this.index.built) {
       return { ...this.index.snapshot, reused: true }
     }
-    const stats = await this.index.build()
+    const stats = force ? await this.index.build() : await this.index.ensureBuilt()
     return { ...stats, reused: false }
   }
 
@@ -1178,8 +1219,9 @@ export class AgentServer {
   }
 
   private async shutdown(): Promise<{ ok: true }> {
-    // 退出前把排队中的会话存档写完，否则刚结束的对话重启后会消失
+    // 退出前把排队中的会话存档与索引缓存写完，否则重启后会丢失
     await Promise.all([...this.persistChains.values()])
+    await this.index.flushPersistence()
     // 先回响应再退出，避免壳看到「连接断开但没收到 ack」
     const peer = this.peer
     setTimeout(() => {

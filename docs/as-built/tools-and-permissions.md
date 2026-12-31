@@ -199,9 +199,12 @@ JetBrains `CheckpointStore.kt` + `IdeCheckpointHost.kt`）。Core 不碰文件�
 没有调用任何模型。之所以先做这一层，是因为"按名字找函数"是 Agent 最常用的动作，
 而纯全文检索（`search_files`）拿到的是几十条命中行，模型还得自己猜哪条是声明。
 
-链路：`find_symbol` → 索引没建就先建 → `fs/glob` 按扩展名逐个枚举（`**/*.ts`、`**/*.kt`…）
+链路：`find_symbol` → 索引没建就先建（有 `storage` 能力时先读 `index_l1_v1` 并逐文件用 `fs/stat.version` 校准）
+→ 需要重建时 `fs/glob` 按扩展名逐个枚举（`**/*.ts`、`**/*.kt`…）
 → 并发 `fs/read`（8 路，单文件 >200KB 跳过，最多 400 个文件）→ `chunker` 切符号块
 → `tokenize` + BM25 建倒排 → 名称加权排序（全等 +6 / 前缀 +3 / 包含 +1.5 / 全部查询词都在名字里 +2）。
+`write_file` 成功后刷新该文件；两端壳在用户编辑文档后经 `editor/changed`（300ms 防抖）通知 Core 刷新，
+VS Code 的 `fs/read`/`fs/stat` 优先使用打开缓冲区（含未保存内容）。
 
 三条必须诚实说明的边界：
 
@@ -209,7 +212,10 @@ JetBrains `CheckpointStore.kt` + `IdeCheckpointHost.kt`）。Core 不碰文件�
    一行写多个声明只会认出第一个；`export default () => {}` 这类匿名导出认不出名字。
 2. **可能不全**：`fs/glob` 被 `limit` 截断或文件数超 `maxFiles` 时，
    工具结果里 `index.truncated` 为 `true`（不假装搜过全仓）；单文件超 `maxFileBytes` 计入 `skippedLarge`。
-3. **不落盘**：进程退出即失效，下次启动重建；`write_file` 成功后只 `refresh` 那一个文件。
+3. **缓存会落盘，但只是加速**：壳声明 `capabilities.storage: true` 时，索引存档为版本化 JSON `index_l1_v1`（v1）
+   经 `storage/write` 写入；启动/首次使用时恢复，用 `fs/stat.version` 逐文件校准（版本未变的文件不再由 Core `fs/read` 和重新切块，
+   变更的补读，消失的移除；壳计算版本时仍可能读取内容——VS Code 磁盘文件算 sha1，JetBrains 对可见文本算哈希）。缺失、损坏或版本不符的缓存被丢弃并重建；缓存读写失败只记 stderr，不阻断索引与对话。
+   没有声明 storage 的壳仍只在内存里建索引。
 
 壳侧的 `fs/glob` 差异见 §5.1：VS Code 尊重 ignore 规则，JetBrains 不读 `.gitignore`
 （所以 IDEA 里可能把 `build/` 里的产物也索引进去，靠硬编码跳过目录缓解）。
@@ -331,9 +337,10 @@ Core 只发 `terminal/run`，进程起在壳那边（Core 不许 `child_process`
 - ⚠️ JetBrains 侧检索与 `fs/glob` 仍不读 ignore 规则（见 §5.1）
 - ⚠️ **代码索引是词法层，不是语义检索**：没有向量/嵌入，同义词、自然语言问句（"哪里在扣款"）
   命中率靠关键词，不靠理解；没有真解析器，注释/字符串里的花括号会切歪（见 §4.5）
-- ⚠️ 索引只在内存、每个 Core 进程一份：多窗口同仓库会各建一份，
-  没有落盘缓存、没有文件监听（只有 `write_file` 之后手动 `refresh` 那一个文件；
-  用户在 IDE 里手改文件不会触发刷新，下一次 `find_symbol` 可能拿到旧行号）
+- ⚠️ 索引缓存按工作区经壳存储隔离，但没有跨进程锁：多窗口同仓库会各建一份内存索引，
+  并可能先后覆盖同一个 `index_l1_v1`；窗口打开期间靠各自壳的 `editor/changed` 刷新，
+  没有文件系统 watcher。未声明 storage 的壳不落盘；JetBrains 的编辑监听目前只有编译验证，
+  **未在真 IDEA 中人工验证编辑后的自动刷新**（VS Code 冒烟已覆盖未保存 buffer 场景）
 - ⚠️ `indexStatus` 只覆盖扫描阶段，没有分阶段百分比；`index/status` 方法仍未注册
 - ⚠️ 索引的真实工程压力（几十万行、几万文件）**没有实测**：`maxFiles=400` 是保守默认值
 

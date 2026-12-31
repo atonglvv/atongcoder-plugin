@@ -4,6 +4,11 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import com.intellij.ide.util.PropertiesComponent
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.editor.Document
+import com.intellij.openapi.editor.EditorFactory
+import com.intellij.openapi.editor.event.DocumentEvent
+import com.intellij.openapi.editor.event.DocumentListener
+import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.Messages
@@ -18,11 +23,15 @@ import com.intellij.ui.jcef.JBCefJSQuery
 import javax.swing.JLabel
 import javax.swing.JPanel
 import java.awt.BorderLayout
+import java.io.File
 import java.time.Instant
 import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 private const val SESSION_KEY = "vibecoding.sessionId"
 
@@ -55,6 +64,16 @@ class ChatPanelView(private val project: Project) : Disposable {
     private val connection: CoreConnection
 
     @Volatile private var sessionId: String? = null
+    private val refreshExecutor = Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "vibecoding-index-refresh").apply { isDaemon = true }
+    }
+    private val refreshSeq = AtomicLong()
+    private val pendingRefresh = ConcurrentHashMap<String, Long>()
+    private val documentListener = object : DocumentListener {
+        override fun documentChanged(event: DocumentEvent) {
+            scheduleIndexRefresh(event.document)
+        }
+    }
 
     init {
         views[project] = this
@@ -72,9 +91,35 @@ class ChatPanelView(private val project: Project) : Disposable {
             projectProvider = { project },
         )
 
+        // 用户编辑（含未保存 buffer）→ 延迟通知 Core 刷新 L1 索引
+        EditorFactory.getInstance().eventMulticaster.addDocumentListener(documentListener, this)
+
         if (JBCefApp.isSupported()) {
             mountBrowser()
         }
+    }
+
+    private fun scheduleIndexRefresh(doc: Document) {
+        val base = project.basePath ?: return
+        val root = runCatching { File(base).canonicalFile }.getOrElse { File(base).absoluteFile }
+        val vf = FileDocumentManager.getInstance().getFile(doc) ?: return
+        if (!vf.isInLocalFileSystem || vf.isDirectory) return
+        val f = runCatching { File(vf.path).canonicalFile }.getOrElse { return }
+        if (!f.startsWith(root)) return
+        val rel = f.relativeTo(root).invariantSeparatorsPath
+        if (rel.isEmpty() || rel == ".." || rel.startsWith("../") ||
+            rel == ".git" || rel.startsWith(".git/") ||
+            rel == ".vibecoding" || rel.startsWith(".vibecoding/")
+        ) return
+        val seq = refreshSeq.incrementAndGet()
+        pendingRefresh[rel] = seq
+        refreshExecutor.schedule({
+            if (pendingRefresh.remove(rel, seq) && connection.isRunning()) {
+                val params = mapper.createObjectNode().apply { put("path", rel) }
+                runCatching { connection.notify("editor/changed", params) }
+                    .onFailure { log.warn("发送 editor/changed 失败", it) }
+            }
+        }, 300, TimeUnit.MILLISECONDS)
     }
 
     private fun mountBrowser() {
@@ -327,6 +372,9 @@ class ChatPanelView(private val project: Project) : Disposable {
 
     override fun dispose() {
         views.remove(project, this)
+        EditorFactory.getInstance().eventMulticaster.removeDocumentListener(documentListener)
+        pendingRefresh.clear()
+        refreshExecutor.shutdownNow()
         try {
             connection.stop()
         } catch (e: Exception) {

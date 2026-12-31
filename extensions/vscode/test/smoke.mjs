@@ -14,11 +14,11 @@
 // 运行前置：pnpm --filter vibecoding-vscode build && pnpm core:pack darwin-arm64
 
 import { createServer } from 'node:http'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
-import { dirname, join } from 'node:path'
+import { dirname, join, relative, sep } from 'node:path'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const EXT_ROOT = join(HERE, '..')
@@ -120,6 +120,7 @@ const lmProviders = new Map()
 const lmTools = new Map()
 let webviewMessageHandler = null
 let lastPanel = null
+let documentChangeHandler = null
 
 // ── vscode API stub（只覆盖扩展实际用到的表面）────────────
 const vscodeStub = {
@@ -162,6 +163,12 @@ const vscodeStub = {
   },
   FileType: { File: 1, Directory: 2 },
   TextEditorRevealType: { InCenter: 1 },
+  RelativePattern: class {
+    constructor(base, pattern) {
+      this.base = base
+      this.pattern = pattern
+    }
+  },
   Uri: {
     file: (p) => ({ fsPath: p, scheme: 'file', toString: () => `file://${p}` }),
     parse: (s) => ({ fsPath: s.replace(/^file:\/\//, ''), scheme: 'file', toString: () => s }),
@@ -238,6 +245,28 @@ const vscodeStub = {
   workspace: {
     workspaceFolders: [{ uri: { fsPath: WS_ROOT }, name: 'ws', index: 0 }],
     textDocuments: [],
+    asRelativePath: (uri) => relative(WS_ROOT, uri.fsPath).split(sep).join('/'),
+    onDidChangeTextDocument: (fn) => {
+      documentChangeHandler = fn
+      return { dispose() {} }
+    },
+    // 索引 fs/glob 走 findFiles；真临时目录递归列出文件
+    findFiles: async (pattern, _exclude, maxResults = 2000) => {
+      const ext = pattern.pattern.replace('**/*.', '')
+      const out = []
+      const walk = (dir) => {
+        for (const entry of readdirSync(dir, { withFileTypes: true })) {
+          if (entry.name === '.git' || entry.name === '.vibecoding') continue
+          const full = join(dir, entry.name)
+          if (entry.isDirectory()) walk(full)
+          else if (entry.isFile() && entry.name.endsWith(`.${ext}`)) {
+            out.push(vscodeStub.Uri.file(full))
+          }
+        }
+      }
+      walk(WS_ROOT)
+      return out.slice(0, maxResults)
+    },
     getConfiguration: () => ({
       get: (key, dflt) => {
         // 模拟用户在设置里填了端点与模型；密钥走 SecretStorage
@@ -596,6 +625,55 @@ const escaped = await readTool.invoke({ input: { path: '../outside.txt' } }, lmT
 const escapedText = escaped.content.map((p) => p.value).join('')
 if (!/执行失败|越界|工作区/.test(escapedText)) fail(`越界路径没有被拒绝：${escapedText}`)
 console.log('✓ VS Code LanguageModelTool：6 个只读工具 → 经 Core tool/invoke 读真文件 → 越界被拒')
+
+// ── 第八轮：索引落盘缓存 + 未保存 buffer 编辑通知刷新 ───────────────────
+if (typeof documentChangeHandler !== 'function') fail('扩展没有注册 onDidChangeTextDocument 监听器')
+const findSymbolTool = lmTools.get('vibecoding_find_symbol')
+if (!findSymbolTool) fail('未注册 vibecoding_find_symbol')
+const readToolText = (result) =>
+  result.content
+    .filter((p) => p instanceof vscodeStub.LanguageModelTextPart)
+    .map((p) => p.value)
+    .join('')
+const diskOutline = await findSymbolTool.invoke({ input: { query: 'answer' } }, lmToken)
+if (!readToolText(diskOutline).includes('src/server.ts')) {
+  fail(`首次 find_symbol 没命中磁盘索引：${readToolText(diskOutline).slice(0, 200)}`)
+}
+const bufferDoc = {
+  uri: vscodeStub.Uri.file(SMOKE_FILE),
+  getText: () => 'export function smokeBufferSymbol(): void {}\n',
+  version: 7,
+  lineCount: 1,
+}
+vscodeStub.workspace.textDocuments = [bufferDoc]
+documentChangeHandler({ document: bufferDoc, contentChanges: [{}] })
+await new Promise((r) => setTimeout(r, 450))
+const bufferOutline = await findSymbolTool.invoke({ input: { query: 'smokeBufferSymbol' } }, lmToken)
+if (!readToolText(bufferOutline).includes('smokeBufferSymbol')) {
+  fail(`编辑通知后索引没刷新到未保存 buffer：${readToolText(bufferOutline).slice(0, 200)}`)
+}
+vscodeStub.workspace.textDocuments = []
+const findCache = () => {
+  const stack = [STORAGE_DIR]
+  while (stack.length > 0) {
+    const dir = stack.pop()
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name)
+      if (entry.isDirectory()) stack.push(full)
+      else if (entry.name === 'index_l1_v1.json') return full
+    }
+  }
+  return null
+}
+let wroteCache = findCache()
+for (let i = 0; i < 20 && wroteCache === null; i += 1) {
+  await new Promise((r) => setTimeout(r, 50))
+  wroteCache = findCache()
+}
+if (wroteCache === null) fail('索引缓存文件 index_l1_v1.json 没有经壳 storage 落盘')
+const cacheText = readFileSync(wroteCache, 'utf8')
+if (!cacheText.includes('smokeBufferSymbol')) fail('索引缓存没有包含编辑后的新符号')
+console.log('✓ VS Code 索引链路：未保存 buffer 编辑通知 → 300ms 防抖 → 刷新符号 → 壳 storage 落盘')
 
 // ── 第八轮：关面板 + 重启 Core + 重新打开 → 恢复同一会话与历史 ─────────────
 // 这是壳侧跨进程恢复的端到端证据：会话存档在壳的 globalStorage，Core 重启后经

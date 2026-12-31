@@ -55,11 +55,19 @@ class EditorGateway(
 
     fun stat(path: String): ObjectNode {
         val f = resolve(path)
+        // 索引缓存校准用：有打开缓冲区时版本必须和 read() 的可见内容一致
+        val doc = onEdt { documentFor(f) }
+        val text = when {
+            doc != null -> doc.text
+            f.isFile -> runCatching { f.readText() }.getOrNull()
+            else -> null
+        }
         return mapper.createObjectNode().apply {
             put("exists", f.exists())
             put("isFile", f.isFile)
             put("isDirectory", f.isDirectory)
             if (f.exists()) put("size", f.length())
+            if (text != null) put("version", WritePlan.version(text))
         }
     }
 

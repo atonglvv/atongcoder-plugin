@@ -190,18 +190,19 @@ pnpm run probe dist/core/vibecoding-core-darwin-arm64
 
 | 项目 | 状态 | 证据 |
 |---|---|---|
-| 帧格式（含逐字节半包、多字节字符、超长帧防护） | ✅ 10 项测试通过 | `packages/protocol/src/framing.test.ts` |
+| 帧格式（含逐字节半包、多字节字符、超长帧防护） | ✅ 14 项测试通过 | `packages/protocol/src/framing.test.ts` |
 | 协议契约 fixture | ✅ 27 项测试通过 | `packages/protocol/src/fixtures.test.ts` |
-| Core 端到端（握手 / 会话 / 反向调用 / 工具循环 / 错误路径 / 退出） | ✅ 23 项测试通过 | `packages/core/test/e2e.test.ts` |
-| 代码索引 L1（切分 / BM25 / 符号表 / 增量 / 截断） | ✅ 23 项测试通过 | `packages/core/test/index.test.ts` |
+| Core 端到端（握手 / 会话 / 反向调用 / 工具循环 / 错误路径 / 退出） | ✅ 40 项测试通过 | `packages/core/test/e2e.test.ts` |
+| 代码索引 L1（切分 / BM25 / 符号表 / 增量 / 截断 / 缓存 / 编辑校准） | ✅ 30 项测试通过 | `packages/core/test/index.test.ts` |
+| L1 索引落盘与编辑刷新 | ✅ Core 6 项单测 + 1 项跨进程 e2e + VS Code 冒烟；JetBrains 仅编译 | `packages/core/test/index.test.ts`、`packages/core/test/e2e.test.ts`、`extensions/vscode/test/smoke.mjs` |
 | 跑命令（`run_terminal` + `terminal/run`） | ✅ Core 9 例 + e2e 1 例 + 两端壳 16/19 例逻辑测试；**真 IDE 未验证，无 TTY** | `packages/core/test/{tools,terminal-output}.test.ts`、`extensions/vscode/test/terminal.test.mjs`、`extensions/jetbrains/tools/TerminalCheck.kt` |
 | 诊断回灌（`get_diagnostics` + 写完自动补查） | ✅ Core 7 例 + 两端壳 12/11 例逻辑测试；**真 IDE 未验证** | `packages/core/test/tools.test.ts`、`extensions/vscode/test/diagnostics.test.mjs`、`extensions/jetbrains/tools/DiagnosticsCheck.kt` |
 | Core 二进制自检 | ✅ `--version` 正常，Mach-O arm64，133MB | `dist/core/vibecoding-core-darwin-arm64` |
 | 跨进程会话恢复 | ✅ Core e2e 跨进程 + VS Code 壳冒烟重启恢复；JetBrains 仅纯逻辑/编译 | `packages/core/test/e2e.test.ts`、`extensions/vscode/test/smoke.mjs`、`extensions/jetbrains/tools/SessionStorageCheck.kt` |
-| VS Code 壳全链路 | ✅ 无头冒烟通过，退出码 0，无孤儿进程 | `extensions/vscode/test/smoke.mjs` |
+| VS Code 壳全链路 | ✅ 无头冒烟 22 项断言全部通过，退出码 0，无孤儿进程 | `extensions/vscode/test/smoke.mjs` |
 | Core 零原生模块护栏 | ✅ 通过 | `pnpm plain:check` |
 | 五平台交叉编译 | ✅ 产物均能生成（含 linux-arm64，133–155MB/个） | `pnpm core:pack` |
-| JetBrains 壳 | ✅ CI 打包通过（`kotlinc` 对真实 IDEA jar 全量编译 39 个 class + `buildPlugin`），产物 `jetbrains-plugin` 可下载 | CI `jetbrains` job + `scripts/check-kotlin.sh`、`check-file-ops.sh`、`check-write-plan.sh` |
+| JetBrains 壳 | ✅ CI 打包通过（`kotlinc` 对真实 IDEA jar 全量编译 + `buildPlugin`），产物 `jetbrains-plugin` 可下载 | CI `jetbrains` job + `scripts/check-kotlin.sh`、`check-file-ops.sh`、`check-write-plan.sh` |
 | Windows / Linux 运行 | ✅ 真机跑通 `--version` + 握手 | CI `smoke-binary` job（三平台矩阵） |
 
 ## 已知缺口（都记录在案，不是遗漏）
@@ -235,9 +236,12 @@ pnpm run probe dist/core/vibecoding-core-darwin-arm64
    只证明链路与判分器不坏，**不代表 Agent 效果**；`pnpm golden:live` 需要 `GOLDEN_API_KEY` 等，
    2026-12-31 试跑到达真端点但账户余额为 0（HTTP 402），**没有任何真实成功率/成本数字**。任务都在一个故意带缺陷的小 JS 库上，
    评测壳自实现 fs/terminal、不走真 IDE 壳。详见 [`docs/as-built/golden-tasks.md`](docs/as-built/golden-tasks.md)。
-7. **代码索引只是词法层（L1）**：正则切符号 + BM25 排序，没有向量/嵌入，
-   `semanticIndex` 仍为 `false`；没有真解析器（注释/字符串里的花括号会切歪）；
-   只在内存、不落盘，用户在 IDE 里手改文件不会自动刷新（只有 `write_file` 之后刷那一个文件）；
+7. **代码索引只是词法层（L1），但有磁盘缓存与编辑刷新**：正则切符号 + BM25 排序，没有向量/嵌入，
+   `semanticIndex` 仍为 `false`；没有真解析器（注释/字符串里的花括号会切歪）。
+   索引以版本化 JSON（`index_l1_v1`，v1）经壳 `storage/write` 落盘、重启先用 `fs/stat.version` 校准，
+   Core 不再对版本未变的文件发起 `fs/read` 与重新切块（壳计算版本时仍会读内容：VS Code 磁盘文件算 sha1、打开缓冲区用文档版本，JetBrains 对可见文本算哈希）；损坏/旧版本缓存自动丢弃并重建。`write_file`、两端壳的 `editor/changed` 通知
+   （300ms 防抖）会刷新索引；VS Code 冒烟覆盖未保存 buffer 编辑通知，JetBrains 的编辑监听目前只有编译验证，
+   **真 IDEA 中的编辑刷新未人工验证**。多窗口同仓库仍各自维护缓存、没有跨进程锁；
    只在几百个文件的规模上验证过，`maxFiles` 默认 400。
    另外 IDEA 侧 `fs/glob` 不读 `.gitignore`（靠硬编码跳过目录缓解）。
 
@@ -247,12 +251,14 @@ pnpm run probe dist/core/vibecoding-core-darwin-arm64
 
 ## 下一步（M1 收尾 → M2）
 
-1. 在真实 IDE 里手点一遍 JetBrains 的审批弹窗与写入（含 Ctrl+Z 是否真能撤回）——
-   这是目前唯一"代码写了但没人看过效果"的部分。
-2. ~~代码索引（L1：纯 JS 切分 + BM25 + 符号表）~~ ✅（`find_symbol` / `file_outline`，`index/build`，进度事件可见；
-   仍是词法层，**没有**向量/语义检索，也只在内存里不落盘）。下一步是语义检索（L2）与落盘缓存。
+1. 在真实 IDE 里手点一遍 JetBrains 的审批弹窗、写入（含 Ctrl+Z 是否真能撤回）、终端、诊断与回滚菜单——
+   这些底层已有断言或隔离 IDE 自动验证，但交互本身还没人工看过效果（见 §已知限制 1、3、4）。
+2. 代码索引（L1：纯 JS 切分 + BM25 + 符号表）✅：`find_symbol` / `file_outline`、`index/build`、进度事件、
+   `index_l1_v1` 磁盘缓存与 `editor/changed` 编辑刷新均已接入；**仍是词法层，没有向量/语义检索**。
+   下一步是真实 IDEA 中的编辑刷新手验与 L2 语义检索。
 3. ~~`terminal/run` 与诊断回灌~~ ✅ 两端都有实现与测试（**都还没在真 IDE 里手验**，见 §已知限制 1 与 4）。
-4. JetBrains 侧回滚点：IDEA 没有影子 git 仓库，需要另想办法（或明确长期不提供）。
+4. ~~JetBrains 侧回滚点~~ ✅ 双端已实现：影子 git 仓库在 IDE 系统目录，快照覆盖未保存缓冲区，
+   回滚未打开文件走 VFS；回滚底层经隔离 IDEA 自动链路验证，回滚菜单仍缺真机人工点击（见 §已知限制 3）。
 5. 黄金任务集：跑出第一次 `pnpm golden:live` 真模型基线（30 个任务已补齐，含 2 个多文件联动）
    （成功率 / 步数 / token 成本），再把 live 报告纳入发布对比。
 
