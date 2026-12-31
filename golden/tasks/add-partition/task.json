@@ -1,0 +1,8 @@
+{
+  "id": "add-partition",
+  "title": "在 collections.js 新增 partition",
+  "prompt": "帮我给 src/collections.js 新增并导出 partition(list, predicate)：返回 [truthy, falsy] 两个数组，truthy 收集 predicate 返回真值的元素，falsy 收集返回假值的元素；两组都保持原始顺序；predicate 以 (item, index) 调用；空数组返回 [[], []]；不修改入参。记得补上对应的 JSDoc 注释。不要改 chunk 与 compact，也不要新增其他函数。",
+  "hiddenTests": [
+    "add-partition.test.mjs"
+  ]
+}

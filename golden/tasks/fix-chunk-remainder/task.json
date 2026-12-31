@@ -1,0 +1,8 @@
+{
+  "id": "fix-chunk-remainder",
+  "title": "修复 chunk 丢弃余数与 size 校验",
+  "prompt": "帮我修一下 src/collections.js 里的 chunk，现在会丢掉最后不足 size 的余数，size <= 0 也没抛错。请按 JSDoc 契约实现：按 size 分成新数组的数组；最后不足 size 的余数也要保留；空数组返回 []；size 不是正整数（<= 0 或非整数）时抛 RangeError；不修改入参。只改 chunk，不要动 compact，也不要新增其他函数。",
+  "hiddenTests": [
+    "fix-chunk-remainder.test.mjs"
+  ]
+}

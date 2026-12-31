@@ -1,0 +1,8 @@
+{
+  "id": "add-join-path",
+  "title": "在 url.js 新增 joinPath",
+  "prompt": "帮我给 src/url.js 新增并导出 joinPath(parts)：按顺序拼接路径片段，片段之间恰好一个 /；每个片段首尾多余的 / 去掉，结果不出现开头或结尾的 /（协议前缀除外）；保留 https:// 这种协议前缀里的 //；空字符串片段忽略；空数组或全部片段为空时返回空字符串。记得补上对应的 JSDoc 注释。不要改 buildQuery，也不要新增其他函数。",
+  "hiddenTests": [
+    "add-join-path.test.mjs"
+  ]
+}

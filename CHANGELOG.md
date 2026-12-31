@@ -7,6 +7,16 @@
 
 ## [Unreleased]
 
+### 新增（M2 · 黄金任务集扩到 30 个 + 判分器加可见测试门禁）
+
+- 任务 12 → **30**：新增 5 个模块（`objects` `math` `url` `text` `collections`）与 2 个跨模块组合
+  （`report` `userQuery`）；18 个新任务覆盖缺失键挑选、深合并、omit、sum/median/roundTo、
+  parseQuery/buildQuery/joinPath、escapeHtml/camelCase/wrapText、chunk/zip/partition/compact，
+  以及 2 个多文件联动任务。隐藏测试 67 → **172 个用例 / 338 条断言**；可见测试仍 24 条
+- `scripts/golden.mjs`：新增**可见测试门禁**——可见测试被改动/删除即判分无效，可见测试跑红即任务失败；
+  报告新增「可见测试」列与 `visible` 字段；已做两条变异验证（改考卷、改坏 strings.js 均判 0/1）
+- 验证：replay **30/30**（单文件 1 步、多文件 3 步）；`pnpm preflight` 全绿
+
 ### 修复（provider 路由与黄金任务 live 报错）
 
 - `ProviderRegistry.resolve`：同名模型出现在多个提供方时（例如目录里的 `deepseek-chat` 与用户自建

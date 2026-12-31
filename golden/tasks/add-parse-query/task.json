@@ -1,0 +1,8 @@
+{
+  "id": "add-parse-query",
+  "title": "在 url.js 新增 parseQuery",
+  "prompt": "帮我给 src/url.js 新增并导出 parseQuery(query)：输入可以带前导 ?；按 & 和第一个 = 切分；+ 解码为空格，值做百分号解码（例如 c=%E4%B8%AD 得到 中）；同名键后者覆盖前者；空值 a= 得到空字符串；没有等号的片段值为空字符串；空输入（含只有 ?）返回 {}；非法百分号编码不抛错、按字面量保留；返回普通对象 {}。记得补上对应的 JSDoc 注释。不要改 buildQuery，也不要新增其他函数。",
+  "hiddenTests": [
+    "add-parse-query.test.mjs"
+  ]
+}

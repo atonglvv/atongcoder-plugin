@@ -1,0 +1,8 @@
+{
+  "id": "fix-escape-html",
+  "title": "修复 escapeHtml 漏转义的字符与二次转义",
+  "prompt": "帮我修一下 src/text.js 里的 escapeHtml，现在只转义了 & 和 <。请按 JSDoc 契约实现：把 &、<、>、\"、' 分别转义为 &amp;、&lt;、&gt;、&quot;、&#39;；& 只转义一次（单次替换，避免把已生成的实体再次转义）；非字符串入参先 String(...) 转成字符串。只改 escapeHtml，不要动 wrapText，也不要新增其他函数。",
+  "hiddenTests": [
+    "fix-escape-html.test.mjs"
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "id": "add-round-to",
+  "title": "在 math.js 新增 roundTo",
+  "prompt": "帮我给 src/math.js 新增并导出 roundTo(value, digits = 0)：四舍五入到指定小数位，digits 默认 0；digits 为负表示整数位（例如 roundTo(1234, -2) 等于 1200）；负数按 Math.round 语义舍入（例如 -1.5 得 -1）；返回 number；value 不是有限数（NaN、Infinity、-Infinity）时原样返回。记得补上对应的 JSDoc 注释。不要改 sum 与 median，也不要新增其他函数。",
+  "hiddenTests": [
+    "add-round-to.test.mjs"
+  ]
+}

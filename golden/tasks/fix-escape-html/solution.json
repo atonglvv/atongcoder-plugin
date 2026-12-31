@@ -1,0 +1,8 @@
+{
+  "writes": [
+    {
+      "path": "src/text.js",
+      "content": "/**\n * 转义 HTML 特殊字符。\n *\n * 契约：把 `&`、`<`、`>`、`\"`、`'` 分别转义为 `&amp;`、`&lt;`、`&gt;`、`&quot;`、\n * `&#39;`；`&` 必须先处理，避免对已生成的实体二次转义；非字符串入参先通过\n * `String(...)` 转成字符串。\n *\n * @param {unknown} text 待转义的文本。\n * @returns {string} 转义后的字符串。\n * @example\n * escapeHtml('<a href=\"x\">A & B</a>');\n * // '&lt;a href=&quot;x&quot;&gt;A &amp; B&lt;/a&gt;'\n */\nexport function escapeHtml(text) {\n  const entities = {\n    '&': '&amp;',\n    '<': '&lt;',\n    '>': '&gt;',\n    '\"': '&quot;',\n    \"'\": '&#39;',\n  };\n  return String(text).replace(/[&<>\"']/g, (ch) => entities[ch]);\n}\n\n/**\n * 按给定列宽对文本做单词换行。\n *\n * 契约：按空白把文字切成单词后逐行拼接，每行长度不超过 `width`；\n * 若单个单词本身长度超过 `width`，该单词独占一行（可超宽）；\n * 保留原有换行符（每个 `\\n` 分隔出的段落分别换行，空段落输出空字符串行）；\n * 段落内连续空白折叠为单个空格并去掉首尾空白；\n * `width <= 0` 时抛 `RangeError`；空字符串返回 `[]`。\n *\n * @param {string} text 原始文本。\n * @param {number} width 每行最大长度。\n * @returns {Array<string>} 换行后的行数组。\n * @throws {RangeError} 当 `width <= 0` 时。\n * @example\n * wrapText('the quick brown fox', 10);\n * // ['the quick', 'brown fox']\n */\nexport function wrapText(text, width) {\n  if (text === '') {\n    return [];\n  }\n  const lines = [];\n  const step = Math.max(1, width);\n  for (let i = 0; i < text.length; i += step) {\n    lines.push(text.slice(i, i + step));\n  }\n  return lines;\n}\n"
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "id": "fix-median-even-and-sort",
+  "title": "修复 median 的字符串排序与偶数取平均",
+  "prompt": "帮我修一下 src/math.js 里的 median，现在它按字符串排序，偶数个元素时也没取中间两数的平均。请按 JSDoc 契约实现：空数组返回 null；不修改入参；按数值大小排序；偶数个元素返回中间两个数的平均值；结果与输入顺序无关。只改 median，不要动 sum，也不要新增其他函数。",
+  "hiddenTests": [
+    "fix-median-even-and-sort.test.mjs"
+  ]
+}

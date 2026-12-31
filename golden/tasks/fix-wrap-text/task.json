@@ -1,0 +1,8 @@
+{
+  "id": "fix-wrap-text",
+  "title": "修复 wrapText 的按词换行与宽度校验",
+  "prompt": "帮我修一下 src/text.js 里的 wrapText，现在按字符硬切会切断单词，width 边界也不对，还不抛错。请按 JSDoc 契约实现：按空白切成单词后按 width 换行，每行长度不超过 width（除非单个单词本身就超宽，此时该词独占一行）；保留原有换行（\\n 分段，空段落输出空字符串行）；段落内连续空白折叠为单个空格并去掉首尾空白；width <= 0 抛 RangeError；空字符串返回 []。只改 wrapText，不要动 escapeHtml，也不要新增其他函数。",
+  "hiddenTests": [
+    "fix-wrap-text.test.mjs"
+  ]
+}

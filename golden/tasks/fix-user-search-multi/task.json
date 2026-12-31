@@ -1,0 +1,8 @@
+{
+  "id": "fix-user-search-multi",
+  "title": "修复 buildQuery 并补齐 camelCase 与 formatUserLabel",
+  "prompt": "src/userQuery.js 的 buildUserSearch 依赖 src/url.js 的 buildQuery 和 src/text.js 的 formatUserLabel/camelCase。请修 src/url.js 的 buildQuery（按 JSDoc：不带前导 ?、键值 encodeURIComponent、保留 0/false/空串、跳过 undefined/null、空对象返回空字符串、保持顺序），并在 src/text.js 新增并导出 camelCase（空格/下划线/连字符分词的驼峰转换，非分隔符标点保留）和 formatUserLabel(user)（取 user.name 用 camelCase 转换；用户或 name 缺失/为空返回空字符串）。不要改 escapeHtml 与 wrapText 的现状，不要新增 parseQuery/joinPath。",
+  "hiddenTests": [
+    "fix-user-search-multi.test.mjs"
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "id": "add-zip",
+  "title": "在 collections.js 新增 zip",
+  "prompt": "帮我给 src/collections.js 新增并导出 zip(...lists)：按最短数组长度对齐，返回 [[a0, b0], [a1, b1], ...]；每个内层数组依次包含各输入数组在该索引处的元素；无参数或任一输入数组为空时返回 []；不修改入参。记得补上对应的 JSDoc 注释。不要改 chunk 与 compact，也不要新增其他函数。",
+  "hiddenTests": [
+    "add-zip.test.mjs"
+  ]
+}

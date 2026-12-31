@@ -1,0 +1,8 @@
+{
+  "id": "fix-compact-null-only",
+  "title": "修复 compact 误删 falsy 值",
+  "prompt": "帮我修一下 src/collections.js 里的 compact，现在用 if (item) 把 0、false、空字符串也删掉了。请按 JSDoc 契约实现：只移除 null 与 undefined；保留 0、false、空字符串与 NaN；保持其余元素原始顺序；不修改入参。只改 compact，不要动 chunk，也不要新增其他函数。",
+  "hiddenTests": [
+    "fix-compact-null-only.test.mjs"
+  ]
+}

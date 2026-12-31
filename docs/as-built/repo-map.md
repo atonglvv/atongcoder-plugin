@@ -92,8 +92,8 @@ vibecoding/
 
 | 文件 | 说明 |
 |---|---|
-| `golden/workspace/**` | 夹具：零依赖 ESM JS 小库（6 模块 + 可见测试），JSDoc 是契约，代码故意有 12 处缺陷/缺失 |
-| `golden/tasks/<id>/` | 12 个任务：`task.json`（prompt）、`<id>.test.mjs`（隐藏测试，67 用例）、`solution.json`（replay 神谕写入） |
+| `golden/workspace/**` | 夹具：零依赖 ESM JS 小库（13 模块 + 可见测试 24 条），JSDoc 是契约，代码故意留缺陷/缺失 |
+| `golden/tasks/<id>/` | 30 个任务（含 2 个多文件）：`task.json`（prompt）、`<id>.test.mjs`（隐藏测试，172 用例）、`solution.json`（replay 神谕写入） |
 | `golden/reports/` | 跑分产物（gitignore） |
 
 ### 顶层与配置

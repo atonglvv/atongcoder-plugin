@@ -1,0 +1,8 @@
+{
+  "id": "add-omit",
+  "title": "在 objects.js 新增 omit",
+  "prompt": "帮我给 src/objects.js 新增并导出 omit(obj, keys)：返回排除 keys 中列出的键后的新普通对象，其余自身可枚举键保持原值；obj 为 null 或 undefined 时返回 {}；不修改入参。记得补上对应的 JSDoc 注释。不要改 pick 与 deepMerge 的行为，也不要新增其他函数。",
+  "hiddenTests": [
+    "add-omit.test.mjs"
+  ]
+}

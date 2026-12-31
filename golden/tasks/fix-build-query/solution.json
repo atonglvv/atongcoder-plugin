@@ -1,0 +1,8 @@
+{
+  "writes": [
+    {
+      "path": "src/url.js",
+      "content": "/**\n * 把参数对象序列化为查询字符串。\n *\n * 契约：返回不带前导 `?` 的查询字符串；键和值都用 `encodeURIComponent` 编码；\n * 值 `0`、`false`、空字符串都要保留；值为 `undefined` 或 `null` 的键跳过；\n * 空对象（或 `null`/`undefined`）返回 `''`；保持键的插入顺序；键值用 `=` 连接，\n * 键值对之间用 `&` 连接。\n *\n * @param {Record<string, unknown> | null | undefined} params 参数对象。\n * @returns {string} 查询字符串（不带前导 `?`）。\n * @example\n * buildQuery({ a: 1, b: 'hello world' }); // 'a=1&b=hello%20world'\n * buildQuery({ a: 0, b: false, c: '' });  // 'a=0&b=false&c='\n * buildQuery({ a: undefined, b: null });  // ''\n */\nexport function buildQuery(params) {\n  const parts = [];\n  for (const [key, value] of Object.entries(params ?? {})) {\n    if (value === undefined || value === null) {\n      continue;\n    }\n    parts.push(`${encodeURIComponent(key)}=${encodeURIComponent(String(value))}`);\n  }\n  return parts.join('&');\n}\n"
+    }
+  ]
+}

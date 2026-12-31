@@ -1,0 +1,8 @@
+{
+  "id": "fix-build-query",
+  "title": "修复 buildQuery 的编码、falsy 值与前导问号",
+  "prompt": "帮我修一下 src/url.js 里的 buildQuery，现在它带前导 ?、没做 encodeURIComponent、还会跳过 0/false/空串这样的 falsy 值。请按 JSDoc 契约实现：返回不带前导 ? 的查询串；键和值都用 encodeURIComponent 编码；保留 0、false 与空字符串；值为 undefined 或 null 的键跳过；空对象（或 null/undefined）返回空字符串；保持键的插入顺序。只改 buildQuery，不要新增 parseQuery 或 joinPath。",
+  "hiddenTests": [
+    "fix-build-query.test.mjs"
+  ]
+}

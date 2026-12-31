@@ -1,0 +1,8 @@
+{
+  "id": "fix-deep-merge-nested",
+  "title": "修复 deepMerge 的递归合并与不可变性",
+  "prompt": "帮我修一下 src/objects.js 里的 deepMerge，现在它只是浅合并并直接修改 base。请按 JSDoc 契约实现：递归合并普通对象；数组整体替换不拼接；null 视为普通值；不修改 base 与 patch；返回全新的普通对象；patch 里是普通对象而 base 对应值不是普通对象时以 patch 的对象递归复制。只改 deepMerge，不要动 pick，也不要新增其他函数。",
+  "hiddenTests": [
+    "fix-deep-merge-nested.test.mjs"
+  ]
+}

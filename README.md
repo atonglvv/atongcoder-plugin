@@ -191,8 +191,8 @@ pnpm run probe dist/core/vibecoding-core-darwin-arm64
    Windows 分支只在单测里覆盖，没在 Windows 真跑。
 5. **JetBrains 侧 `fs/previewDiff` / `open/show` 未实现**（返回 `-32001`）：
    改动不另开窗口，直接在审批弹窗里给逐行 diff 预览。
-6. **黄金任务集只有 12 个任务，且没有真模型基线**（M2 起步）：
-   `pnpm golden:replay` 在 CI 里跑（12/12），但它用的是**脚本化假模型**（按 `solution.json` 写入），
+6. **黄金任务集 30 个任务，但没有真模型基线**（M2）：
+   `pnpm golden:replay` 在 CI 里跑（30/30），但它用的是**脚本化假模型**（按 `solution.json` 写入），
    只证明链路与判分器不坏，**不代表 Agent 效果**；`pnpm golden:live` 需要 `GOLDEN_API_KEY` 等，
    2026-12-31 试跑到达真端点但账户余额为 0（HTTP 402），**没有任何真实成功率/成本数字**。任务都在一个故意带缺陷的小 JS 库上，
    评测壳自实现 fs/terminal、不走真 IDE 壳。详见 [`docs/as-built/golden-tasks.md`](docs/as-built/golden-tasks.md)。
@@ -210,7 +210,7 @@ pnpm run probe dist/core/vibecoding-core-darwin-arm64
    仍是词法层，**没有**向量/语义检索，也只在内存里不落盘）。下一步是语义检索（L2）与落盘缓存。
 3. ~~`terminal/run` 与诊断回灌~~ ✅ 两端都有实现与测试（**都还没在真 IDE 里手验**，见 §已知限制 1 与 4）。
 4. JetBrains 侧回滚点：IDEA 没有影子 git 仓库，需要另想办法（或明确长期不提供）。
-5. 黄金任务集：补齐到 30 个任务（含多文件、跨模块重构），跑出第一次 `pnpm golden:live` 真模型基线
+5. 黄金任务集：跑出第一次 `pnpm golden:live` 真模型基线（30 个任务已补齐，含 2 个多文件联动）
    （成功率 / 步数 / token 成本），再把 live 报告纳入发布对比。
 
 ## 与其他文档的关系

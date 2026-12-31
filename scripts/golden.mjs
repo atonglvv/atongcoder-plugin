@@ -558,6 +558,8 @@ async function runTask(task) {
     approvals: [],
     /** 前置对照：没改过的工程里隐藏测试必须是红的，否则这个任务没有区分力 */
     negativeControl: null,
+    /** 可见测试是否仍全绿，且未被 Agent 改动/删除（改动可见测试 = 判分无效） */
+    visible: { passed: false, tampered: false },
     passed: false,
     testOutput: '',
     writes: [],
@@ -696,10 +698,31 @@ async function runTask(task) {
       cpSync(f, join(wsRoot, 'test', 'hidden', name))
       return join('test', 'hidden', name)
     })
-    const result = await runNodeTest(wsRoot, relFiles)
-    record.passed = result.ok
-    record.testOutput = result.output
-    if (!result.ok && !record.error) record.error = '隐藏测试未通过'
+    const hiddenResult = await runNodeTest(wsRoot, relFiles)
+    record.testOutput = hiddenResult.output
+    if (!hiddenResult.ok && !record.error) record.error = '隐藏测试未通过'
+
+    // ⑤ 可见测试必须仍然全绿，且没有被 Agent 改过或删掉（否则等于改考卷）
+    const origVisibleDir = join(WORKSPACE, 'test')
+    const origVisible = readdirSync(origVisibleDir).filter((f) => f.endsWith('.test.js'))
+    let tampered = false
+    for (const f of origVisible) {
+      const nowPath = join(wsRoot, 'test', f)
+      if (!existsSync(nowPath) || readFileSync(nowPath, 'utf8') !== readFileSync(join(origVisibleDir, f), 'utf8')) {
+        tampered = true
+        break
+      }
+    }
+    let visibleOk = false
+    if (!tampered) {
+      const visibleResult = await runNodeTest(wsRoot, origVisible.map((f) => join('test', f)))
+      visibleOk = visibleResult.ok
+      if (!visibleOk && !record.error) record.error = '可见测试未通过（Agent 改坏了已有功能）'
+    } else if (!record.error) {
+      record.error = '可见测试被改动/删除（判分无效）'
+    }
+    record.visible = { passed: visibleOk, tampered }
+    record.passed = hiddenResult.ok && visibleOk && !tampered
     return record
   } catch (err) {
     record.error = err instanceof Error ? err.message : String(err)
@@ -727,11 +750,12 @@ function renderReport(records, meta) {
     )
   }
   lines.push('')
-  lines.push('| 任务 | 结果 | 步数 | 时长 | 停止原因 | 备注 |')
-  lines.push('|---|---|---|---|---|---|')
+  lines.push('| 任务 | 结果 | 可见测试 | 步数 | 时长 | 提示词 tokens | 备注 |')
+  lines.push('|---|---|---|---|---|---|---|')
   for (const r of records) {
+    const visibleMark = r.visible?.tampered ? '被改动' : r.visible?.passed ? '✅' : '❌'
     lines.push(
-      `| \`${r.id}\` | ${r.passed ? '✅' : '❌'} | ${r.steps} | ${(r.durationMs / 1000).toFixed(1)}s | ${r.stopReason ?? '—'} | ${(r.error ?? '').replace(/\|/g, '\\|')} |`,
+      `| \`${r.id}\` | ${r.passed ? '✅' : '❌'} | ${visibleMark} | ${r.steps} | ${(r.durationMs / 1000).toFixed(1)}s | ${r.tokens.input + r.tokens.output} | ${(r.error ?? '').replace(/\|/g, '\\|')} |`,
     )
   }
   const tok = records.reduce((a, r) => a + r.tokens.input + r.tokens.output, 0)

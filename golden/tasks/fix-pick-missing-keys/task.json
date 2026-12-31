@@ -1,0 +1,8 @@
+{
+  "id": "fix-pick-missing-keys",
+  "title": "修复 pick 的 null 处理、缺失键与自身属性判断",
+  "prompt": "帮我修一下 src/objects.js 里的 pick，现在 obj 为 null/undefined 时会抛错，keys 里不存在的键也会被写进结果（值为 undefined），而且没有判断自身属性。请按 JSDoc 契约实现：只挑选 obj 自身存在的键，缺少的键不出现在结果中；obj 为 null 或 undefined 时返回 {}；返回普通对象 {}；不修改入参。只改 pick，不要动 deepMerge，也不要新增其他函数。",
+  "hiddenTests": [
+    "fix-pick-missing-keys.test.mjs"
+  ]
+}

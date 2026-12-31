@@ -1,0 +1,8 @@
+{
+  "id": "fix-sum-last-element",
+  "title": "修复 sum 漏算最后一个元素与空数组返回值",
+  "prompt": "帮我修一下 src/math.js 里的 sum，现在循环少算了最后一个元素，空数组返回值也不对。请按 JSDoc 契约实现：返回所有元素之和；空数组返回 0；不修改入参。只改 sum，不要动 median，也不要新增其他函数。",
+  "hiddenTests": [
+    "fix-sum-last-element.test.mjs"
+  ]
+}

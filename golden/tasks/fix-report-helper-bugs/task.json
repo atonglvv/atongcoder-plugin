@@ -1,0 +1,8 @@
+{
+  "id": "fix-report-helper-bugs",
+  "title": "修复 report 依赖的 pick 与 escapeHtml 两个 bug",
+  "prompt": "src/report.js 里的 buildUserRow 依赖 src/objects.js 的 pick 和 src/text.js 的 escapeHtml，这两个函数的 bug 导致 buildUserRow 不符合 JSDoc 契约。请修 src/objects.js 的 pick（只挑选自身存在的键、缺失键省略、obj 为 null/undefined 返回 {}）和 src/text.js 的 escapeHtml（完整转义 & < > \" '，且 & 只转义一次）。不要改 buildUserRow 的格式；不要动 deepMerge、wrapText 等其他函数，也不要新增 omit、camelCase 等函数。",
+  "hiddenTests": [
+    "fix-report-helper-bugs.test.mjs"
+  ]
+}

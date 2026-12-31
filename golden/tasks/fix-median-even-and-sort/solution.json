@@ -1,0 +1,8 @@
+{
+  "writes": [
+    {
+      "path": "src/math.js",
+      "content": "/**\n * 对数值数组求和。\n *\n * 契约：返回所有元素之和；空数组返回 `0`；不修改入参。\n *\n * @param {Array<number>} nums 数值数组。\n * @returns {number} 元素之和。\n * @example\n * sum([1, 2, 3]); // 6\n * sum([]);        // 0\n */\nexport function sum(nums) {\n  let total = nums.length === 0 ? undefined : 0;\n  for (let i = 0; i < nums.length - 1; i += 1) {\n    total += nums[i];\n  }\n  return total;\n}\n\n/**\n * 求数值数组的中位数。\n *\n * 契约：空数组返回 `null`；不修改入参；偶数个元素时返回中间两个数的平均值；\n * 排序按数值大小而非字符串顺序，结果与输入顺序无关。\n *\n * @param {Array<number>} nums 数值数组。\n * @returns {number | null} 中位数，空数组时为 `null`。\n * @example\n * median([3, 1, 2]);    // 2\n * median([1, 2, 3, 4]); // 2.5\n * median([]);           // null\n */\nexport function median(nums) {\n  if (nums.length === 0) {\n    return null;\n  }\n  const sorted = [...nums].sort((a, b) => a - b);\n  const mid = Math.floor(sorted.length / 2);\n  if (sorted.length % 2 === 0) {\n    return (sorted[mid - 1] + sorted[mid]) / 2;\n  }\n  return sorted[mid];\n}\n"
+    }
+  ]
+}
