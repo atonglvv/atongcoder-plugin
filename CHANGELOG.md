@@ -7,6 +7,20 @@
 
 ## [Unreleased]
 
+### 新增（M2 · Anthropic 原生 Provider 适配）
+
+- 新增 `packages/core/src/provider/anthropic.ts`：Anthropic Messages API 流式客户端
+  （`/v1/messages`、`x-api-key` + `anthropic-version: 2023-06-01`、system 提取为顶层字段、
+  `tool_use`/`tool_result` 双向翻译并合并连续 user、`input_schema` 工具定义、
+  `text_delta`/`thinking_delta`/`input_json_delta` 增量解析、message_delta 输出 usage 与 stop_reason、
+  错误事件与 HTTP 状态映射到统一 `ProviderError` 错误码）
+- 目录新增 Anthropic 目录项 `claude-sonnet-4-5`（能力按官方口径标注 `source:'builtin'`，未探测）
+- `session/prompt` 与 `provider/probe` 按 `resolved.provider === 'anthropic'` 路由到原生适配器；
+  Ollama / LM Studio 继续走既有的 OpenAI 兼容路径（本地端点未启动时无法验证）
+- 验证：core 测试 180 → 186（5 项 adapter 单测 + 1 项真实二进制 e2e：配置 Anthropic 后完成
+  read_file 工具循环并断言 `/v1/messages` 请求头、system 顶层字段、tool_use/tool_result 翻译）。
+  **没有真 Anthropic API Key，未做真密钥往返；工具调用/流式分片只在本地假端点验证过**
+
 ### 新增（M2 · 多轮历史压缩 compaction）
 
 - Core 新增 `packages/core/src/compaction.ts`：历史字符数超过模型窗口 65%（夹在 8k–160k 字符）时，

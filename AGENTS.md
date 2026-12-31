@@ -102,7 +102,7 @@ Gradle 跑不动时（沙箱/网络受限）：`scripts/check-kotlin.sh` 用 IDE
 | `request/editor`: JetBrains `fs/write` | ✅ `Document.setText` + `WriteCommandAction`（**进 undo 栈**），带 `baseVersion` 乐观锁、冲突不覆盖 |
 | `request/editor`: `terminal/run` | ✅ 两端壳都已实现（VS Code `spawn`、JetBrains `ProcessBuilder`），带 stdout/stderr 分离与有界累积、超时 SIGTERM→2s→SIGKILL、stdin 立即关闭、cwd 越界拒绝；展示级截断在 Core（头 25% + 尾 75%）。**没在真 IDE 里跑过**；无 TTY，交互式命令需非交互参数；Windows 分支仅单测 |
 | JetBrains 侧 provider 配置 | ✅ 设置页（端点/模型）+ 钥匙串（API Key）+ 握手后下发；**未在真机上点过**，逻辑有 `pnpm check:jb` 守着 |
-| 模型调用 | ✅ OpenAI 兼容（DeepSeek 为默认目录项）；真密钥往返未验证 |
+| 模型调用 | ✅ OpenAI 兼容（DeepSeek 为默认目录项）+ Anthropic 原生 Messages API（`provider/anthropic.ts`，含 tool_use/tool_result 翻译与流式事件）；真密钥往返均未验证 |
 | `request/editor`: `fs/glob` | ✅ 两端壳已实现（VS Code 走 `findFiles`；JetBrains 自写遍历，**不读** `.gitignore`），供索引枚举文件 |
 | 工具层（Core 内） | ✅ 8 个工具：`read_file` `list_dir` `search_files` `find_symbol` `file_outline` `get_diagnostics` + `write_file` + `run_terminal` + 权限引擎 + `PermissionBroker` 已接进 turn 循环；e2e 覆盖往返/未知工具/原地打转/`write_file` 审批往返与拒绝不落盘/`run_terminal` 审批后跑命令，详见 [`docs/as-built/tools-and-permissions.md`](docs/as-built/tools-and-permissions.md) |
 | 写类工具 `write_file` | ✅ 整文件覆盖 + diff 随审批请求下发 + `baseVersion` 乐观锁（审批期间被改则 conflict 失败）+ 换行风格沿用；`diffStats` 只数增删行，不做 LCS |

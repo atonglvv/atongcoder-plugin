@@ -139,6 +139,47 @@ function toolCallDeltas(id: string, name: string, args: string): Array<Record<st
   ]
 }
 
+
+/** Anthropic 原生协议的假端点：按请求次序回放 SSE 事件 */
+async function startAnthropicModel(
+  turns: Array<Array<{ event: string; data: unknown }>>,
+): Promise<{
+  url: string
+  requests: Array<{ headers: Record<string, unknown>; body: string; url: string }>
+  close: () => Promise<void>
+}> {
+  const { createServer } = await import('node:http')
+  const requests: Array<{ headers: Record<string, unknown>; body: string; url: string }> = []
+  let served = 0
+  const server = createServer((req, res) => {
+    let body = ''
+    req.on('data', (chunk: Buffer) => {
+      body += chunk.toString('utf8')
+    })
+    req.on('end', () => {
+      requests.push({ headers: req.headers as Record<string, unknown>, body, url: req.url ?? '' })
+      const events = turns[Math.min(served, turns.length - 1)] ?? []
+      served++
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      for (const ev of events) {
+        res.write(`event: ${ev.event}\ndata: ${JSON.stringify(ev.data)}\n\n`)
+      }
+      res.end()
+    })
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const port = (server.address() as { port: number }).port
+  return {
+    url: `http://127.0.0.1:${port}`,
+    requests,
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.closeAllConnections?.()
+        server.close(() => resolve())
+      }),
+  }
+}
+
 class TestClient {
   readonly child: ChildProcessWithoutNullStreams
   private readonly decoder = new FrameDecoder()
@@ -1263,6 +1304,153 @@ describe('Core 端到端', () => {
         'turnEnd',
       )
       expect((end['params'] as Json)['stopReason']).toBe('cancelled')
+    } finally {
+      await model.close()
+    }
+  })
+
+
+  it('Anthropic 原生协议：走 /v1/messages，工具调用/结果翻译正确并完成工具循环', async () => {
+    const model = await startAnthropicModel([
+      [
+        {
+          event: 'message_start',
+          data: {
+            type: 'message_start',
+            message: { id: 'm1', usage: { input_tokens: 5, output_tokens: 1 } },
+          },
+        },
+        {
+          event: 'content_block_start',
+          data: {
+            type: 'content_block_start',
+            index: 0,
+            content_block: { type: 'tool_use', id: 'toolu_e2e', name: 'read_file', input: {} },
+          },
+        },
+        {
+          event: 'content_block_delta',
+          data: {
+            type: 'content_block_delta',
+            index: 0,
+            delta: { type: 'input_json_delta', partial_json: '{"path":"src/demo.ts"}' },
+          },
+        },
+        {
+          event: 'message_delta',
+          data: {
+            type: 'message_delta',
+            delta: { stop_reason: 'tool_use' },
+            usage: { output_tokens: 4 },
+          },
+        },
+        { event: 'message_stop', data: { type: 'message_stop' } },
+      ],
+      [
+        {
+          event: 'message_start',
+          data: {
+            type: 'message_start',
+            message: { id: 'm2', usage: { input_tokens: 9, output_tokens: 1 } },
+          },
+        },
+        {
+          event: 'content_block_start',
+          data: {
+            type: 'content_block_start',
+            index: 0,
+            content_block: { type: 'text', text: '' },
+          },
+        },
+        {
+          event: 'content_block_delta',
+          data: {
+            type: 'content_block_delta',
+            index: 0,
+            delta: { type: 'text_delta', text: '读完了' },
+          },
+        },
+        {
+          event: 'message_delta',
+          data: {
+            type: 'message_delta',
+            delta: { stop_reason: 'end_turn' },
+            usage: { output_tokens: 3 },
+          },
+        },
+        { event: 'message_stop', data: { type: 'message_stop' } },
+      ],
+    ])
+    try {
+      const c = makeClient()
+      await c.request(Methods.initialize, INIT_PARAMS)
+      await c.request(Methods.providerConfigure, {
+        provider: 'anthropic',
+        baseUrl: model.url,
+        apiKey: 'sk-ant-e2e',
+        model: 'claude-sonnet-4-5',
+      })
+      const created = await c.request(Methods.sessionCreate, {})
+      const sessionId = (created['result'] as Json)['sessionId'] as string
+
+      const promptPromise = c.request(Methods.sessionPrompt, { sessionId, text: '读 src/demo.ts' })
+      const readReq = await c.expectMessage(
+        (m) =>
+          m['method'] === Methods.requestEditor &&
+          (m['params'] as Json)['op'] === 'fs/read',
+        'fs/read',
+      )
+      expect((readReq['params'] as Json)['path']).toBe('src/demo.ts')
+      c.respond(readReq['id'], {
+        text: 'export const x = 1\n',
+        version: 'v1',
+        eol: '\n',
+        fromBuffer: true,
+        truncated: false,
+      })
+
+      await promptPromise
+      const end = await c.expectMessage(
+        (m) => m['params'] != null && (m['params'] as Json)['type'] === 'turnEnd',
+        'turnEnd',
+      )
+      expect((end['params'] as Json)['stopReason']).toBe('endTurn')
+
+      expect(model.requests).toHaveLength(2)
+      const first = model.requests[0]!
+      expect(first.url).toBe('/v1/messages')
+      expect(first.headers['x-api-key']).toBe('sk-ant-e2e')
+      expect(first.headers['anthropic-version']).toBe('2023-06-01')
+      const firstBody = JSON.parse(first.body) as {
+        system?: string
+        messages: Array<{ role: string; content: Array<Record<string, unknown>> }>
+        tools?: Array<{ name: string }>
+      }
+      expect(firstBody.system).toContain('vibecoding')
+      expect(firstBody.messages.some((m) => m.role === 'system')).toBe(false)
+      expect(firstBody.tools?.map((t) => t.name)).toContain('read_file')
+
+      const secondBody = JSON.parse(model.requests[1]!.body) as {
+        messages: Array<{ role: string; content: Array<Record<string, unknown>> }>
+      }
+      expect(secondBody.messages.map((m) => m.role)).toEqual(['user', 'assistant', 'user'])
+      expect(secondBody.messages[1]?.content[0]).toMatchObject({
+        type: 'tool_use',
+        id: 'toolu_e2e',
+        name: 'read_file',
+        input: { path: 'src/demo.ts' },
+      })
+      expect(secondBody.messages[2]?.content[0]).toMatchObject({
+        type: 'tool_result',
+        tool_use_id: 'toolu_e2e',
+      })
+      expect(String(secondBody.messages[2]?.content[0]?.['content'])).toContain('export const x = 1')
+
+      const texts = c
+        .events()
+        .filter((e) => e['type'] === 'text')
+        .map((e) => String(e['part']))
+      expect(texts.join('')).toBe('读完了')
     } finally {
       await model.close()
     }

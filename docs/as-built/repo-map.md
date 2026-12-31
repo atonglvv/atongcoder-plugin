@@ -41,13 +41,15 @@ vibecoding/
 | `src/terminal-output.ts` | 70 | 终端输出的**展示级**截断（头 25% + 尾 75%，按字节且不切多字节字符，标记计入预算） |
 | `src/permission.ts` + `permission-broker.ts` | 约 400 | 纯函数式判定 + `request/permission` 往返（超时/非法一律拒绝） |
 | `src/index/*.ts` | 849 | L1 代码索引：`tokenize` / `bm25` / `chunker` / `code-index`（无原生模块、不落盘） |
+| `src/provider/anthropic.ts` | — | Anthropic 原生 Messages API 流式客户端（tool_use/tool_result 翻译、SSE 事件、错误映射） |
+| `src/provider/openai.ts` | — | OpenAI 兼容 `/chat/completions` 流式客户端 |
 | `src/compaction.ts` | — | 多轮历史压缩：按模型窗口把最老完整轮次压成摘要、保留最近完整轮次、不拆散工具配对 |
 | `src/rpc.ts` | 227 | `Peer` 类：帧读写、id 分配、超时、反向调用 `call()`、错误信封 |
 | `src/editor-gateway.ts` | 155 | `EditorGateway`：把 `fsRead/fsWrite/fsList/fsSearch/fsGlob/diagnostics/runTerminal/checkpoint*` 变成 `request/editor` 往返 |
 | `src/version.ts` | 1 | 版本号单一来源（`--version` 与握手都用它） |
 | `scripts/pack.ts` | 191 | `TARGETS` 表（5 平台）→ `bun build --compile`，先确保 protocol 已构建 |
 | `scripts/check-plain.ts` | 154 | `plain:check`：扫 Core 源码禁止出现 fs/child_process/vscode/com.intellij 等符号 |
-| `test/e2e.test.ts` | — | 26 项端到端测试（真实 spawn 子进程 + 真 SSE + 假壳） |
+| `test/e2e.test.ts` | — | 27 项端到端测试（真实 spawn 子进程 + 真 SSE + 假壳） |
 | `test/index.test.ts` | 320 | 23 项索引单测（切分/BM25/切块/增量刷新/截断/进度） |
 
 ### extensions/vscode（约 930 行）
@@ -116,6 +118,7 @@ vibecoding/
 | 改 Core 对请求的处理 | `packages/core/src/server.ts` 的 `handle()` switch | 未注册方法要落到 `methodNotFound` |
 | 让 Core 能读写文件 | 不直接写 fs，扩 `EditorGateway` + 协议 op | 见 [ADR-0002](../adr/0002-no-native-modules-in-core.md) |
 | 接一个新模型提供方（OpenAI 兼容） | `packages/core/src/provider/catalog.ts` 加一条目录项 | 只需目录项；非兼容协议（如 Anthropic 原生）才要新客户端 |
+| 改 Anthropic 原生协议适配 | `packages/core/src/provider/anthropic.ts` | 请求体翻译、SSE 事件解析、错误映射都在这里；改完同步 `test/anthropic.test.ts` |
 | 改模型请求/流式解析 | `packages/core/src/provider/openai.ts` + `sse.ts` | `sse.ts` 有按字节切分的穷举测试，改它必须让那些测试继续绿 |
 | 改错误码映射 | `packages/core/src/provider/openai.ts` 的 `mapStatus()` | 同步 `docs/as-built/protocol-reference.md` §7.5 表 |
 | 改上下文怎么变成 prompt | `packages/core/src/prompt.ts`、`packages/core/src/context.ts` | 会同时影响历史消息语义（M1 全量重放）；预算/优先级/@引用都在 `context.ts` |

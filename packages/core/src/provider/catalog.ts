@@ -136,11 +136,28 @@ export const CATALOG: Record<Exclude<ProviderId, 'openai-compatible'>, ProviderD
   },
   anthropic: {
     label: 'Anthropic',
-    // Anthropic 原生协议不是 OpenAI 兼容的（/v1/messages + 自定义头部），
-    // M1 先不做，但保留占位以免用户以为漏了
+    // 原生协议不是 OpenAI 兼容的（/v1/messages + x-api-key），由 provider/anthropic.ts 适配
     baseUrl: 'https://api.anthropic.com',
     local: false,
-    models: [],
+    models: [
+      {
+        id: 'claude-sonnet-4-5',
+        provider: 'anthropic',
+        label: 'Claude Sonnet 4.5',
+        local: false,
+        caps: {
+          streaming: true,
+          toolCalling: 'parallel',
+          vision: true,
+          reasoning: true,
+          // 官方口径 200K；输出上限这里取保守值，以服务端报错为准
+          maxContext: 200_000,
+          maxOutput: 16_384,
+          jsonMode: false,
+          source: 'builtin',
+        },
+      },
+    ],
   },
 }
 

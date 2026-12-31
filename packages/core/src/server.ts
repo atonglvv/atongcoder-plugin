@@ -36,6 +36,7 @@ import { CodeIndex, type IndexStats } from './index/code-index.js'
 import { PermissionBroker } from './permission-broker.js'
 import { PermissionEngine } from './permission.js'
 import { ProviderRegistry } from './provider/registry.js'
+import { streamAnthropicChat } from './provider/anthropic.js'
 import {
   ProviderError,
   streamChat,
@@ -471,7 +472,8 @@ export class AgentServer {
           ...(useTools ? { tools: toolDefs } : {}),
         }
         try {
-          const stream = streamChat(options)
+          const stream =
+            resolved.provider === 'anthropic' ? streamAnthropicChat(options) : streamChat(options)
           // 有些兼容端点在收到 tools 时直接 4xx。这时不该让整轮对话失败：
           // 关掉工具重问一次，并明确告知"本轮没有工具可用"。
           for await (const chunk of stream) {
@@ -805,13 +807,16 @@ export class AgentServer {
     let reply = ''
     try {
       // 只用 1 个 token：探测要便宜，不能拿用户的钱包做连通性测试
-      for await (const chunk of streamChat({
+      const probeOptions = {
         baseUrl: resolved.baseUrl,
         apiKey: resolved.apiKey,
         model: resolved.model,
-        messages: [{ role: 'user', content: 'ping' }],
+        messages: [{ role: 'user' as const, content: 'ping' }],
         maxTokens: 1,
-      })) {
+      }
+      const probeStream =
+        resolved.provider === 'anthropic' ? streamAnthropicChat(probeOptions) : streamChat(probeOptions)
+      for await (const chunk of probeStream) {
         if (chunk.text) reply += chunk.text
       }
     } catch (err) {

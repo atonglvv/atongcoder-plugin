@@ -100,7 +100,7 @@ JetBrains 侧故意不实现写入：写入必须走 PSI + `WriteCommandAction` 
 ## 7.5 模型调用层（M1 起存在）
 
 ```
-壳 --provider/configure--> ProviderRegistry（内存） --resolve()--> streamChat() --fetch--> 远端 SSE
+壳 --provider/configure--> ProviderRegistry（内存） --resolve()--> streamChat()/streamAnthropicChat() --fetch--> 远端 SSE
                             ↑ 密钥只在这里，进程退出即消失
 ```
 
@@ -109,6 +109,7 @@ JetBrains 侧故意不实现写入：写入必须走 PSI + `WriteCommandAction` 
 | `provider/sse.ts` | 增量 SSE 解析（`\r\n`/`\n`/`\r`、注释行、多行 data、无尾空行） | 网络会把一个事件切成任意两段；解析器必须是纯函数才能穷举测试 |
 | `provider/catalog.ts` | 各提供方的默认端点、模型、能力与价格 | 这些是**会过期的静态事实**，集中一处才能标 `source` 并在过期时快速改 |
 | `provider/openai.ts` | `/chat/completions` 流式客户端 + HTTP→`ErrorCode` 映射 | 换 provider 只换这一层；上层只认 `StreamChunk` 与 `ProviderError` |
+| `provider/anthropic.ts` | Anthropic 原生 `/v1/messages` 流式客户端：消息/工具翻译与 SSE 事件解析 | 非 OpenAI 兼容协议；输出与 openai 适配层同形，按 `resolved.provider` 路由 |
 | `provider/registry.ts` | 谁配了 key、默认用哪个模型、自建端点任意模型名 | 内存态，无 I/O，可单元测试 |
 | `prompt.ts` | 系统提示、上下文项渲染、成本估算 | 上下文怎么变成文本是我们的产品决定，不该散落在两端 UI |
 | `context.ts` | 上下文构建器：`@文件`/`@文件夹` 展开、优先级排序、按模型窗口预算裁剪、统计 | 预算与优先级必须两端一致，且只有 Core 知道模型上下文窗口 |
