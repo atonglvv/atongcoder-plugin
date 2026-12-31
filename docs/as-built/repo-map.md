@@ -36,17 +36,18 @@ vibecoding/
 | 文件 | 行数 | 干什么 |
 |---|---|---|
 | `src/main.ts` | 87 | 入口：`--stdio` / `--version` 参数、stdout 纪律、进程生命周期 |
-| `src/server.ts` | 858 | 方法分发（switch）、`initialize` 校验与能力声明、会话记账、turn 循环、`index/build`、`shutdown` |
+| `src/server.ts` | 890 | 方法分发（switch）、`initialize` 校验与能力声明、会话记账、turn 循环、`index/build`、`shutdown` |
 | `src/tools.ts` | 774 | 八个工具的目录（risk 唯一来源）与参数解析、`ToolLayer`、审批循环、写前 `prepareWrite`、`describe()` 一行摘要 |
 | `src/terminal-output.ts` | 70 | 终端输出的**展示级**截断（头 25% + 尾 75%，按字节且不切多字节字符，标记计入预算） |
 | `src/permission.ts` + `permission-broker.ts` | 约 400 | 纯函数式判定 + `request/permission` 往返（超时/非法一律拒绝） |
 | `src/index/*.ts` | 849 | L1 代码索引：`tokenize` / `bm25` / `chunker` / `code-index`（无原生模块、不落盘） |
+| `src/compaction.ts` | — | 多轮历史压缩：按模型窗口把最老完整轮次压成摘要、保留最近完整轮次、不拆散工具配对 |
 | `src/rpc.ts` | 227 | `Peer` 类：帧读写、id 分配、超时、反向调用 `call()`、错误信封 |
 | `src/editor-gateway.ts` | 155 | `EditorGateway`：把 `fsRead/fsWrite/fsList/fsSearch/fsGlob/diagnostics/runTerminal/checkpoint*` 变成 `request/editor` 往返 |
 | `src/version.ts` | 1 | 版本号单一来源（`--version` 与握手都用它） |
 | `scripts/pack.ts` | 191 | `TARGETS` 表（5 平台）→ `bun build --compile`，先确保 protocol 已构建 |
 | `scripts/check-plain.ts` | 154 | `plain:check`：扫 Core 源码禁止出现 fs/child_process/vscode/com.intellij 等符号 |
-| `test/e2e.test.ts` | — | 22 项端到端测试（真实 spawn 子进程 + 真 SSE + 假壳） |
+| `test/e2e.test.ts` | — | 26 项端到端测试（真实 spawn 子进程 + 真 SSE + 假壳） |
 | `test/index.test.ts` | 320 | 23 项索引单测（切分/BM25/切块/增量刷新/截断/进度） |
 
 ### extensions/vscode（约 930 行）

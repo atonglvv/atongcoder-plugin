@@ -640,6 +640,15 @@ export const Event = z.discriminatedUnion('type', [
     ),
     references: z.array(z.string()),
   }),
+  /** 本轮（或本轮之前）历史被压缩成摘要的统计 */
+  z.object({
+    type: z.literal('compaction'),
+    turnId: z.string(),
+    beforeChars: z.number().int(),
+    afterChars: z.number().int(),
+    summarizedMessages: z.number().int(),
+    summaryChars: z.number().int(),
+  }),
   z.object({
     type: z.literal('error'),
     turnId: z.string().optional(),

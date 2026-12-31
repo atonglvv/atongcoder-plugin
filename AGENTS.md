@@ -11,7 +11,7 @@ JetBrains IDEA 与 VS Code 的**自主改代码**插件（类 Cline / Devin 的�
 共享 TypeScript Core（独立子进程、编译成单二进制）+ 两个薄壳，中间是一条自己定义的
 stdio JSON-RPC 协议。团队项目，目标是从骨架长成正式产品。
 
-**当前状态：M2 进行中（代码索引 L1、黄金任务集 v1、上下文构建器已落地）。** 模型接入 + Agent 循环 + 只读工具层 + **上下文构建器（选区/当前文件/诊断 + `@文件`/`@文件夹` 预算化注入）** +
+**当前状态：M2 进行中（代码索引 L1、黄金任务集 v1、上下文构建器、历史压缩已落地）。** 模型接入 + Agent 循环 + 只读工具层 + **上下文构建器（选区/当前文件/诊断 + `@文件`/`@文件夹` 预算化注入）** + **多轮历史压缩（compaction，确定性摘要）** +
 `write_file` + checkpoint/回滚 + **词法代码索引（`find_symbol`/`file_outline`，BM25，非语义检索）** +
 **诊断回灌（`get_diagnostics` + 写完自动查一次，两端壳都实现了取数）** +
 **`run_terminal` / `terminal/run`（两边壳都起进程，截断在 Core 做）** +
@@ -80,6 +80,7 @@ Gradle 跑不动时（沙箱/网络受限）：`scripts/check-kotlin.sh` 用 IDE
 | Kotlin 连接与 `fs/*` | `.../CoreConnection.kt` |
 | IDEA 面板 + toolWindow 工厂 | `.../ChatPanel.kt`（含 `VibecodingToolWindowFactory`） |
 | 上下文构建器（预算/优先级/@引用） | `packages/core/src/context.ts`（壳侧采集：VS Code `src/context.ts`、JetBrains `PromptContext.kt`） |
+| 多轮历史压缩（compaction） | `packages/core/src/compaction.ts`（事件与摘要口径见 `docs/as-built/protocol-reference.md`） |
 | 黄金任务集跑分器 | `scripts/golden.mjs`（剧情与口径见 `docs/as-built/golden-tasks.md`） |
 | 黄金任务：夹具 / 任务 | `golden/workspace/`（故意有缺陷的小 JS 库）、`golden/tasks/<id>/`（30 个任务，含 2 个多文件） |
 | CI | `.github/workflows/ci.yml` |
@@ -114,6 +115,7 @@ Gradle 跑不动时（沙箱/网络受限）：`scripts/check-kotlin.sh` 用 IDE
 | Agent 循环 | ✅ v1（模型 → 工具 → 回灌，最多 12 步；步数/重复/取消三道刹车） |
 | checkpoint / 回滚 | ✅ VS Code：每轮第一次改文件前自动建快照（影子 git 仓库，不碰用户 `.git`），本轮结束补记"写完之后"；命令「回滚到某个版本」按文件回滚，用户手改过的只报冲突不覆盖。11 例真 git 单测 + 冒烟真回滚；**JetBrains 无**（如实声明 `checkpoint: false`），**没有真机人手点击验证** |
 | 上下文构建器（M2） | ✅ `packages/core/src/context.ts` + 两端壳采集（VS Code `src/context.ts`、JetBrains `PromptContext.kt`）：选区/当前文件/诊断由壳送来，`@文件`/`@文件夹/`（含 `"带空格路径"`、忽略代码块与邮箱）经壳的 `fs/read`/`fs/glob` 展开；优先级 选区 → 诊断 → 当前文件 → @文件 → @文件夹 → 终端 → 备注；预算取模型窗口 25%（4k–48k 字符），超限保留头尾并标注省略字符数，重复/预算不足/失败记入 `context` 事件的 `skipped`。**VS Code 单测覆盖采集逻辑；JetBrains 只过 `pnpm check:jb` 编译，未在真机跑过；真模型效果无数据** |
+| 多轮历史压缩（M2） | ✅ `packages/core/src/compaction.ts`：历史超模型窗口 65%（夹 8k–160k 字符）时，从最老完整轮次（user + 其后 assistant/tool）压成确定性摘要，最近 2 个完整轮次原样保留；绝不拆散 `assistant(tool_calls)` 与 `tool` 结果；摘要上限 6000 字符，超限保留最新并写明省略；摘要以 system 消息插在系统提示后，不额外调模型；推 `compaction` 事件，两端壳渲染状态行。core 测试 180 条（含 e2e 连续 6 轮 30k 字符触发）。**未在真模型上验证摘要质量/激进降级，尚未做按步骤小模型摘要** |
 | 黄金任务集（M2 评测） | 🟡 v1：**30 个任务**（含 2 个多文件），夹具为零依赖 JS 小库；`pnpm golden:replay` 在 CI 里守 harness 与隐藏测试（30/30，负向对照全红，可见测试 24/24 门禁，判分器做过变异验证）。**live 真模型无分数**（2026-12-31 试跑：真端点鉴权通过但余额 0，HTTP 402）；评测壳自实现 fs/terminal，不走真 IDE 壳，`diagnostics/get` 恒 `analyzed:0`。详见 [`docs/as-built/golden-tasks.md`](docs/as-built/golden-tasks.md) |
 | 代码索引（L1） | ✅ **词法**索引，不是语义检索：`fs/glob` 枚举 → `fs/read` 读文本 → 正则切符号块（function/class/method/interface/type/const/enum/module）+ BM25 排序 + 符号表；`index/build` 可显式重建，进度经 `indexStatus` 事件（scanning/ready/failed）推到两端壳；`find_symbol` / `file_outline` 两个只读工具，`write_file` 成功后自动 `refresh` 该文件。**只在内存里，不落盘**；`semanticIndex` 仍为 `false`（没有向量/嵌入） |
 
@@ -224,7 +226,7 @@ export PATH="$HOME/.local/bin:/opt/homebrew/bin:$HOME/.bun/bin:$PATH"
    ~~JetBrains 审批 UI + `fs/write`~~ ✅（回滚仍只有 VS Code 有）→ 代码索引 L1 ✅
    （词法符号 + BM25；向量/语义检索仍无）→ ~~诊断回灌 1.6~~ ✅（两端壳都取了数，
    真机未点）→ ~~`terminal/run`~~ ✅（两端壳都起进程，**真机未跑**；无 TTY）
-   → 上下文构建器 ✅（选区/当前文件/诊断 + @文件/@文件夹 预算化注入；VS Code 采集有单测，JetBrains 仅编译通过）→ 黄金任务集 v1 ✅（**30/30 个任务**，含 2 个多文件；判分器含可见测试门禁；replay 跑分进 CI；**live 真模型无数据**）
+   → 上下文构建器 ✅（选区/当前文件/诊断 + @文件/@文件夹 预算化注入；VS Code 采集有单测，JetBrains 仅编译通过）→ 多轮历史压缩 ✅（确定性摘要、保最近完整轮次、不拆工具配对；真模型质量未验证）→ 黄金任务集 v1 ✅（**30/30 个任务**，含 2 个多文件；判分器含可见测试门禁；replay 跑分进 CI；**live 真模型无数据**）
    → 仍缺：真机/真模型下的验收演示、**跑出第一次 live 真模型基线**（30 个任务已补齐）
 
 7.1 **CI 的 macOS job 会因 runner 供给不足被 cancelled**（2026-12-30 连续两次：

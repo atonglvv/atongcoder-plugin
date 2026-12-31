@@ -1268,6 +1268,52 @@ describe('Core 端到端', () => {
     }
   })
 
+  it('历史压缩：超预算时把最老轮次压成 system 摘要，并推送 compaction 事件', async () => {
+    const model = await startMockModel({ chunks: ['收到'], finishReason: 'stop' })
+    try {
+      const c = makeClient()
+      await c.request(Methods.initialize, INIT_PARAMS)
+      await c.request(Methods.providerConfigure, {
+        provider: 'openai-compatible',
+        baseUrl: model.url,
+        apiKey: 'sk-e2e-test',
+        model: 'mock-coder',
+      })
+      const created = await c.request(Methods.sessionCreate, {})
+      const sessionId = (created['result'] as Json)['sessionId'] as string
+      const big = 'x'.repeat(30_000)
+
+      for (let i = 1; i <= 6; i++) {
+        await c.request(Methods.sessionPrompt, { sessionId, text: `第${i}轮 ${big}` })
+        await c.expectMessage(
+          (m) =>
+            m['params'] != null &&
+            (m['params'] as Json)['type'] === 'turnEnd' &&
+            (m['params'] as Json)['turnId'] === `turn_${i}`,
+          `第 ${i} 轮 turnEnd`,
+        )
+      }
+
+      const compaction = c.events().find((e) => e['type'] === 'compaction')
+      expect(compaction).toBeDefined()
+      expect(Number(compaction?.['summarizedMessages'])).toBeGreaterThan(0)
+      expect(Number(compaction?.['beforeChars'])).toBeGreaterThan(Number(compaction?.['afterChars']))
+      expect(Number(compaction?.['summaryChars'])).toBeGreaterThan(0)
+
+      const body = JSON.parse(model.requests.at(-1)!.body) as {
+        messages: Array<{ role: string; content: string | null }>
+      }
+      expect(body.messages.filter((m) => m.role === 'system').length).toBeGreaterThanOrEqual(2)
+      expect(body.messages[1]?.content).toContain('压缩摘要')
+      // 摘要保留了最早一轮的线索，但原始 30k 正文不再被发送
+      expect(body.messages[1]?.content).toContain('第1轮')
+      expect((body.messages[1]?.content ?? '').length).toBeLessThan(2_000)
+      expect(body.messages.at(-1)?.content).toContain('第6轮')
+    } finally {
+      await model.close()
+    }
+  })
+
   it('上下文：@文件 经壳的 fs/read 展开进提示词，并推送 context 统计事件', async () => {
     const model = await startMockModel({ chunks: ['好的'], finishReason: 'stop' })
     try {

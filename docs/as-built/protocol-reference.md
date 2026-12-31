@@ -174,6 +174,7 @@ JetBrains 侧的写**只能**经 `WriteCommandAction` + `Document` 完成：直�
 | `checkpoint` | `filesChanged, added, removed` | 改动摘要（M0 无产出方） |
 | `indexStatus` | `phase: 'scanning' \| 'ready' \| 'failed'`, `done`, `total`, `message?` | 索引进度；建索引可能几秒到几十秒，两端壳都把它渲染成中文行，否则用户以为卡死 |
 | `context` | `turnId`, `budgetChars`, `usedChars`, `items[{kind,path?,chars,truncated}]`, `skipped[{kind,path?,reason}]`, `references` | 本轮上下文注入统计：注入了什么、裁掉了什么、为什么（重复路径/预算不足/读取失败） |
+| `compaction` | `turnId`, `beforeChars`, `afterChars`, `summarizedMessages`, `summaryChars` | 历史超预算时最老完整轮次被压成摘要的统计（摘要随请求以 system 消息发送） |
 | `error` | `code`, `retryable`, `detail`, `hint?` | 错误（**带可重试性**） |
 | `turnEnd` | `stopReason` | `endTurn`/`cancelled`/`budgetExceeded`/`loopDetected`/`maxSteps`/`error` |
 

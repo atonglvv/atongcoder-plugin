@@ -112,6 +112,7 @@ JetBrains 侧故意不实现写入：写入必须走 PSI + `WriteCommandAction` 
 | `provider/registry.ts` | 谁配了 key、默认用哪个模型、自建端点任意模型名 | 内存态，无 I/O，可单元测试 |
 | `prompt.ts` | 系统提示、上下文项渲染、成本估算 | 上下文怎么变成文本是我们的产品决定，不该散落在两端 UI |
 | `context.ts` | 上下文构建器：`@文件`/`@文件夹` 展开、优先级排序、按模型窗口预算裁剪、统计 | 预算与优先级必须两端一致，且只有 Core 知道模型上下文窗口 |
+| `compaction.ts` | 多轮历史压缩：按模型窗口预算把最老完整轮次压成摘要、保留最近单元 | 必须成组处理 assistant(tool_calls)+tool，不能拆散；纯函数可测试 |
 
 刻意押注：用**运行时内建 `fetch`** 而不是引入 HTTP 库（Core 禁止 `node:net`，也避免依赖体积）。
 代价是代理/TLS 行为由 Bun 决定——这条已用 `scripts/probe-binary.mjs` 在 darwin-arm64/x64

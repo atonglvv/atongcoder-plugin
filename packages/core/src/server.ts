@@ -45,6 +45,7 @@ import {
   type ToolDef,
 } from './provider/openai.js'
 import { budgetForModel, buildContext } from './context.js'
+import { compactHistory, historyBudgetForModel, summarySystemMessage } from './compaction.js'
 import { estimateCost, systemPrompt } from './prompt.js'
 import { RpcError, type Peer } from './rpc.js'
 import { TOOL_CATALOG, ToolLayer, type ToolOutcome } from './tools.js'
@@ -59,8 +60,10 @@ interface Session {
   id: string
   mode: 'plan' | 'act' | 'yolo'
   createdAt: string
-  /** 会话内累积的对话历史（M1 先全量重放，不做裁剪） */
+  /** 会话内累积的对话历史；超预算时由 compaction.ts 压缩最老的完整轮次 */
   messages: ChatMessage[]
+  /** 被压缩掉的更早对话的摘要（作为 system 消息随请求发送） */
+  summary: string
   model: string
   provider: string
 }
@@ -286,6 +289,7 @@ export class AgentServer {
       mode: parsed.data.mode,
       createdAt: new Date().toISOString(),
       messages: [],
+      summary: '',
       model,
       provider,
     })
@@ -434,6 +438,23 @@ export class AgentServer {
           break
         }
 
+        // 历史超预算时先压缩最老的完整轮次；最近几轮原样保留
+        const compacted = compactHistory(session.messages, session.summary, {
+          budgetChars: historyBudgetForModel(resolved.caps.maxContext),
+        })
+        if (compacted.changed) {
+          session.messages = compacted.messages
+          session.summary = compacted.summary
+          this.emit({
+            type: 'compaction',
+            turnId,
+            beforeChars: compacted.beforeChars,
+            afterChars: compacted.afterChars,
+            summarizedMessages: compacted.summarizedMessages,
+            summaryChars: compacted.summaryChars,
+          })
+        }
+
         let assistant = ''
         const calls = new Map<number, { id: string; name: string; args: string }>()
         const options = {
@@ -442,6 +463,7 @@ export class AgentServer {
           model: resolved.model,
           messages: [
             { role: 'system' as const, content: systemPrompt(this.requireInit()) },
+            ...(session.summary !== '' ? [summarySystemMessage(session.summary)] : []),
             ...session.messages,
           ],
           signal,

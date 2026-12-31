@@ -7,6 +7,17 @@
 
 ## [Unreleased]
 
+### 新增（M2 · 多轮历史压缩 compaction）
+
+- Core 新增 `packages/core/src/compaction.ts`：历史字符数超过模型窗口 65%（夹在 8k–160k 字符）时，
+  从最老的**完整轮次**（user + 其后的 assistant/tool 消息）开始压成确定性摘要，最近 2 个单元原样保留；
+  绝不拆开 `assistant(tool_calls)` 与它的 `tool` 结果；摘要合并后上限 6000 字符，超限保留最新并写明省略。
+  摘要以 system 消息插在系统提示之后发送（不额外调模型、不花钱）
+- 新增 `event.type = 'compaction'`（`beforeChars` `afterChars` `summarizedMessages` `summaryChars`）；
+  两端壳面板渲染中文状态行
+- 验证：core 测试 172 → 180（新增 7 项 compaction 单测 + 1 项真实二进制 e2e：连续 6 轮 30k 字符后触发压缩，
+  断言模型请求含摘要 system 消息且原始长文本不再发送）；**未在真模型上验证压缩质量**
+
 ### 新增（M2 · 上下文构建器：选区 / 当前文件 / @文件 / @文件夹 / 诊断，预算化注入）
 
 - Core 新增 `packages/core/src/context.ts`：`session/prompt` 的 `context` 与提示词里的

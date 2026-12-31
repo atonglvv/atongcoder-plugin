@@ -233,6 +233,9 @@ class ChatPanelView(private val project: Project) : Disposable {
       line(text, 'status error');
     }
     else if (evt.type === 'turnEnd') line('— 本轮结束（' + evt.stopReason + '）—', 'status');
+    else if (evt.type === 'compaction') {
+      line('已压缩更早对话（' + evt.beforeChars + ' → ' + evt.afterChars + ' 字符，合并 ' + evt.summarizedMessages + ' 条消息）', 'status');
+    }
     else if (evt.type === 'indexStatus' && evt.message) line('索引：' + evt.message, 'status');
     else if (evt.type === 'checkpoint' && evt.message) line('↩ ' + evt.message, 'status');
   };
