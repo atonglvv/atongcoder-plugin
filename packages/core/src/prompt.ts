@@ -27,47 +27,42 @@ export function systemPrompt(init: InitLike): string {
   ].join('\n')
 }
 
-/** 把用户输入与上下文项拼成一条 user 消息 */
+/** 渲染单个上下文项。预算裁剪在 context.ts 里做，这里只负责稳定格式。 */
+export function renderContextPart(item: ContextItem): string {
+  switch (item.kind) {
+    case 'selection':
+      return [
+        `【选中片段】${item.path}:${item.startLine}-${item.endLine}` +
+          `${item.dirty ? '（含未保存改动）' : ''}，行尾 ${item.eol}`,
+        '```',
+        item.text,
+        '```',
+      ].join('\n')
+    case 'file':
+      return [
+        `【文件】${item.path}${item.dirty ? '（含未保存改动）' : ''}，行尾 ${item.eol}`,
+        '```',
+        item.text,
+        '```',
+      ].join('\n')
+    case 'diagnostics':
+      return [
+        `【诊断】${item.path}`,
+        ...item.items.map(
+          (d) => `- ${d.severity === 'error' ? '错误' : '警告'} 第${d.line}行：${d.message}`,
+        ),
+      ].join('\n')
+    case 'terminalOutput':
+      return [`【终端输出】${item.id}`, '```', item.tail, '```'].join('\n')
+    case 'note':
+      return `【补充说明】${item.text}`
+  }
+}
+
+/** 把用户输入与上下文项拼成一条 user 消息（不做预算裁剪；跑分/测试里的便捷入口） */
 export function composeUserMessage(text: string, context: ContextItem[]): string {
   if (context.length === 0) return text
-
-  const parts: string[] = [text, '', '--- 附加上下文 ---']
-
-  for (const item of context) {
-    switch (item.kind) {
-      case 'selection':
-        parts.push(
-          `【选中片段】${item.path}:${item.startLine}-${item.endLine}` +
-            `${item.dirty ? '（含未保存改动）' : ''}，行尾 ${item.eol}`,
-          '```',
-          item.text,
-          '```',
-        )
-        break
-      case 'file':
-        parts.push(
-          `【文件】${item.path}${item.dirty ? '（含未保存改动）' : ''}，行尾 ${item.eol}`,
-          '```',
-          item.text,
-          '```',
-        )
-        break
-      case 'diagnostics':
-        parts.push(`【诊断】${item.path}`)
-        for (const d of item.items) {
-          parts.push(`- ${d.severity === 'error' ? '错误' : '警告'} 第${d.line}行：${d.message}`)
-        }
-        break
-      case 'terminalOutput':
-        parts.push(`【终端输出】${item.id}`, '```', item.tail, '```')
-        break
-      case 'note':
-        parts.push(`【补充说明】${item.text}`)
-        break
-    }
-  }
-
-  return parts.join('\n')
+  return [text, '', '--- 附加上下文 ---', ...context.map(renderContextPart)].join('\n')
 }
 
 /**

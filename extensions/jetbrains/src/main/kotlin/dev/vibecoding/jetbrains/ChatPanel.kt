@@ -128,10 +128,16 @@ class ChatPanelView(private val project: Project) : Disposable {
                 sessionId = created.path("sessionId").asText()
             }
 
+            val context = try {
+                PromptContext.collect(project, mapper)
+            } catch (e: Exception) {
+                log.warn("采集编辑器上下文失败，本次不带上下文发送", e)
+                mapper.createArrayNode()
+            }
             val params = mapper.createObjectNode().apply {
                 put("sessionId", sessionId)
                 put("text", text)
-                putArray("context")
+                set<com.fasterxml.jackson.databind.node.ArrayNode>("context", context)
             }
             connection.request("session/prompt", params)
         } catch (e: Exception) {

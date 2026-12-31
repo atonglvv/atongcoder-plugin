@@ -18,7 +18,7 @@ pnpm verify          # = typecheck + build + plain:check + 所有测试 + VS Cod
 | 1 | `pnpm typecheck` | 全仓 `tsc --noEmit`，严格模式 |
 | 2 | `pnpm build` | protocol → core → vscode 依次构建（**顺序不能反**） |
 | 3 | `pnpm plain:check` | Core 零原生模块护栏 |
-| 4 | `pnpm -r test` | protocol 37 项 + core 162 项 + VS Code 壳 62 项 |
+| 4 | `pnpm -r test` | protocol 37 项 + core 172 项 + VS Code 壳 66 项 |
 | 5 | `pnpm smoke` | VS Code 无头冒烟（真实起进程） |
 
 > 第 2 步的顺序是踩过的坑：`core` 依赖 `protocol/dist`，
@@ -32,7 +32,8 @@ pnpm verify          # = typecheck + build + plain:check + 所有测试 + VS Cod
 | 契约：协议 fixture | `packages/protocol/src/fixtures.test.ts` | 27 | 两端共用的帧样例可解析、错误用例被拒 |
 | 单元：SSE 解析 | `packages/core/test/sse.test.ts` | 7 | 任意切分下解析结果一致（含逐字节喂入、CRLF、多行 data、无尾空行） |
 | 单元：provider + 注册表 | `packages/core/test/provider.test.ts` | 17 | 真 HTTP 假端点上的流式/错误映射/取消；密钥三态与自建端点 |
-| 集成：Core 端到端 | `packages/core/test/e2e.test.ts` | 24 | 真实 spawn 子进程后的完整协议行为，含真流式往返、取消中断、工具循环与审批往返、`find_symbol` 建索引路径、`get_diagnostics` 与写完自动回灌、`run_terminal` 审批后跑命令 |
+| 集成：Core 端到端 | `packages/core/test/e2e.test.ts` | 25 | 真实 spawn 子进程后的完整协议行为，含真流式往返、取消中断、工具循环与审批往返、`find_symbol` 建索引路径、`get_diagnostics` 与写完自动回灌、`run_terminal` 审批后跑命令、`@文件` 上下文经壳 `fs/read` 展开并推 `context` 事件 |
+| 单元：上下文构建器 | `packages/core/test/context.test.ts` | 6 | `@文件`/`@文件夹/`（含引号路径、忽略代码块与邮箱）解析、模型窗口预算夹取、优先级与去重、超限头尾裁剪与省略标记、预算耗尽记 `skipped`、无上下文直通 |
 | 单元：代码索引 | `packages/core/test/index.test.ts` | 23 | 标识符切分、BM25 排序与增量、符号切块行号、`CodeIndex` 构建/刷新/截断/进度 |
 | 单元：权限 / 审批往返 / 工具 / 回滚 | `packages/core/test/{permission,permission-broker,tools,checkpoint}.test.ts` | 31 / 6 / 36 / 8 | 路径逃逸与模式、审批超时拒绝、工具经壳执行与拒绝零 IPC、诊断过滤与截断、`run_terminal` 审批/越界/超时/截断、快照幂等 |
 | 单元：终端输出截断 | `packages/core/test/terminal-output.test.ts` | 10 | 头 25%/尾 75% 预算、永不超上限、多字节不留 `U+FFFD`、正好等于上限不算截断、退化只留尾 |
@@ -40,6 +41,7 @@ pnpm verify          # = typecheck + build + plain:check + 所有测试 + VS Cod
 | 冒烟：壳链路 | `extensions/vscode/test/smoke.mjs` | 1 条链路 | 壳取设置+密钥 → 下发 provider 配置 → 真流式 SSE → 事件到 webview |
 | 逻辑：JetBrains 配置判定 | `extensions/jetbrains/tools/ProviderConfigCheck.kt`（`pnpm check:jb`） | 14 | 没 key 该不该下发、apiKey 省略 vs 空串、未知 provider 回落（kotlinc 直跑） |
 | 逻辑：JetBrains 文件枚举/检索/glob | `extensions/jetbrains/tools/FileOpsCheck.kt`（`pnpm check:jb`） | 20 | 真实临时目录上的递归、深度/条数上限、忽略规则、正则与非法正则、`**`/`*`/`?` glob 与截断 |
+| 逻辑：VS Code 上下文采集 | `extensions/vscode/test/context.test.mjs` | 4 | 无活动编辑器返回空、选区/诊断/当前文件顺序与路径归一、诊断过滤（仅 error/warning、≤20）、诊断失败不拦 prompt、巨文件不整份传 |
 | 逻辑：VS Code 诊断取数 | `extensions/vscode/test/diagnostics.test.mjs` | 12 | 假 host 上的严重级映射、1-based 行列、`code` 归一、排序与截断、打不开跳过不计 `analyzed` |
 | 逻辑：JetBrains 诊断换算 | `extensions/jetbrains/tools/DiagnosticsCheck.kt`（`bash scripts/check-diagnostics.sh`，也含在 `pnpm check:jb`） | 11 | 四级别映射与 `compareTo` 兜底、offset→1-based 行列、error 优先排序、`minSeverity` 过滤、截断边界、可选字段缺失不写 null |
 | 逻辑：VS Code 终端执行 | `extensions/vscode/test/terminal.test.mjs` | 16 | 假进程 + 假时钟：shell 形态（posix/win32）、空命令不 spawn、信号退出 `null`、超时 SIGTERM→SIGKILL、有界累积与 `truncated`、跨 chunk UTF-8、交互式启发式三组、spawn 失败 reject |

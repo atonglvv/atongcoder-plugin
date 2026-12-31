@@ -715,6 +715,11 @@ export class CoreClient {
     return await getDiagnostics(this.diagnosticsHost(), paths)
   }
 
+  /** 供上下文采集用：带等待窗口的诊断（error/warning 之外会被上层过滤掉） */
+  async promptDiagnostics(paths: string[]): Promise<DiagnosticsResult> {
+    return await this.diagnosticsGet(paths)
+  }
+
   // ── 终端执行（terminal/run 的壳侧适配）───────────────
   //
   // 行为（超时/信号/有界累积/交互式启发式）全在 terminal.ts 里，那部分能用假进程单测；

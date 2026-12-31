@@ -617,6 +617,29 @@ export const Event = z.discriminatedUnion('type', [
     total: z.number().int(),
     message: z.string().optional(),
   }),
+  /** 本轮注入的上下文统计：注入了什么、裁掉了什么、用了多少预算 */
+  z.object({
+    type: z.literal('context'),
+    turnId: z.string(),
+    budgetChars: z.number().int(),
+    usedChars: z.number().int(),
+    items: z.array(
+      z.object({
+        kind: z.string(),
+        path: z.string().optional(),
+        chars: z.number().int(),
+        truncated: z.boolean(),
+      }),
+    ),
+    skipped: z.array(
+      z.object({
+        kind: z.string(),
+        path: z.string().optional(),
+        reason: z.string(),
+      }),
+    ),
+    references: z.array(z.string()),
+  }),
   z.object({
     type: z.literal('error'),
     turnId: z.string().optional(),

@@ -41,7 +41,7 @@ Content-Length: <字节数>\r\n
 | `initialize` | 壳 → Core | ✅ 已实现 |
 | `shutdown` | 壳 → Core | ✅ 已实现 |
 | `session/create` | 壳 → Core | ✅ 已实现 |
-| `session/prompt` | 壳 → Core | ✅ 已实现：真实调用 OpenAI 兼容 `/chat/completions`，流式推 `text`/`reasoning`/`tokenUsage`/`turnEnd`（含工具调用与 Agent 循环：模型 → 工具 → 回灌，最多 12 步） |
+| `session/prompt` | 壳 → Core | ✅ 已实现：真实调用 OpenAI 兼容 `/chat/completions`，流式推 `text`/`reasoning`/`tokenUsage`/`turnEnd`（含工具调用与 Agent 循环：模型 → 工具 → 回灌，最多 12 步）；`context` 项与 `@文件`/`@文件夹/` 由 Core 的上下文构建器按模型窗口统一裁剪，并推 `context` 事件 |
 | `session/cancel` | 壳 → Core | ✅ 已实现：带 `turnId` 只中断该轮，不带则中断全部在跑的轮次；**真断网络流**（abort → `turnEnd{stopReason:'cancelled'}`） |
 | `session/load` | 壳 → Core | ❌ 未注册 → `methodNotFound` |
 | `permission/respond` | 壳 → Core | ❌ 未注册 |
@@ -173,6 +173,7 @@ JetBrains 侧的写**只能**经 `WriteCommandAction` + `Document` 完成：直�
 | `tokenUsage` | `input/output/cacheRead/cacheWrite`, `costUsd?` | 用量与成本 |
 | `checkpoint` | `filesChanged, added, removed` | 改动摘要（M0 无产出方） |
 | `indexStatus` | `phase: 'scanning' \| 'ready' \| 'failed'`, `done`, `total`, `message?` | 索引进度；建索引可能几秒到几十秒，两端壳都把它渲染成中文行，否则用户以为卡死 |
+| `context` | `turnId`, `budgetChars`, `usedChars`, `items[{kind,path?,chars,truncated}]`, `skipped[{kind,path?,reason}]`, `references` | 本轮上下文注入统计：注入了什么、裁掉了什么、为什么（重复路径/预算不足/读取失败） |
 | `error` | `code`, `retryable`, `detail`, `hint?` | 错误（**带可重试性**） |
 | `turnEnd` | `stopReason` | `endTurn`/`cancelled`/`budgetExceeded`/`loopDetected`/`maxSteps`/`error` |
 

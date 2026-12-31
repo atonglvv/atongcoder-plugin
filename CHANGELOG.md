@@ -7,6 +7,21 @@
 
 ## [Unreleased]
 
+### 新增（M2 · 上下文构建器：选区 / 当前文件 / @文件 / @文件夹 / 诊断，预算化注入）
+
+- Core 新增 `packages/core/src/context.ts`：`session/prompt` 的 `context` 与提示词里的
+  `@文件` / `@文件夹/`（支持 `@"带空格路径"`，忽略代码块与邮箱）都由它统一展开和预算裁剪；
+  优先级为 选区 → 诊断 → 当前文件 → `@文件` → `@文件夹` → 终端输出 → 备注；
+  预算 = 模型 `caps.maxContext` 的 25% 窗口（夹在 4k–48k 字符），单项超限保留头尾并写明省略字符数，
+  重复路径/预算不足/读不到文件都记进 `context` 事件的 `skipped`，不静默丢弃
+- 新增 `event.type = 'context'`（`budgetChars` `usedChars` `items` `skipped` `references`）
+- VS Code 壳：`src/context.ts` + `chatPanel` 采集活动编辑器选区、当前文件、当前文件诊断
+  （error/warning，最多 20 条；>200k 字符的巨文件不整份传）；单测 62 → 66
+- JetBrains 壳：`PromptContext.kt` 采集 selectedTextEditor 的选区、当前文件、诊断（最多 20 条）；
+  `check:kotlin` 编译通过（60 个 class）；**未在真机 IDEA 里跑过**
+- 验证：core 测试 163 → 172（含 context 单测与真实二进制 e2e：`@文件` 经壳 `fs/read` 展开并断言模型收到的提示词）；
+  `pnpm preflight` 全绿；golden replay 30/30
+
 ### 新增（M2 · 黄金任务集扩到 30 个 + 判分器加可见测试门禁）
 
 - 任务 12 → **30**：新增 5 个模块（`objects` `math` `url` `text` `collections`）与 2 个跨模块组合

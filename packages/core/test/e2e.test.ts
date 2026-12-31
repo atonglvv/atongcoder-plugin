@@ -1268,6 +1268,75 @@ describe('Core 端到端', () => {
     }
   })
 
+  it('上下文：@文件 经壳的 fs/read 展开进提示词，并推送 context 统计事件', async () => {
+    const model = await startMockModel({ chunks: ['好的'], finishReason: 'stop' })
+    try {
+      const c = makeClient()
+      await c.request(Methods.initialize, INIT_PARAMS)
+      await c.request(Methods.providerConfigure, {
+        provider: 'openai-compatible',
+        baseUrl: model.url,
+        apiKey: 'sk-e2e-test',
+        model: 'mock-coder',
+      })
+      const created = await c.request(Methods.sessionCreate, {})
+      const sessionId = (created['result'] as Json)['sessionId'] as string
+
+      await c.request(Methods.sessionPrompt, {
+        sessionId,
+        text: '看看 @packages/core/package.json',
+        context: [
+          {
+            kind: 'selection',
+            path: 'src/demo.ts',
+            text: 'const x = 1',
+            startLine: 3,
+            endLine: 3,
+            eol: '\n',
+            dirty: false,
+          },
+        ],
+      })
+      // 壳应答 @文件 的 fs/read（真实 Core 二进制发出的反向调用）
+      const req = await c.expectMessage(
+        (m) => m['method'] === Methods.requestEditor && (m['params'] as Json)?.['op'] === 'fs/read',
+        'fs/read 反向调用',
+      )
+      expect((req['params'] as Json)['path']).toBe('packages/core/package.json')
+      c.respond(req['id'], {
+        text: '{"name":"@vibecoding/core"}',
+        version: 'v1',
+        eol: '\n',
+        fromBuffer: true,
+        truncated: false,
+      })
+
+      const end = await c.expectMessage(
+        (m) => m['params'] != null && (m['params'] as Json)['type'] === 'turnEnd',
+        'turnEnd',
+      )
+      expect((end['params'] as Json)['stopReason']).toBe('endTurn')
+
+      const contextEvent = c.events().find((e) => e['type'] === 'context')
+      expect(contextEvent).toBeDefined()
+      expect(contextEvent?.['usedChars']).toBeGreaterThan(0)
+      expect(contextEvent?.['references']).toEqual(['packages/core/package.json'])
+      const kinds = (contextEvent?.['items'] as Json[]).map((i) => i['kind'])
+      expect(kinds).toContain('selection')
+      expect(kinds).toContain('at-file')
+
+      const body = JSON.parse(model.requests.at(-1)!.body) as {
+        messages: Array<{ role: string; content: string }>
+      }
+      const user = body.messages.at(-1)!.content
+      expect(user).toContain('【选中片段】src/demo.ts:3-3')
+      expect(user).toContain('【文件】packages/core/package.json')
+      expect(user).toContain('@vibecoding/core')
+    } finally {
+      await model.close()
+    }
+  })
+
   it('stdout 只承载协议帧，日志必须全在 stderr', async () => {
     const c = makeClient()
     await c.request(Methods.initialize, INIT_PARAMS)

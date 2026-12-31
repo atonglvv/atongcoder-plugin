@@ -57,6 +57,7 @@ vibecoding/
 | `src/coreClient.ts` | 875 | 起子进程、握手、请求/响应配对、**实现 `request/editor` 的 `fs/*` / `diagnostics/get` / `terminal/run` / `checkpoint/*` / `open/show`**、`fs/write` 乐观锁 |
 | `src/terminal.ts` | 330 | `terminal/run` 的纯逻辑（不 import vscode）：`buildSpawn`（posix / win32 `cmd /d /s /c`）、有界累积、超时 SIGTERM→2s→SIGKILL、交互式启发式 |
 | `src/fileOps.ts` | 190 | 列目录 / 检索 / `fs/glob` 的纯逻辑（注入 `findFiles` 以便纯 node 单测） |
+| `src/context.ts` | — | 上下文采集纯逻辑：活动编辑器选区 / 当前文件 / 诊断（error/warning ≤20 条；>200k 字符的巨文件不传） |
 | `src/chatPanel.ts` | — | Webview 面板：渲染事件流、CSP、主题颜色变量 |
 | `test/smoke.mjs` | 195 | 无头冒烟：不开编辑器窗口，直接跑 Core 链路，验退出与孤儿进程 |
 | `esbuild.mjs` | — | 打包成单文件 `out/extension.js` |
@@ -71,6 +72,7 @@ vibecoding/
 | `.../Terminal.kt` | 213 | 终端纯逻辑：`buildCommand`（posix / win32）、`truncate`（按码点字节）、`detectInteractive`（启发式）、`resolveCwd`（拒越界/不存在）、`Outcome.toWire` |
 | `.../TerminalGateway.kt` | 173 | `ProcessBuilder` + 两个 daemon 读线程 + `BoundedSink`、`destroy()`→2s→`destroyForcibly()`、stdin 立即 close |
 | `.../ChatPanel.kt` | 237 | `VibecodingToolWindowFactory` + JCEF 面板 + 输入输出 |
+| `.../PromptContext.kt` | — | 上下文采集：selectedTextEditor 选区 / 当前文件 / 诊断（最多 20 条，>200k 字符不传） |
 | `src/main/resources/META-INF/plugin.xml` | — | 插件 id `dev.vibecoding`、toolWindow 注册、只依赖 `com.intellij.modules.platform`（保证 Community 可用） |
 | `build.gradle.kts` | — | IntelliJ Platform Gradle Plugin **2.20.1**、`intellijIdea(platformVersion)`、JDK 21 |
 | `settings.gradle.kts` | — | 仅依赖仓库声明。**不要在这里声明 `intellij.platform.settings`**（会把插件塞进 classpath 且版本未知） |
@@ -115,7 +117,7 @@ vibecoding/
 | 接一个新模型提供方（OpenAI 兼容） | `packages/core/src/provider/catalog.ts` 加一条目录项 | 只需目录项；非兼容协议（如 Anthropic 原生）才要新客户端 |
 | 改模型请求/流式解析 | `packages/core/src/provider/openai.ts` + `sse.ts` | `sse.ts` 有按字节切分的穷举测试，改它必须让那些测试继续绿 |
 | 改错误码映射 | `packages/core/src/provider/openai.ts` 的 `mapStatus()` | 同步 `docs/as-built/protocol-reference.md` §7.5 表 |
-| 改上下文怎么变成 prompt | `packages/core/src/prompt.ts` | 会同时影响历史消息语义（M1 全量重放） |
+| 改上下文怎么变成 prompt | `packages/core/src/prompt.ts`、`packages/core/src/context.ts` | 会同时影响历史消息语义（M1 全量重放）；预算/优先级/@引用都在 `context.ts` |
 | 改壳怎么拿密钥（VS Code） | `extensions/vscode/src/providerSettings.ts` | 密钥只进 SecretStorage，永不进设置文件 |
 | 改壳怎么拿密钥（JetBrains） | `ProviderSettings.kt` 的 `ApiKeyStore` | 同上；钥匙串是 PasswordSafe。两端的"该不该下发"判断必须一致 |
 | 改 JetBrains 设置界面 | `VibecodingConfigurable.kt` | 密钥框永不回显已存值；留空 = 不修改 |

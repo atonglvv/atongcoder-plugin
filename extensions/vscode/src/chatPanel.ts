@@ -14,6 +14,7 @@ import {
   type ApprovalReply,
 } from './approval'
 import type { CoreClient } from './coreClient'
+import { collectPromptContext, type PromptContextHost } from './context'
 
 type WebviewMsg =
   | { type: 'prompt'; text: string }
@@ -132,11 +133,44 @@ export class ChatPanel implements vscode.Disposable {
         }
         this.sessionId = await this.client.createSession('act')
       }
-      await this.client.prompt(this.sessionId, msg.text)
+      const context = await collectPromptContext(this.promptContextHost())
+      await this.client.prompt(this.sessionId, msg.text, context)
     } catch (err) {
       this.postStatus('error', (err as Error).message)
     } finally {
       this.booting = false
+    }
+  }
+
+  /** 把 VS Code 当前编辑器状态喂给纯逻辑的上下文采集 */
+  private promptContextHost(): PromptContextHost {
+    const self = this
+    return {
+      active() {
+        const editor = vscode.window.activeTextEditor
+        if (editor === undefined || editor.document.uri.scheme !== 'file') return undefined
+        const doc = editor.document
+        const sel = editor.selection
+        const selectedText = doc.getText(sel)
+        const startLine = sel.start.line + 1
+        // VS Code 的选区结束位置是排他的：落在下一行行首时不算选中那一行
+        const endLine =
+          sel.end.character === 0 && sel.end.line > sel.start.line ? sel.end.line : sel.end.line + 1
+        return {
+          path: vscode.workspace.asRelativePath(doc.uri, false).split('\\').join('/'),
+          text: doc.getText(),
+          eol: doc.eol === vscode.EndOfLine.CRLF ? '\r\n' : '\n',
+          dirty: doc.isDirty,
+          version: String(doc.version),
+          ...(selectedText.length > 0
+            ? { selection: { text: selectedText, startLine, endLine: Math.max(startLine, endLine) } }
+            : {}),
+        }
+      },
+      async diagnostics(paths) {
+        const res = await self.client.promptDiagnostics(paths)
+        return res.items
+      },
     }
   }
 

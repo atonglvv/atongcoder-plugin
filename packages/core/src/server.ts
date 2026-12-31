@@ -44,7 +44,8 @@ import {
   type ToolCallDelta,
   type ToolDef,
 } from './provider/openai.js'
-import { composeUserMessage, estimateCost, systemPrompt } from './prompt.js'
+import { budgetForModel, buildContext } from './context.js'
+import { estimateCost, systemPrompt } from './prompt.js'
 import { RpcError, type Peer } from './rpc.js'
 import { TOOL_CATALOG, ToolLayer, type ToolOutcome } from './tools.js'
 import { CORE_VERSION } from './version.js'
@@ -350,7 +351,33 @@ export class AgentServer {
 
       session.model = resolved.model
       session.provider = resolved.provider
-      session.messages.push({ role: 'user', content: composeUserMessage(text, context) })
+
+      // 上下文构建：@文件/@文件夹走壳的 fs（Core 不碰 fs），预算按模型窗口算
+      const built = await buildContext({
+        text,
+        items: context,
+        budgetChars: budgetForModel(resolved.caps.maxContext),
+        gateway: {
+          readFile: async (path) => {
+            const r = await this.editor.fsRead(path, 'buffer')
+            return { text: r.text, eol: r.eol, version: r.version, dirty: false }
+          },
+          glob: async (pattern, limit) => {
+            const r = await this.editor.fsGlob(pattern, limit)
+            return { files: r.files, truncated: r.truncated }
+          },
+        },
+      })
+      this.emit({
+        type: 'context',
+        turnId,
+        budgetChars: built.stats.budgetChars,
+        usedChars: built.stats.usedChars,
+        items: built.stats.items,
+        skipped: built.stats.skipped,
+        references: built.stats.references,
+      })
+      session.messages.push({ role: 'user', content: built.message })
 
       const permission = new PermissionEngine({
         workspaceRoots: this.requireInit().workspaceRoots,
