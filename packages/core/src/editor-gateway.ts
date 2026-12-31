@@ -20,6 +20,8 @@ import {
   type FsStatResult,
   type DiagnosticsResult,
   type FsWriteResult,
+  type StorageReadResult,
+  type StorageWriteResult,
   type TerminalResult,
 } from '@vibecoding/protocol'
 
@@ -110,6 +112,16 @@ export class EditorGateway {
       timeoutMs: input.timeoutMs ?? 120_000,
       maxOutputBytes: 65_536,
     })) as TerminalResult
+  }
+
+  // ── 会话存档（壳侧持久化存储）───────────────────────
+
+  async storageRead(key: string): Promise<StorageReadResult> {
+    return (await this.invoke({ op: 'storage/read', key })) as StorageReadResult
+  }
+
+  async storageWrite(key: string, content: string): Promise<StorageWriteResult> {
+    return (await this.invoke({ op: 'storage/write', key, content })) as StorageWriteResult
   }
 
   // ── checkpoint（壳侧影子仓库）─────────────────────

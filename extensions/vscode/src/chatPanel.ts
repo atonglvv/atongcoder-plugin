@@ -5,7 +5,7 @@
 
 import * as vscode from 'vscode'
 
-import type { PermissionDecision, PermissionRequest } from '@vibecoding/protocol'
+import type { PermissionDecision, PermissionRequest, SessionMessage } from '@vibecoding/protocol'
 
 import {
   APPROVAL_UI_TIMEOUT_MS,
@@ -15,6 +15,8 @@ import {
 } from './approval'
 import type { CoreClient } from './coreClient'
 import { collectPromptContext, type PromptContextHost } from './context'
+
+const VSCODE_SESSION_KEY = 'vibecoding.sessionId'
 
 type WebviewMsg =
   | { type: 'prompt'; text: string }
@@ -32,7 +34,11 @@ export class ChatPanel implements vscode.Disposable {
   private sessionId: string | undefined
   private booting = false
 
-  static createOrShow(extensionUri: vscode.Uri, client: CoreClient): ChatPanel {
+  static createOrShow(
+    extensionUri: vscode.Uri,
+    client: CoreClient,
+    memento: vscode.Memento,
+  ): ChatPanel {
     const column = vscode.window.activeTextEditor?.viewColumn ?? vscode.ViewColumn.One
     if (ChatPanel.current) {
       ChatPanel.current.panel.reveal(column)
@@ -44,7 +50,7 @@ export class ChatPanel implements vscode.Disposable {
       column,
       { enableScripts: true, retainContextWhenHidden: true },
     )
-    ChatPanel.current = new ChatPanel(panel, extensionUri, client)
+    ChatPanel.current = new ChatPanel(panel, extensionUri, client, memento)
     return ChatPanel.current
   }
 
@@ -52,6 +58,7 @@ export class ChatPanel implements vscode.Disposable {
     private readonly panel: vscode.WebviewPanel,
     private readonly extensionUri: vscode.Uri,
     private readonly client: CoreClient,
+    private readonly memento: vscode.Memento,
   ) {
     this.panel.webview.html = this.html()
     this.panel.onDidDispose(() => this.dispose(), null, this.disposables)
@@ -69,6 +76,12 @@ export class ChatPanel implements vscode.Disposable {
 
   postStatus(status: string, detail?: string): void {
     void this.panel.webview.postMessage({ kind: 'status', status, detail })
+  }
+
+  /** 把恢复出来的历史交给面板；新会话不调用。 */
+  private postHistory(messages: SessionMessage[]): void {
+    if (messages.length === 0) return
+    void this.panel.webview.postMessage({ kind: 'history', messages })
   }
 
   /**
@@ -127,7 +140,26 @@ export class ChatPanel implements vscode.Disposable {
         }
         // 原生 Chat / 工具也可能已经先把 Core 拉起来了：幂等启动，不能报“已在运行”
         await this.client.ensureStarted(roots)
-        this.sessionId = await this.client.createSession('act')
+        const saved = this.memento.get<string>(VSCODE_SESSION_KEY)
+        if (saved !== undefined && saved !== '') {
+          try {
+            const loaded = await this.client.loadSession(saved)
+            this.sessionId = loaded.sessionId
+            this.postHistory(loaded.messages)
+          } catch (err) {
+            // 只有"确实没有存档"才新建；损坏/读取失败必须让用户看到，不能静默换新会话
+            if ((err as Error).message.includes('没有可恢复的会话存档')) {
+              await this.memento.update(VSCODE_SESSION_KEY, undefined)
+              this.postStatus('info', '上次会话没有持久化存档，已新建会话')
+            } else {
+              throw err
+            }
+          }
+        }
+        if (!this.sessionId) {
+          this.sessionId = await this.client.createSession('act')
+          await this.memento.update(VSCODE_SESSION_KEY, this.sessionId)
+        }
       }
       const context = await collectPromptContext(this.promptContextHost())
       await this.client.prompt(this.sessionId, msg.text, context)
@@ -264,7 +296,7 @@ export class ChatPanel implements vscode.Disposable {
 </style>
 </head>
 <body>
-  <div id="log"><div class="status">描述你想让 Agent 做的事。</div></div>
+  <div id="log"><div class="status" id="hint">描述你想让 Agent 做的事。</div></div>
   <div id="composer">
     <textarea id="input" placeholder="例如：看一下 src/server.ts 是怎么起服务的"></textarea>
     <button id="send">发送</button>
@@ -460,6 +492,25 @@ export class ChatPanel implements vscode.Disposable {
 
   window.addEventListener('message', (e) => {
     const msg = e.data;
+    if (msg.kind === 'history') {
+      const hint = document.getElementById('hint');
+      if (hint) hint.remove();
+      line('— 已恢复上次会话 —', 'status');
+      for (const m of msg.messages) {
+        if (m.role === 'user' && m.content) {
+          line('▸ 你：' + m.content);
+        } else if (m.role === 'assistant') {
+          if (m.content) line(m.content);
+          for (const call of m.toolCalls || []) {
+            line('· 调用工具 ' + call.name, 'status');
+          }
+        } else if (m.role === 'tool' && m.content) {
+          const clipped = m.content.length > 300 ? m.content.slice(0, 300) + '…' : m.content;
+          line('· 工具结果：' + clipped, 'status');
+        }
+      }
+      return;
+    }
     if (msg.kind === 'status') {
       const cls = msg.status === 'error' || msg.status === 'failed' ? 'status error' : 'status';
       line(msg.detail ? msg.status + '：' + msg.detail : msg.status, cls);

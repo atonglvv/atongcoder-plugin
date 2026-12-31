@@ -6,7 +6,7 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir } from 'node:fs/promises'
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 
 import {
@@ -37,6 +37,7 @@ import {
   type ProviderConfigureResult,
   type ProviderEntry,
   type ProviderListResult,
+  type SessionLoadResult,
   type TerminalResult,
   type ToolInvokeResult,
   type ToolName,
@@ -106,6 +107,8 @@ export class CoreClient {
   private startPromise: Promise<InitializeResult> | undefined
   /** 每个工作区一份影子仓库（懒建：没用到 checkpoint 就一个文件都不写） */
   private readonly stores = new Map<string, CheckpointStore>()
+  /** 会话存储按工作区隔离，避免不同项目的 sess_1 互相覆盖 */
+  private storageScope = ''
   private readonly eventListeners = new Set<(evt: Event) => void>()
 
   constructor(private readonly opts: CoreClientOptions) {}
@@ -157,6 +160,10 @@ export class CoreClient {
   async start(workspaceRoots: string[]): Promise<InitializeResult> {
     if (this.child) throw new Error('Core 已在运行')
 
+    this.storageScope = createHash('sha256')
+      .update([...workspaceRoots].map((r) => resolve(r)).sort().join('\n'))
+      .digest('hex')
+      .slice(0, 16)
     const binary = this.resolveBinary()
     this.opts.output.appendLine(`[client] 启动 Core: ${binary}`)
     this.opts.onStatus('starting')
@@ -198,7 +205,7 @@ export class CoreClient {
         platform: detectPlatform(),
         workspaceRoots,
       },
-      capabilities: { diffPreview: true, terminal: true, diagnostics: true, checkpoint: true },
+      capabilities: { diffPreview: true, terminal: true, diagnostics: true, checkpoint: true, storage: true },
     }
 
     const result = (await this.request(Methods.initialize, params)) as InitializeResult
@@ -282,6 +289,11 @@ export class CoreClient {
   async createSession(mode: 'plan' | 'act' | 'yolo' = 'act'): Promise<string> {
     const res = (await this.request(Methods.sessionCreate, { mode })) as { sessionId: string }
     return res.sessionId
+  }
+
+  /** 从 Core 内存或本机会话存档恢复；没有完整存档时由调用方决定是否新建 */
+  async loadSession(sessionId: string): Promise<SessionLoadResult> {
+    return (await this.request(Methods.sessionLoad, { sessionId })) as SessionLoadResult
   }
 
   /** 可回滚的版本列表（新的在前） */
@@ -423,6 +435,10 @@ export class CoreClient {
         return this.diagnosticsGet(op.paths) as Promise<DiagnosticsResult>
       case 'terminal/run':
         return this.terminalRun(op) as Promise<TerminalResult>
+      case 'storage/read':
+        return this.storageRead(op.key)
+      case 'storage/write':
+        return this.storageWrite(op.key, op.content)
       case 'checkpoint/create': {
         const store = await this.checkpointStore()
         const info = await store.create({ turnId: op.turnId, label: op.label })
@@ -452,6 +468,34 @@ export class CoreClient {
         // 但协议以后新增 op 时若忘了实现，必须明确拒绝而不是假装成功
         throw new Error(`尚未实现编辑器操作: ${(op as { op: string }).op}`)
     }
+  }
+
+  // ── 会话存档（globalStorage，限制在 sessions 子目录内）──────────
+  // Core 不碰 fs：会话历史由壳存到这里，重启后 session/load 再读回去。
+  // 写临时文件后 rename，避免进程被杀时留下半个 JSON。
+
+  private storageFile(key: string): string {
+    if (key.length > 200 || !/^[A-Za-z0-9._-]+$/.test(key)) throw new Error(`非法存档 key: ${key}`)
+    if (this.storageScope === '') throw new Error('会话存储尚未初始化（Core 还没启动）')
+    return join(this.opts.globalStoragePath, 'sessions', this.storageScope, `${key}.json`)
+  }
+
+  private async storageRead(key: string): Promise<{ content: string | null }> {
+    try {
+      return { content: await readFile(this.storageFile(key), 'utf8') }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { content: null }
+      throw err
+    }
+  }
+
+  private async storageWrite(key: string, content: string): Promise<{ ok: true }> {
+    const target = this.storageFile(key)
+    await mkdir(join(this.opts.globalStoragePath, 'sessions', this.storageScope), { recursive: true })
+    const temp = `${target}.${process.pid}.tmp`
+    await writeFile(temp, content, 'utf8')
+    await rename(temp, target)
+    return { ok: true }
   }
 
   // ── checkpoint（影子 git 仓库）──────────────────────

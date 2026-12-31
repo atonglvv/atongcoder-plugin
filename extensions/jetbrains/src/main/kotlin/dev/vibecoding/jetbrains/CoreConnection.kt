@@ -3,6 +3,7 @@ package dev.vibecoding.jetbrains
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.node.ObjectNode
+import com.intellij.openapi.application.PathManager
 import java.io.File
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
@@ -98,6 +99,8 @@ class CoreConnection(
                 // JetBrains 回滚点已实现：影子仓库在 IDE 系统目录，快照覆盖未保存缓冲区，
                 // 回滚写回走 IDE（已打开文件进 undo 栈）。声明 true 后 Core 才会让用户回滚。
                 put("checkpoint", true)
+                // 会话存档已实现：storage/read、storage/write 按工作区隔离落盘
+                put("storage", true)
             }
         }
 
@@ -257,6 +260,9 @@ class CoreConnection(
      * 未实现的 op 一律抛 [UnsupportedOperationException]（回给 Core 是 `-32001`），
      * 不假装成功——壳骗 Core 一次，Agent 就会拿着假结果继续往下走。
      */
+    private fun sessionBaseDir(): File =
+        File(PathManager.getSystemPath(), "vibecoding/sessions")
+
     private fun handleEditorOp(op: String, params: JsonNode?): JsonNode {
         val path = params?.path("path")?.asText().orEmpty()
         return when (op) {
@@ -322,6 +328,26 @@ class CoreConnection(
             }
             // 读 IDE 诊断：Agent 改完文件后靠它自查。只报关心的那几个文件，
             // 不做全工作区诊断（IDEA 全量高亮代价高，且两端语义对不上）。
+            "storage/read" -> {
+                val key = params?.path("key")?.asText()
+                    ?: throw IllegalArgumentException("storage/read 缺少 key")
+                val file = SessionFiles.file(sessionBaseDir(), workspaceRoots, key)
+                val content = SessionFiles.read(file)
+                mapper.createObjectNode().apply {
+                    if (content == null) putNull("content") else put("content", content)
+                }
+            }
+            "storage/write" -> {
+                val key = params?.path("key")?.asText()
+                    ?: throw IllegalArgumentException("storage/write 缺少 key")
+                val contentNode = params?.get("content")
+                if (contentNode == null || contentNode.isNull) {
+                    throw IllegalArgumentException("storage/write 缺少 content")
+                }
+                val file = SessionFiles.file(sessionBaseDir(), workspaceRoots, key)
+                SessionFiles.write(file, contentNode.asText())
+                mapper.createObjectNode().put("ok", true)
+            }
             "diagnostics/get" -> {
                 val pathsNode = params?.path("paths")
                 if (pathsNode == null || !pathsNode.isArray || pathsNode.size() == 0) {

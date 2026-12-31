@@ -66,6 +66,7 @@ export const ClientCapabilities = z.object({
   terminal: z.boolean(),
   diagnostics: z.boolean(),
   psiAwareEdit: z.boolean().optional(), // JetBrains 独有：走 PSI 的结构化改写
+  storage: z.boolean().optional(), // 壳实现了 request/editor 的 storage/read、storage/write（跨进程会话恢复）
   /**
    * 壳是否实现了 `checkpoint/*`。Core 拿它决定"写之前要不要建回滚点"——
    * 不能假设壳支持；当前 VS Code 与 JetBrains 壳都声明 true。
@@ -167,6 +168,57 @@ export const SessionCreateResult = z.object({
   provider: z.string(),
 })
 export type SessionCreateResult = z.infer<typeof SessionCreateResult>
+
+/**
+ * 会话内的模型消息。会话存档与 session/load 都用这一个形状，
+ * 壳展示历史时不需要理解 OpenAI / Anthropic 两套协议差异。
+ */
+export const SessionMessage = z.object({
+  role: z.enum(['system', 'user', 'assistant', 'tool']),
+  content: z.string().nullable(),
+  toolCalls: z
+    .array(
+      z.object({
+        id: z.string(),
+        name: z.string(),
+        arguments: z.string(),
+      }),
+    )
+    .optional(),
+  toolCallId: z.string().optional(),
+})
+export type SessionMessage = z.infer<typeof SessionMessage>
+
+/**
+ * session/load：按 id 恢复会话。
+ * Core 只在内存或壳存储里找到完整存档时才返回成功，绝不"新建一个空会话假装恢复"。
+ */
+export const SessionLoadParams = z.object({
+  // 只接受 Core 实际生成的形状；限制在安全整数范围，避免畸形 id 污染 sessionSeq
+  sessionId: z.string().min(1).max(200).regex(/^sess_[1-9][0-9]{0,14}$/),
+})
+export type SessionLoadParams = z.infer<typeof SessionLoadParams>
+
+export const SessionLoadResult = z.object({
+  sessionId: z.string(),
+  mode: Mode,
+  createdAt: z.string(),
+  messages: z.array(SessionMessage),
+  /** 被压缩掉的更早对话摘要；壳展示历史时不需要重放摘要 */
+  summary: z.string(),
+  model: z.string(),
+  provider: z.string(),
+})
+export type SessionLoadResult = z.infer<typeof SessionLoadResult>
+
+/**
+ * 壳存储中的会话存档。版本号让格式升级时能明确拒绝旧稿，
+ * 而不是把半个会话误当成完整历史。
+ */
+export const SessionArchive = SessionLoadResult.extend({
+  version: z.literal(1),
+})
+export type SessionArchive = z.infer<typeof SessionArchive>
 
 export const PromptParams = z.object({
   sessionId: z.string(),
@@ -317,8 +369,19 @@ export const EditorOp = z.discriminatedUnion('op', [
     paths: z.array(z.string().min(1)).min(1).max(50),
   }),
   z.object({ op: z.literal('open/show'), path: z.string(), line: z.number().int().optional() }),
+  // 会话存档由壳保管：Core 不碰 fs，重启后靠壳的持久化存储恢复。
+  // key 只允许安全字符，壳必须把它限制在自己的存储根目录内。
+  z.object({
+    op: z.literal('storage/read'),
+    key: z.string().min(1).max(200).regex(/^[A-Za-z0-9._-]+$/),
+  }),
+  z.object({
+    op: z.literal('storage/write'),
+    key: z.string().min(1).max(200).regex(/^[A-Za-z0-9._-]+$/),
+    content: z.string(),
+  }),
   // 影子仓库（shadow git dir）由壳维护：Core 没有 fs，也不该直接 spawn git。
-  // 壳负责把快照与回滚做真：VS Code 侧已实现，JetBrains 侧尚未。
+  // 壳负责把快照与回滚做真：VS Code 与 JetBrains 两端都已实现。
   z.object({
     op: z.literal('checkpoint/create'),
     turnId: z.string(),
@@ -337,6 +400,17 @@ export const EditorOp = z.discriminatedUnion('op', [
   }),
 ])
 export type EditorOp = z.infer<typeof EditorOp>
+
+export const StorageReadResult = z.object({
+  /** null 表示没有这条存档，不是空字符串存档 */
+  content: z.string().nullable(),
+})
+export type StorageReadResult = z.infer<typeof StorageReadResult>
+
+export const StorageWriteResult = z.object({
+  ok: z.boolean(),
+})
+export type StorageWriteResult = z.infer<typeof StorageWriteResult>
 
 export const FsReadResult = z.object({
   text: z.string(),
@@ -848,21 +922,8 @@ export type ProviderProbeResult = z.infer<typeof ProviderProbeResult>
 // 专供 VS Code LanguageModelChatProvider 把模型暴露给原生 Chat：
 // 壳发消息，Core 走已配置的 provider，工具调用由 VS Code 自己执行。
 
-export const ModelCompleteMessage = z.object({
-  role: z.enum(['system', 'user', 'assistant', 'tool']),
-  content: z.string().nullable(),
-  toolCalls: z
-    .array(
-      z.object({
-        id: z.string(),
-        name: z.string(),
-        arguments: z.string(),
-      }),
-    )
-    .optional(),
-  toolCallId: z.string().optional(),
-})
-export type ModelCompleteMessage = z.infer<typeof ModelCompleteMessage>
+export const ModelCompleteMessage = SessionMessage
+export type ModelCompleteMessage = SessionMessage
 
 export const ModelCompleteTool = z.object({
   name: z.string().min(1),

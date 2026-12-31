@@ -46,7 +46,7 @@ vibecoding/
 | `src/provider/openai.ts` | — | OpenAI 兼容 `/chat/completions` 流式客户端 |
 | `src/compaction.ts` | — | 多轮历史压缩：按模型窗口把最老完整轮次压成摘要、保留最近完整轮次、不拆散工具配对；小上下文模型更早压缩并截短历史工具结果 |
 | `src/rpc.ts` | 227 | `Peer` 类：帧读写、id 分配、超时、反向调用 `call()`、错误信封 |
-| `src/editor-gateway.ts` | 155 | `EditorGateway`：把 `fsRead/fsWrite/fsList/fsSearch/fsGlob/diagnostics/runTerminal/checkpoint*` 变成 `request/editor` 往返 |
+| `src/editor-gateway.ts` | 155 | `EditorGateway`：把 `fsRead/fsWrite/fsList/fsSearch/fsGlob/diagnostics/runTerminal/checkpoint*/storageRead/storageWrite` 变成 `request/editor` 往返 |
 | `src/version.ts` | 1 | 版本号单一来源（`--version` 与握手都用它） |
 | `scripts/pack.ts` | 191 | `TARGETS` 表（5 平台）→ `bun build --compile`，先确保 protocol 已构建 |
 | `scripts/check-plain.ts` | 154 | `plain:check`：扫 Core 源码禁止出现 fs/child_process/vscode/com.intellij 等符号 |
@@ -71,7 +71,7 @@ vibecoding/
 | `src/terminal.ts` | 330 | `terminal/run` 的纯逻辑（不 import vscode）：`buildSpawn`（posix / win32 `cmd /d /s /c`）、有界累积、超时 SIGTERM→2s→SIGKILL、交互式启发式 |
 | `src/fileOps.ts` | 190 | 列目录 / 检索 / `fs/glob` 的纯逻辑（注入 `findFiles` 以便纯 node 单测） |
 | `src/context.ts` | — | 上下文采集纯逻辑：活动编辑器选区 / 当前文件 / 诊断（error/warning ≤20 条；>200k 字符的巨文件不传） |
-| `src/chatPanel.ts` | — | Webview 面板：渲染事件流、CSP、主题颜色变量 |
+| `src/chatPanel.ts` | — | Webview 面板：渲染事件流与恢复历史、CSP、主题颜色变量；首次发消息尝试 `session/load` 记录/恢复 `workspaceState` 会话 id |
 | `src/lmChatProvider.ts` | — | VS Code 原生 Chat 的 `LanguageModelChatProvider`：列模型、消息/工具翻译、流式文本、回传工具调用；列模型/补全前懒启动 Core |
 | `src/lmTools.ts` | — | 6 个只读 `LanguageModelTool`：参数校验、`prepareInvocation`、经 Core `tool/invoke` 调用、懒启动 Core |
 | `test/smoke.mjs` | 195 | 无头冒烟：不开编辑器窗口，直接跑 Core 链路，验退出与孤儿进程 |
@@ -83,12 +83,13 @@ vibecoding/
 | 文件 | 行数 | 干什么 |
 |---|---|---|
 | `src/main/kotlin/.../Framing.kt` | 85 | Kotlin 侧帧编解码（与 TS 版本对等实现，**这就是需要 fixture 校验的地方**） |
-| `.../CoreConnection.kt` | 起进程、握手、请求配对、`fs/*` / `diagnostics/get` / `terminal/run` / `request/permission` / `checkpoint/*` 实现、其余 op 返回 `-32001` |
+| `.../CoreConnection.kt` | 起进程、握手、请求配对、`fs/*` / `diagnostics/get` / `terminal/run` / `request/permission` / `checkpoint/*` / `storage/*` 实现、其余 op 返回 `-32001` |
 | `.../Terminal.kt` | 213 | 终端纯逻辑：`buildCommand`（posix / win32）、`truncate`（按码点字节）、`detectInteractive`（启发式）、`resolveCwd`（拒越界/不存在）、`Outcome.toWire` |
 | `.../TerminalGateway.kt` | 173 | `ProcessBuilder` + 两个 daemon 读线程 + `BoundedSink`、`destroy()`→2s→`destroyForcibly()`、stdin 立即 close |
-| `.../ChatPanel.kt` | — | `VibecodingToolWindowFactory` + JCEF 面板 + 输入输出 + 回滚点选择/确认 |
+| `.../ChatPanel.kt` | — | `VibecodingToolWindowFactory` + JCEF 面板 + 输入输出 + 回滚点选择/确认；首次发消息尝试恢复 `PropertiesComponent` 会话 id 并回显历史 |
 | `.../EditorGateway.kt` | — | 文件读写（缓冲区优先、`WriteCommandAction` 进 undo 栈）、未保存缓冲区枚举、回滚写回/删除 |
 | `.../CheckpointStore.kt` | — | 回滚点影子 git 仓库：create/settle/list/restore、未保存缓冲区覆盖、merge 冲突保护、hard、二进制拒绝 |
+| `.../SessionFiles.kt` | — | 会话存档纯文件逻辑：工作区哈希作用域、安全 key、临时文件 + 原子写入 |
 | `.../IdeCheckpointHost.kt` | — | 生产宿主：影子仓库放 IDE 系统目录，git 子进程读写，未保存缓冲区与回滚委托 `EditorGateway` |
 | `.../CheckpointRestoreAction.kt` | — | Tools/Project 菜单「回滚到某个版本…」入口 |
 | `.../PromptContext.kt` | — | 上下文采集：selectedTextEditor 选区 / 当前文件 / 诊断（最多 20 条，>200k 字符不传） |
@@ -108,6 +109,7 @@ vibecoding/
 | `check-kotlin.sh` | 用 IDEA 自带 jars 直接 `kotlinc` 编译 JetBrains 源码（`-Xskip-metadata-version-check`）。**Gradle 跑不动时的快速替代** |
 | `check-terminal.sh` | 只编译 `Terminal.kt` + `TerminalCheck.kt` 跑 19 项断言（不需要 IDEA jar，并入 `pnpm check:jb` / `pnpm check:terminal`） |
 | `check-checkpoints.sh` | 只编译 `CheckpointStore.kt` + `CheckpointCheck.kt` 跑 14 项真 git 断言（不需要 IDEA jar，并入 `pnpm check:jb`） |
+| `check-session-storage.sh` | 只编译 `SessionFiles.kt` + `SessionStorageCheck.kt` 跑 5 项工作区隔离/安全 key/原子写入断言（并入 `pnpm check:jb`） |
 | `golden.mjs` | 黄金任务集跑分器：真 Core 二进制 + 评测壳（真 fs / 真 spawn）+ 隐藏测试判分；`--mode replay`（假模型，CI）与 `--mode live`（真 provider，本地）。详见 `docs/as-built/golden-tasks.md` |
 
 ### golden/

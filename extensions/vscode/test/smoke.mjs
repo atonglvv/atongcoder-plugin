@@ -44,10 +44,9 @@ function replyPlan(body) {
   // 依据"最后一条消息"判断阶段：tool 结果回来了就该收尾，否则按用户这轮的话决定要不要用工具
   const parsed = JSON.parse(body)
   const last = parsed.messages[parsed.messages.length - 1] ?? {}
-  const userText = parsed.messages
-    .filter((m) => m.role === 'user')
-    .map((m) => String(m.content))
-    .join(' ')
+  const userMessages = parsed.messages.filter((m) => m.role === 'user')
+  // 只看本轮用户输入：恢复出来的历史里也有“改一下”，不能让旧消息决定本轮脚本
+  const userText = String(userMessages[userMessages.length - 1]?.content ?? '')
   const wantWrite = userText.includes('改一下')
   if (last.role === 'tool') return { text: [wantWrite ? '改好了' : '读完了'], toolCall: false }
   if (wantWrite) {
@@ -120,6 +119,7 @@ const commands = new Map()
 const lmProviders = new Map()
 const lmTools = new Map()
 let webviewMessageHandler = null
+let lastPanel = null
 
 // ── vscode API stub（只覆盖扩展实际用到的表面）────────────
 const vscodeStub = {
@@ -192,6 +192,7 @@ const vscodeStub = {
       dispose: () => {},
     }),
     createWebviewPanel: () => {
+      let disposeHandler = null
       const panel = {
         webview: {
           html: '',
@@ -207,9 +208,15 @@ const vscodeStub = {
         // 面板可见时审批才走面板卡片（否则回落到 modal，见 coreClient）
         visible: true,
         reveal: () => {},
-        onDidDispose: () => ({ dispose() {} }),
+        onDidDispose: (fn) => {
+          disposeHandler = fn
+          return { dispose() {} }
+        },
+        // 模拟用户关掉面板：触发 onDidDispose，让 ChatPanel 清理 current
+        _fireDispose: () => disposeHandler?.(),
         dispose: () => {},
       }
+      lastPanel = panel
       return panel
     },
     showWarningMessage: async () => '允许',
@@ -314,10 +321,18 @@ const ext = require(join(EXT_ROOT, 'out', 'extension.cjs'))
 console.log('✓ 扩展入口加载成功:', Object.keys(ext).join(', '))
 
 const secrets = new Map([['vibecoding.apiKey', 'sk-smoke-test']])
+const workspaceState = new Map()
 const context = {
   extensionUri: { fsPath: EXT_ROOT },
   globalStorageUri: { fsPath: STORAGE_DIR },
   subscriptions: [],
+  workspaceState: {
+    get: (key) => workspaceState.get(key),
+    update: async (key, value) => {
+      if (value === undefined) workspaceState.delete(key)
+      else workspaceState.set(key, value)
+    },
+  },
   secrets: {
     get: async (k) => secrets.get(k),
     store: async (k, v) => {
@@ -581,6 +596,58 @@ const escaped = await readTool.invoke({ input: { path: '../outside.txt' } }, lmT
 const escapedText = escaped.content.map((p) => p.value).join('')
 if (!/执行失败|越界|工作区/.test(escapedText)) fail(`越界路径没有被拒绝：${escapedText}`)
 console.log('✓ VS Code LanguageModelTool：6 个只读工具 → 经 Core tool/invoke 读真文件 → 越界被拒')
+
+// ── 第八轮：关面板 + 重启 Core + 重新打开 → 恢复同一会话与历史 ─────────────
+// 这是壳侧跨进程恢复的端到端证据：会话存档在壳的 globalStorage，Core 重启后经
+// session/load 读回；历史渲染给 webview，新请求带旧对话继续。
+if (!lastPanel) fail('找不到当前面板，无法模拟关闭')
+const oldSessionId = workspaceState.get('vibecoding.sessionId')
+if (!oldSessionId) fail('首轮会话 id 没有存进 workspaceState')
+const exitsBefore = outputs.filter((l) => l.includes('Core 退出')).length
+lastPanel._fireDispose()
+ext.deactivate()
+const exitDeadline = Date.now() + 30_000
+while (outputs.filter((l) => l.includes('Core 退出')).length === exitsBefore) {
+  if (Date.now() > exitDeadline) fail('旧 Core 没有在关闭面板后退出')
+  await new Promise((r) => setTimeout(r, 100))
+}
+ext.activate(context)
+commands.get('vibecoding.open')()
+if (!webviewMessageHandler) fail('重开面板后 webview 未注册消息处理器')
+const beforeRestore = posted.length
+webviewMessageHandler({ type: 'prompt', text: '恢复后再聊一句' })
+const historyMsg = await waitFor(
+  (m) => m.kind === 'history' && posted.indexOf(m) >= beforeRestore,
+  '恢复的历史消息',
+)
+const restoredUsers = historyMsg.messages
+  .filter((m) => m.role === 'user')
+  .map((m) => String(m.content))
+if (!restoredUsers.includes('M0 冒烟')) {
+  fail(`恢复历史缺少第一轮用户消息：${JSON.stringify(restoredUsers)}`)
+}
+if (!historyMsg.messages.some((m) => m.role === 'assistant')) {
+  fail('恢复历史里没有助手消息')
+}
+const restoreEnd = await waitFor(
+  (m) => m.kind === 'event' && m.event?.type === 'turnEnd' && posted.indexOf(m) >= beforeRestore,
+  '恢复轮的 turnEnd',
+)
+if (restoreEnd.event.stopReason !== 'endTurn') {
+  fail(`恢复轮期望 endTurn，实际 ${restoreEnd.event.stopReason}`)
+}
+const restoredReq = JSON.parse(modelRequests[modelRequests.length - 1].body)
+const reqUsers = restoredReq.messages.filter((m) => m.role === 'user').map((m) => m.content)
+if (!reqUsers.some((t) => String(t).includes('M0 冒烟'))) {
+  fail('恢复后的模型请求没有带旧对话历史')
+}
+if (!reqUsers.some((t) => String(t).includes('恢复后再聊一句'))) {
+  fail('恢复后的模型请求没有带本轮用户消息')
+}
+if (workspaceState.get('vibecoding.sessionId') !== oldSessionId) {
+  fail('恢复后会话 id 被换掉了')
+}
+console.log('✓ 关面板重启 Core 后恢复同一会话：历史回显且模型请求延续旧对话')
 
 // 收尸：必须能干净退出，不留孤儿进程，临时工作区也不留在磁盘上
 for (const dir of [WS_ROOT, STORAGE_DIR]) {

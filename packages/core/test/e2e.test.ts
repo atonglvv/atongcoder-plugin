@@ -188,8 +188,11 @@ class TestClient {
   private readonly inbox: Json[] = []
   private waiters: Array<() => void> = []
   readonly stderrChunks: string[] = []
+  /** 假壳的持久化存储；跨 TestClient 实例传入同一个 map 即可模拟 Core 重启 */
+  readonly storage: Map<string, string>
 
-  constructor() {
+  constructor(storage: Map<string, string> = new Map()) {
+    this.storage = storage
     this.child = spawn(process.execPath, [CORE_ENTRY], {
       stdio: ['pipe', 'pipe', 'pipe'],
     }) as ChildProcessWithoutNullStreams
@@ -198,6 +201,18 @@ class TestClient {
       for (const msg of this.decoder.push(chunk)) {
         const m = msg as Json
         if ('method' in m && 'id' in m) {
+          const params = m['params'] as Json | undefined
+          // 会话存档是壳的职责；这里自动应答，避免每个用例都被 storage/write 卡住
+          if (m['method'] === Methods.requestEditor && params?.['op'] === 'storage/read') {
+            const content = this.storage.get(String(params['key'])) ?? null
+            this.respond(m['id'], { content })
+            continue
+          }
+          if (m['method'] === Methods.requestEditor && params?.['op'] === 'storage/write') {
+            this.storage.set(String(params['key']), String(params['content']))
+            this.respond(m['id'], { ok: true })
+            continue
+          }
           // Core → 壳 的反向请求
           this.inbox.push(m)
           this.wake()
@@ -286,8 +301,8 @@ class TestClient {
 
 let client: TestClient | undefined
 
-function makeClient(): TestClient {
-  client = new TestClient()
+function makeClient(storage?: Map<string, string>): TestClient {
+  client = new TestClient(storage)
   return client
 }
 
@@ -305,7 +320,7 @@ const INIT_PARAMS = {
     platform: 'darwin-arm64',
     workspaceRoots: [WORKSPACE_ROOT],
   },
-  capabilities: { diffPreview: true, terminal: true, diagnostics: true },
+  capabilities: { diffPreview: true, terminal: true, diagnostics: true, storage: true },
 }
 
 describe('Core 端到端', () => {
@@ -1772,6 +1787,113 @@ describe('Core 端到端', () => {
     } finally {
       await model.close()
     }
+  })
+
+  it('会话跨进程恢复：存档在壳存储里，Core 重启后 session/load 恢复历史并继续对话', async () => {
+    const storage = new Map<string, string>()
+    const model = await startMockModel({ chunks: ['第一轮回答'], finishReason: 'stop' })
+    try {
+      const first = makeClient(storage)
+      await first.request(Methods.initialize, INIT_PARAMS)
+      await first.request(Methods.providerConfigure, {
+        provider: 'openai-compatible',
+        baseUrl: model.url,
+        apiKey: 'sk-restore-test',
+        model: 'mock-coder',
+      })
+      const created = await first.request(Methods.sessionCreate, {})
+      const sessionId = (created['result'] as Json)['sessionId'] as string
+      expect(sessionId).toBe('sess_1')
+      await first.request(Methods.sessionPrompt, { sessionId, text: '第一轮问题' })
+      await first.expectMessage(
+        (m) => m['params'] != null && (m['params'] as Json)['type'] === 'turnEnd',
+        '第一轮 turnEnd',
+      )
+
+      const key = `session_${sessionId}`
+      const raw = storage.get(key)
+      expect(raw).toBeDefined()
+      const archive = JSON.parse(raw!) as Json
+      expect(archive['version']).toBe(1)
+      expect(archive['sessionId']).toBe(sessionId)
+      const messages = archive['messages'] as Json[]
+      expect(messages.some((m) => m['role'] === 'user' && String(m['content']).includes('第一轮问题'))).toBe(true)
+      expect(messages.some((m) => m['role'] === 'assistant' && m['content'] === '第一轮回答')).toBe(true)
+
+      // 真杀进程，再用同一个壳存储起新 Core；内存里的 sessions 已经没了
+      first.kill()
+
+      const second = makeClient(storage)
+      await second.request(Methods.initialize, INIT_PARAMS)
+      await second.request(Methods.providerConfigure, {
+        provider: 'openai-compatible',
+        baseUrl: model.url,
+        apiKey: 'sk-restore-test',
+        model: 'mock-coder',
+      })
+      const loaded = await second.request(Methods.sessionLoad, { sessionId })
+      expect(loaded['error']).toBeUndefined()
+      const result = loaded['result'] as Json
+      expect(result['sessionId']).toBe(sessionId)
+      expect(result['version']).toBeUndefined()
+      const restored = result['messages'] as Json[]
+      expect(restored.some((m) => m['role'] === 'user' && String(m['content']).includes('第一轮问题'))).toBe(true)
+      expect(restored.some((m) => m['role'] === 'assistant' && m['content'] === '第一轮回答')).toBe(true)
+
+      await second.request(Methods.sessionPrompt, { sessionId, text: '第二轮问题' })
+      await second.expectMessage(
+        (m) => m['params'] != null && (m['params'] as Json)['type'] === 'turnEnd',
+        '第二轮 turnEnd',
+      )
+      const body = JSON.parse(model.requests.at(-1)!.body) as {
+        messages: Array<{ role: string; content: string }>
+      }
+      const contents = body.messages.map((m) => m.content)
+      expect(contents.some((c) => c.includes('第一轮问题'))).toBe(true)
+      expect(contents).toContain('第一轮回答')
+      expect(contents.some((c) => c.includes('第二轮问题'))).toBe(true)
+    } finally {
+      await model.close()
+    }
+  })
+
+  it('session/load 对缺失/损坏存档明确报错，不偷偷新建空会话', async () => {
+    const storage = new Map<string, string>()
+    const c = makeClient(storage)
+    await c.request(Methods.initialize, INIT_PARAMS)
+
+    const missing = await c.request(Methods.sessionLoad, { sessionId: 'sess_1' })
+    expect((missing['error'] as Json)['code']).toBe(RpcErrorCodes.invalidParams)
+    expect(String((missing['error'] as Json)['message'])).toContain('没有可恢复的会话存档')
+
+    storage.set('session_sess_1', '{not-json')
+    const broken = await c.request(Methods.sessionLoad, { sessionId: 'sess_1' })
+    expect((broken['error'] as Json)['code']).toBe(RpcErrorCodes.invalidParams)
+    expect(String((broken['error'] as Json)['message'])).toContain('不是合法 JSON')
+
+    storage.set('session_sess_1', JSON.stringify({ version: 99, sessionId: 'sess_1' }))
+    const incompatible = await c.request(Methods.sessionLoad, { sessionId: 'sess_1' })
+    expect((incompatible['error'] as Json)['code']).toBe(RpcErrorCodes.invalidParams)
+    expect(String((incompatible['error'] as Json)['message'])).toContain('损坏或版本不兼容')
+
+    // 恢复失败后序号仍保持合法，新建会话不会复用被占用/损坏的 sess_1
+    const created = await c.request(Methods.sessionCreate, {})
+    expect((created['result'] as Json)['sessionId']).toBe('sess_2')
+  })
+
+  it('未声明 storage 能力的壳：不发存档请求，session/load 明确报 unsupportedOp', async () => {
+    const storage = new Map<string, string>()
+    const c = makeClient(storage)
+    const legacyCapabilities = { diffPreview: true, terminal: true, diagnostics: true }
+    await c.request(Methods.initialize, { ...INIT_PARAMS, capabilities: legacyCapabilities })
+
+    const created = await c.request(Methods.sessionCreate, {})
+    expect(created['result']).toBeDefined()
+    expect(storage.size).toBe(0)
+
+    const loaded = await c.request(Methods.sessionLoad, { sessionId: 'sess_2' })
+    expect((loaded['error'] as Json)['code']).toBe(RpcErrorCodes.unsupportedOp)
+    expect(String((loaded['error'] as Json)['message'])).toContain('未声明 storage 能力')
   })
 
   it('model/complete 流式补全：modelDelta 事件、文本结果与 usage', async () => {

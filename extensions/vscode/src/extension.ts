@@ -56,7 +56,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
   context.subscriptions.push(
     vscode.commands.registerCommand('vibecoding.open', () => {
-      ChatPanel.createOrShow(context.extensionUri, coreClient)
+      ChatPanel.createOrShow(context.extensionUri, coreClient, context.workspaceState)
     }),
     vscode.commands.registerCommand('vibecoding.showCoreLog', () => output?.show(true)),
     // 回滚入口：清单来自壳侧影子仓库（真 git），回滚本身也在壳里做

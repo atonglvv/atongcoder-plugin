@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { FrameDecoder, FrameError, encodeFrame, MAX_FRAME_BYTES } from './framing.js'
-import { EditorOp, ReadFileArgs, SearchFilesArgs, ToolSpec } from './index.js'
+import { EditorOp, ReadFileArgs, SearchFilesArgs, SessionArchive, SessionLoadParams, ToolSpec } from './index.js'
 
 describe('帧编解码', () => {
   it('单帧往返', () => {
@@ -87,5 +87,46 @@ describe('新增只读编辑器 op（M1 · 工具层）', () => {
     expect(
       ToolSpec.safeParse({ name: 'read_file', description: 'x', risk: 'harmless', params: {} }).success,
     ).toBe(false)
+  })
+})
+
+
+describe('会话恢复与壳存储协议', () => {
+  it('storage/read、storage/write 只允许安全 key', () => {
+    expect(EditorOp.safeParse({ op: 'storage/read', key: 'session_sess_1' }).success).toBe(true)
+    expect(EditorOp.safeParse({ op: 'storage/write', key: 'session_sess_1', content: '{}' }).success).toBe(true)
+    expect(EditorOp.safeParse({ op: 'storage/read', key: '../escape' }).success).toBe(false)
+    expect(EditorOp.safeParse({ op: 'storage/write', key: 'a/b', content: '' }).success).toBe(false)
+    expect(EditorOp.safeParse({ op: 'storage/read', key: '' }).success).toBe(false)
+  })
+
+  it('session/load 只接受 sess_<数字> 形状的 id', () => {
+    expect(SessionLoadParams.safeParse({ sessionId: 'sess_1' }).success).toBe(true)
+    expect(SessionLoadParams.safeParse({ sessionId: 'sess_42' }).success).toBe(true)
+    expect(SessionLoadParams.safeParse({ sessionId: 'session_1' }).success).toBe(false)
+    expect(SessionLoadParams.safeParse({ sessionId: 'sess_x' }).success).toBe(false)
+    expect(SessionLoadParams.safeParse({ sessionId: 'sess_0' }).success).toBe(false)
+    expect(SessionLoadParams.safeParse({ sessionId: 'sess_' + '9'.repeat(16) }).success).toBe(false)
+    expect(SessionLoadParams.safeParse({ sessionId: 'sess_' + '1'.repeat(200) }).success).toBe(false)
+  })
+
+  it('存档 version 只能是 1，消息工具调用字段是 camelCase', () => {
+    const base = {
+      version: 1,
+      sessionId: 'sess_1',
+      mode: 'act',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      messages: [
+        { role: 'user', content: '你好' },
+        { role: 'assistant', content: null, toolCalls: [{ id: 'call_1', name: 'read_file', arguments: '{}' }] },
+        { role: 'tool', content: '{}', toolCallId: 'call_1' },
+      ],
+      summary: '',
+      model: 'mock-coder',
+      provider: 'openai-compatible',
+    }
+    expect(SessionArchive.safeParse(base).success).toBe(true)
+    expect(SessionArchive.safeParse({ ...base, version: 2 }).success).toBe(false)
+    expect(SessionArchive.safeParse({ ...base, messages: [{ role: 'user', content: 1 }] }).success).toBe(false)
   })
 })

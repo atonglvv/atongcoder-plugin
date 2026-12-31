@@ -95,8 +95,10 @@ Gradle 跑不动时（沙箱/网络受限）：`scripts/check-kotlin.sh` 用 IDE
 | `session/cancel` | ✅ 真实中断（abort 网络流 → `turnEnd{stopReason:'cancelled'}`） |
 | `provider/list` `provider/configure` `provider/probe` | ✅ 已实现（密钥只在 Core 内存，不回显、不落盘） |
 | `checkpoint/list` `checkpoint/restore` | ✅ 已注册（校验参数；壳没声明 `checkpoint` 能力时回 `unsupportedOp`，不假装有） |
+| `session/load` | ✅ 已实现：按 `session_sess_N` 经壳 `storage/read` 恢复历史并继续对话；缺失/损坏/版本不符明确报错，不新建空会话；两端壳首次发消息会自动恢复上次会话 |
 | `request/editor`: `checkpoint/create` `checkpoint/settle` `checkpoint/list` `checkpoint/restore` | ✅ VS Code 与 JetBrains 壳（影子 git 仓库；JetBrains 快照覆盖未保存缓冲区，回滚写回 IDE、已打开文件进 undo 栈） |
-| `session/load` `permission/respond` `index/*` | ❌ 未注册 → `methodNotFound` |
+| `permission/respond` `index/status` | ❌ 未注册 → `methodNotFound` |
+| `request/editor`: `storage/read` `storage/write` | ✅ VS Code 与 JetBrains 壳（工作区隔离目录、临时文件 + 原子重命名） |
 | `request/editor`: VS Code `fs/read` `fs/write` `fs/stat` `fs/previewDiff` `open/show` | ✅ |
 | `request/editor`: JetBrains `fs/stat` `fs/read` | ✅ |
 | `request/editor`: JetBrains `fs/write` | ✅ `Document.setText` + `WriteCommandAction`（**进 undo 栈**），带 `baseVersion` 乐观锁、冲突不覆盖 |

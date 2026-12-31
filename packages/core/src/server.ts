@@ -20,8 +20,10 @@ import {
   ProviderConfigureParams,
   ProviderProbeParams,
   RpcErrorCodes,
+  SessionArchive,
   SessionCreateParams,
   SessionCreateResult,
+  SessionLoadParams,
   ToolInvokeParams,
   SUPPORTED_PROTOCOL_VERSIONS,
   PROTOCOL_VERSION,
@@ -31,6 +33,7 @@ import {
   type Event,
   type ModelCompleteResult,
   type ProviderConfigureResult,
+  type SessionLoadResult,
   type ProviderProbeResult,
   type ToolInvokeResult,
 } from '@vibecoding/protocol'
@@ -65,24 +68,13 @@ import {
 import { estimateCost, systemPrompt } from './prompt.js'
 import { RpcError, type Peer } from './rpc.js'
 import { TOOL_CATALOG, ToolLayer, type ToolOutcome } from './tools.js'
+import { archiveSession, restoreSession, sessionToLoadResult, type SessionRecord } from './session-archive.js'
 import { CORE_VERSION } from './version.js'
 
 /** 一轮里最多跑多少个「模型→工具」来回。超过就停：宁可少做事，也不能无限烧钱 */
 const MAX_TOOL_STEPS = 12
 /** 同名同参数的调用重复到这个次数就判定原地打转 */
 const LOOP_REPEAT_LIMIT = 3
-
-interface Session {
-  id: string
-  mode: 'plan' | 'act' | 'yolo'
-  createdAt: string
-  /** 会话内累积的对话历史；超预算时由 compaction.ts 压缩最老的完整轮次 */
-  messages: ChatMessage[]
-  /** 被压缩掉的更早对话的摘要（作为 system 消息随请求发送） */
-  summary: string
-  model: string
-  provider: string
-}
 
 interface InitState {
   clientName: 'vscode' | 'jetbrains'
@@ -94,12 +86,16 @@ interface InitState {
     diagnostics: boolean
     /** 壳是否实现了 checkpoint/*（决定写之前能不能建回滚点） */
     checkpoint: boolean
+    /** 壳是否实现了 storage/*（决定是否自动持久化会话存档） */
+    storage: boolean
   }
 }
 
 export class AgentServer {
   private readonly editor: EditorGateway
-  private readonly sessions = new Map<string, Session>()
+  private readonly sessions = new Map<string, SessionRecord>()
+  /** sessionId → 存档写入链：连续写入必须保序，否则旧快照可能覆盖新快照 */
+  private readonly persistChains = new Map<string, Promise<void>>()
   private init: InitState | undefined
   private sessionSeq = 0
   private turnSeq = 0
@@ -149,6 +145,8 @@ export class AgentServer {
         return this.sessionPrompt(rawParams)
       case Methods.sessionCancel:
         return this.sessionCancel(rawParams)
+      case Methods.sessionLoad:
+        return this.sessionLoad(rawParams)
       case Methods.providerList:
         return this.providers.list()
       case Methods.providerConfigure:
@@ -417,6 +415,7 @@ export class AgentServer {
         terminal: p.capabilities.terminal,
         diagnostics: p.capabilities.diagnostics,
         checkpoint: p.capabilities.checkpoint === true,
+        storage: p.capabilities.storage === true,
       },
     }
 
@@ -471,7 +470,7 @@ export class AgentServer {
     return this.init
   }
 
-  private sessionCreate(rawParams: unknown): SessionCreateResult {
+  private async sessionCreate(rawParams: unknown): Promise<SessionCreateResult> {
     this.requireInit()
     const parsed = SessionCreateParams.safeParse(rawParams ?? {})
     if (!parsed.success) {
@@ -489,7 +488,7 @@ export class AgentServer {
     // 但要在返回值里如实写 none，别假装已选好模型。
     const model = 'error' in resolved ? 'none' : resolved.model
     const provider = 'error' in resolved ? 'none' : resolved.provider
-    this.sessions.set(id, {
+    const session: SessionRecord = {
       id,
       mode: parsed.data.mode,
       createdAt: new Date().toISOString(),
@@ -497,8 +496,75 @@ export class AgentServer {
       summary: '',
       model,
       provider,
-    })
+    }
+    this.sessions.set(id, session)
+    if (this.requireInit().capabilities.storage === true) await this.persistSession(session)
     return { sessionId: id, model, provider }
+  }
+
+  /**
+   * session/load：先找内存，再找壳存储里的完整存档。
+   * 只有真正恢复出会话才返回成功；没有存档就明确报错，不偷偷新建空会话。
+   */
+  private async sessionLoad(rawParams: unknown): Promise<SessionLoadResult> {
+    this.requireInit()
+    const parsed = SessionLoadParams.safeParse(rawParams)
+    if (!parsed.success) {
+      throw new RpcError(RpcErrorCodes.invalidParams, 'session/load 参数不合法', {
+        issues: parsed.error.issues,
+      })
+    }
+    const id = parsed.data.sessionId
+    // 即使存档缺失/损坏，也不能把用户仍保存着的 id 再发给新会话覆盖掉
+    const seq = Number(id.slice('sess_'.length))
+    if (Number.isInteger(seq) && seq > this.sessionSeq) this.sessionSeq = seq
+    const live = this.sessions.get(id)
+    if (live) return sessionToLoadResult(live)
+    if (this.requireInit().capabilities.storage !== true) {
+      throw new RpcError(RpcErrorCodes.unsupportedOp, '当前 IDE 壳未声明 storage 能力，无法读取会话存档')
+    }
+
+    let stored
+    try {
+      stored = await this.editor.storageRead(`session_${id}`)
+    } catch (err) {
+      throw new RpcError(RpcErrorCodes.unsupportedOp, `当前 IDE 壳未能读取会话存档: ${(err as Error).message}`)
+    }
+    if (stored.content === null) {
+      throw new RpcError(RpcErrorCodes.invalidParams, `没有可恢复的会话存档: ${id}`)
+    }
+    let json: unknown
+    try {
+      json = JSON.parse(stored.content)
+    } catch {
+      throw new RpcError(RpcErrorCodes.invalidParams, `会话存档不是合法 JSON: ${id}`)
+    }
+    const archive = SessionArchive.safeParse(json)
+    if (!archive.success || archive.data.sessionId !== id) {
+      throw new RpcError(RpcErrorCodes.invalidParams, `会话存档损坏或版本不兼容: ${id}`)
+    }
+    const session = restoreSession(archive.data)
+    this.sessions.set(id, session)
+    return sessionToLoadResult(session)
+  }
+
+  /** 存档写入按会话串行；失败只记 stderr，不打断用户正在进行的对话。 */
+  private persistSession(session: SessionRecord): Promise<void> {
+    // 老壳/最小宿主没有声明 storage 时不发反向请求，避免会话创建被 60s 超时拖住
+    if (this.requireInit().capabilities.storage !== true) return Promise.resolve()
+    const archive = JSON.stringify(archiveSession(session))
+    const previous = this.persistChains.get(session.id) ?? Promise.resolve()
+    const next = previous
+      .catch(() => undefined)
+      .then(async () => {
+        const res = await this.editor.storageWrite(`session_${session.id}`, archive)
+        if (!res.ok) throw new Error('壳拒绝写入会话存档')
+      })
+      .catch((err) => {
+        process.stderr.write(`[core] 会话存档写入失败 ${session.id}: ${(err as Error).message}\n`)
+      })
+    this.persistChains.set(session.id, next)
+    return next
   }
 
   private sessionPrompt(rawParams: unknown): { turnId: string } {
@@ -535,7 +601,7 @@ export class AgentServer {
    */
   private async runTurn(
     turnId: string,
-    session: Session,
+    session: SessionRecord,
     text: string,
     context: ContextItem[],
     signal: AbortSignal,
@@ -587,6 +653,7 @@ export class AgentServer {
         references: built.stats.references,
       })
       session.messages.push({ role: 'user', content: built.message })
+      await this.persistSession(session)
 
       const permission = new PermissionEngine({
         workspaceRoots: this.requireInit().workspaceRoots,
@@ -674,6 +741,7 @@ export class AgentServer {
           }
           session.messages = compacted.messages
           session.summary = finalSummary
+          await this.persistSession(session)
           this.emit({
             type: 'compaction',
             turnId,
@@ -753,6 +821,7 @@ export class AgentServer {
         if (calls.size === 0) {
           // 模型没有要工具：这一轮就是最终回答
           session.messages.push({ role: 'assistant', content: assistant })
+          await this.persistSession(session)
           break
         }
 
@@ -768,6 +837,7 @@ export class AgentServer {
           content: assistant === '' ? null : assistant,
           tool_calls: toolCalls,
         })
+        await this.persistSession(session)
 
         for (const call of ordered) {
           const args = parseToolArgs(call.args)
@@ -889,6 +959,7 @@ export class AgentServer {
           })
         }
 
+        await this.persistSession(session)
         if (stopReason !== 'endTurn') break
       }
 
@@ -1106,7 +1177,9 @@ export class AgentServer {
     return { ok: true, model: resolved.model, latencyMs: Date.now() - started, reply }
   }
 
-  private shutdown(): { ok: true } {
+  private async shutdown(): Promise<{ ok: true }> {
+    // 退出前把排队中的会话存档写完，否则刚结束的对话重启后会消失
+    await Promise.all([...this.persistChains.values()])
     // 先回响应再退出，避免壳看到「连接断开但没收到 ack」
     const peer = this.peer
     setTimeout(() => {

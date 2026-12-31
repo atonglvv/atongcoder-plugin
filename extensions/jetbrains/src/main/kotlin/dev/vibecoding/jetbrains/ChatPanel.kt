@@ -1,6 +1,7 @@
 package dev.vibecoding.jetbrains
 
 import com.fasterxml.jackson.databind.ObjectMapper
+import com.intellij.ide.util.PropertiesComponent
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.Logger
@@ -22,6 +23,8 @@ import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.ConcurrentHashMap
+
+private const val SESSION_KEY = "vibecoding.sessionId"
 
 /**
  * 工具窗口入口。
@@ -129,11 +132,36 @@ class ChatPanelView(private val project: Project) : Disposable {
                 ProviderBootstrap.apply(connection) { line -> log.info(line) }?.let { why ->
                     pushStatus("error", why)
                 }
-                val created = connection.request(
-                    "session/create",
-                    mapper.createObjectNode().put("mode", "act"),
-                )
-                sessionId = created.path("sessionId").asText()
+                val props = PropertiesComponent.getInstance(project)
+                val saved = props.getValue(SESSION_KEY)?.takeIf { it.isNotBlank() }
+                var restored: com.fasterxml.jackson.databind.JsonNode? = null
+                if (saved != null) {
+                    try {
+                        val loaded = connection.request(
+                            "session/load",
+                            mapper.createObjectNode().put("sessionId", saved),
+                        )
+                        sessionId = loaded.path("sessionId").asText(saved)
+                        restored = loaded
+                    } catch (e: Exception) {
+                        // 只有“确实没有存档”才新建；存档损坏/读取失败必须让用户看到
+                        if ((e.message ?: "").contains("没有可恢复的会话存档")) {
+                            props.unsetValue(SESSION_KEY)
+                            pushStatus("info", "上次会话没有持久化存档，已新建会话")
+                        } else {
+                            throw e
+                        }
+                    }
+                }
+                if (sessionId == null) {
+                    val created = connection.request(
+                        "session/create",
+                        mapper.createObjectNode().put("mode", "act"),
+                    )
+                    sessionId = created.path("sessionId").asText()
+                    props.setValue(SESSION_KEY, sessionId)
+                }
+                restored?.get("messages")?.let { pushHistory(it) }
             }
 
             val context = try {
@@ -165,6 +193,12 @@ class ChatPanelView(private val project: Project) : Disposable {
             put("detail", detail)
         }
         execute("window.__vibecodingStatus(${payload.toString()});")
+    }
+
+    /** 把 Core 恢复出来的历史交给 Webview。 */
+    private fun pushHistory(messages: com.fasterxml.jackson.databind.JsonNode) {
+        if (!messages.isArray || messages.size() == 0) return
+        execute("window.__vibecodingHistory(${messages.toString()});")
     }
 
     private fun execute(js: String) {
@@ -321,7 +355,7 @@ class ChatPanelView(private val project: Project) : Disposable {
 </style>
 </head>
 <body>
-  <div id="log"><div class="status">已接入模型（OpenAI 兼容）。首次使用请在 Settings &gt; Tools &gt; Vibecoding 里填写 API Key。</div></div>
+  <div id="log"><div class="status" id="hint">已接入模型（OpenAI 兼容）。首次使用请在 Settings &gt; Tools &gt; Vibecoding 里填写 API Key。</div></div>
   <div id="composer">
     <textarea id="input" placeholder="描述你想让 Agent 做的事"></textarea>
     <button id="send">发送</button>
@@ -337,6 +371,25 @@ class ChatPanelView(private val project: Project) : Disposable {
     log.appendChild(d);
     log.scrollTop = log.scrollHeight;
   }
+
+  window.__vibecodingHistory = function (messages) {
+    var hint = document.getElementById('hint');
+    if (hint) hint.remove();
+    line('— 已恢复上次会话 —', 'status');
+    for (var i = 0; i < messages.length; i++) {
+      var m = messages[i];
+      if (m.role === 'user' && m.content) {
+        line('▸ 你：' + m.content);
+      } else if (m.role === 'assistant') {
+        if (m.content) line(m.content);
+        var calls = m.toolCalls || [];
+        for (var j = 0; j < calls.length; j++) line('· 调用工具 ' + calls[j].name, 'status');
+      } else if (m.role === 'tool' && m.content) {
+        var clipped = m.content.length > 300 ? m.content.slice(0, 300) + '…' : m.content;
+        line('· 工具结果：' + clipped, 'status');
+      }
+    }
+  };
 
   window.__vibecodingEvent = function (evt) {
     if (evt.type === 'text') line(evt.part);

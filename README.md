@@ -197,6 +197,7 @@ pnpm run probe dist/core/vibecoding-core-darwin-arm64
 | 跑命令（`run_terminal` + `terminal/run`） | ✅ Core 9 例 + e2e 1 例 + 两端壳 16/19 例逻辑测试；**真 IDE 未验证，无 TTY** | `packages/core/test/{tools,terminal-output}.test.ts`、`extensions/vscode/test/terminal.test.mjs`、`extensions/jetbrains/tools/TerminalCheck.kt` |
 | 诊断回灌（`get_diagnostics` + 写完自动补查） | ✅ Core 7 例 + 两端壳 12/11 例逻辑测试；**真 IDE 未验证** | `packages/core/test/tools.test.ts`、`extensions/vscode/test/diagnostics.test.mjs`、`extensions/jetbrains/tools/DiagnosticsCheck.kt` |
 | Core 二进制自检 | ✅ `--version` 正常，Mach-O arm64，133MB | `dist/core/vibecoding-core-darwin-arm64` |
+| 跨进程会话恢复 | ✅ Core e2e 跨进程 + VS Code 壳冒烟重启恢复；JetBrains 仅纯逻辑/编译 | `packages/core/test/e2e.test.ts`、`extensions/vscode/test/smoke.mjs`、`extensions/jetbrains/tools/SessionStorageCheck.kt` |
 | VS Code 壳全链路 | ✅ 无头冒烟通过，退出码 0，无孤儿进程 | `extensions/vscode/test/smoke.mjs` |
 | Core 零原生模块护栏 | ✅ 通过 | `pnpm plain:check` |
 | 五平台交叉编译 | ✅ 产物均能生成（含 linux-arm64，133–155MB/个） | `pnpm core:pack` |
@@ -239,6 +240,10 @@ pnpm run probe dist/core/vibecoding-core-darwin-arm64
    只在内存、不落盘，用户在 IDE 里手改文件不会自动刷新（只有 `write_file` 之后刷那一个文件）；
    只在几百个文件的规模上验证过，`maxFiles` 默认 400。
    另外 IDEA 侧 `fs/glob` 不读 `.gitignore`（靠硬编码跳过目录缓解）。
+
+8. **会话恢复仍有未验证边界**：Core 跨进程恢复（e2e）与 VS Code 壳重启恢复（无头冒烟）已通过；
+   JetBrains 侧只有 `SessionFiles` 的 5 项纯逻辑断言与全量编译，**没有在真 IDEA 中验证重启后的历史渲染与续聊**；
+   会话恢复测试均用本地假模型端点，真实外部模型端点未验证。
 
 ## 下一步（M1 收尾 → M2）
 

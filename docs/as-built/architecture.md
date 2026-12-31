@@ -47,11 +47,11 @@ Core 里**没有 fs、没有 child_process**（`plain:check` 强制）。它要�
 
 | 方向 | 方法 | 用途 |
 |---|---|---|
-| 壳 → Core | `initialize` `shutdown` `session/create` `session/prompt` `session/cancel` `provider/*` `index/build` `checkpoint/list` `checkpoint/restore` | 已实现 |
-| 壳 → Core | `session/load` `permission/respond` `index/status` | 协议已定义，Core 未注册（调用会得到 `methodNotFound`） |
+| 壳 → Core | `initialize` `shutdown` `session/create` `session/prompt` `session/cancel` `session/load` `provider/*` `index/build` `checkpoint/list` `checkpoint/restore` | 已实现（`session/load` 及自动持久化需壳声明 `storage: true`） |
+| 壳 → Core | `permission/respond` `index/status` | 协议已定义，Core 未注册（调用会得到 `methodNotFound`） |
 | 壳 → Core | `model/complete` `model/cancel` | 已实现：给 VS Code `LanguageModelChatProvider` 等壳侧入口做一次模型补全，可用 `modelDelta` 事件流式取文本；工具调用在 result 中返回，由壳执行 |
 | 壳 → Core | `tool/invoke` | 已实现：VS Code 原生 Chat 只读 `LanguageModelTool` 的独立调用入口；仅允许 6 个只读工具，写入/终端在 Core 侧以 `unsupportedOp` 拒绝 |
-| Core → 壳 | `request/editor` | 读写文件、跑终端、取诊断（唯一副作用出口） |
+| Core → 壳 | `request/editor` | 读写文件、跑终端、取诊断、读写会话存档（唯一副作用出口） |
 | Core → 壳 | `request/permission` | 审批（`destructive` 硬编码必问） |
 | Core → 壳 | `event`（通知，无 id，不需应答） | 流式文本、工具调用状态、错误、turn 结束、`modelDelta` 补全增量 |
 
@@ -76,7 +76,7 @@ Core 里**没有 fs、没有 child_process**（`plain:check` 强制）。它要�
 | 组件 | 有 | 明确没有 |
 |---|---|---|
 | `packages/protocol` | 帧编解码、zod schema、枚举、方法名、错误码 | 任何 I/O、任何业务逻辑（纯数据） |
-| `packages/core` | 帧收发、方法分发、会话记账、能力声明、编辑器网关、**provider 抽象与 OpenAI 兼容/Anthropic 原生流式客户端**、Agent 工具循环、上下文/压缩、L1 词法索引、checkpoint 转发、`model/complete`/`model/cancel` | 密钥持久化（无 fs 权限，刻意做不到）、工具执行、checkpoint 实际落盘 |
+| `packages/core` | 帧收发、方法分发、会话记账与存档、能力声明、编辑器网关、**provider 抽象与 OpenAI 兼容/Anthropic 原生流式客户端**、Agent 工具循环、上下文/压缩、L1 词法索引、checkpoint 转发、`model/complete`/`model/cancel` | 密钥持久化（无 fs 权限，刻意做不到）、工具执行、checkpoint/会话存档实际落盘 |
 | `extensions/vscode` | 按需启动 Core（懒启动且幂等）、握手、`fs/*` 与 `open/show` 实现、Webview 面板、冒烟测试、**从设置 + SecretStorage 取 provider 配置并下发**、**`LanguageModelChatProvider`（把 Core 模型暴露给 VS Code 原生 Chat）**、**6 个只读 `LanguageModelTool`（经 `tool/invoke` 调到工作区）** | Agent 逻辑（不放在壳里）、密钥落盘到设置文件（只进钥匙串）、写入/终端工具注册（写与执行仍走 VS Code 原生 Chat 自己的路径） |
 | `extensions/jetbrains` | JCEF 面板、启动 Core、握手、`fs/stat`、`fs/read`、`fs/write`（`WriteCommandAction` + `Document.setText`，进 undo 栈、乐观锁）、`fs/list`、`fs/search`、`fs/glob`、`terminal/run`、`diagnostics/get`、`request/permission` 原生审批框、`checkpoint/*`（影子 git 仓库，覆盖未保存缓冲区）、**设置页 + 钥匙串 + provider 配置下发** | `fs/previewDiff`、`open/show`；二进制文件不直接回滚 |
 
@@ -129,7 +129,7 @@ JetBrains 的写入与回滚都走 IDE API：写入和回滚已打开文件用 `
 ## 8. 当前不存在的部分（避免误以为有）
 
 - **索引只有 L1 词法层**：`index/build` 已注册，`find_symbol`/`file_outline` 走 `CodeIndex`（内存、不落盘、无向量）；`index/status` 仍未注册，L2 语义检索未做
-- **`session/load` / `permission/respond` 未注册**：跨进程恢复会话与外部应答审批仍未接
+- **`permission/respond` 未注册**：外部应答审批仍未接；`session/load` 已由 Core 与两端壳接入（存档经壳 `storage/*` 落盘）
 - **JetBrains 写、终端、回滚点已实现但未人工点过**：`fs/write`、`terminal/run`、`checkpoint/*` 都有实现与断言，回滚点另经隔离 IDEA 自动链路验证；审批弹窗、终端和回滚菜单尚未在真 IDE 里人工操作
 - **MCP 只有 server，没有 client**：独立包 `packages/mcp` 让外部 MCP 客户端读写工作区；Core 不会消费外部 MCP 工具
 - **MCP server 未提供终端**：MCP 链路没有人类审批通道，按 fail-closed 不暴露 `run_terminal`

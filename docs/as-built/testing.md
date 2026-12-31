@@ -18,7 +18,7 @@ pnpm verify          # = typecheck + build + plain:check + 所有测试 + VS Cod
 | 1 | `pnpm typecheck` | 全仓 `tsc --noEmit`，严格模式 |
 | 2 | `pnpm build` | protocol → core → mcp → vscode 依次构建（**顺序不能反**） |
 | 3 | `pnpm plain:check` | Core 零原生模块护栏 |
-| 4 | `pnpm -r test` | protocol 37 项 + core 199 项 + MCP 9 项 + VS Code 壳 66 项 |
+| 4 | `pnpm -r test` | protocol 40 项 + core 202 项 + MCP 9 项 + VS Code 壳 66 项 |
 | 5 | `pnpm smoke` | VS Code 无头冒烟（真实起进程） |
 
 > 第 2 步的顺序是踩过的坑：`core` 依赖 `protocol/dist`，
@@ -168,6 +168,7 @@ diff 预览、审批策略抽成不碰 IDE API 的 `WritePlan` / `ApprovalPolicy
 | 真实 Cursor / Claude Code 客户端接入 | 官方 SDK Client 已验证协议，但各客户端自己的配置 UI / 会话行为没有手工验证 | 真机安装客户端后按 README 配置并调用 |
 | 真实 VS Code Chat 界面工具回灌 | Provider 与 `LanguageModelTool` 分别验证通过，但 Chat Agent 是否在真实 UI 里自动调用并回灌未验证 | 在带 Chat Agent 的 VS Code 中按 README 手测 |
 | 权限审批与回滚的人工真机手测 | JetBrains 审批弹窗未人工点过；回滚菜单/命令未人工点过（回滚底层已由隔离 IDEA 自动脚本验证） | M1 收尾（见 [ADR-0003](../adr/0003-permission-and-rollback-are-m1-gate.md)） |
+| 会话恢复的壳侧真机手测 | Core 跨进程恢复与 VS Code 壳重启恢复已有自动化覆盖；JetBrains 仅覆盖存档纯逻辑与编译，**未在真 IDEA 验证重启恢复和历史渲染**；真实外部模型端点未验证 | 在真 IDE 用例：发消息 → 关 IDE/重启 → 重开面板确认历史与续聊；再补真实模型往返 |
 
 ### 5.4 帧契约：TS 与 Kotlin 跑同一批字节（2026-12-29）
 

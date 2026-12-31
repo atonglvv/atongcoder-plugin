@@ -43,7 +43,7 @@ Content-Length: <字节数>\r\n
 | `session/create` | 壳 → Core | ✅ 已实现 |
 | `session/prompt` | 壳 → Core | ✅ 已实现：真实调用 OpenAI 兼容 `/chat/completions`，流式推 `text`/`reasoning`/`tokenUsage`/`turnEnd`（含工具调用与 Agent 循环：模型 → 工具 → 回灌，最多 12 步）；`context` 项与 `@文件`/`@文件夹/` 由 Core 的上下文构建器按模型窗口统一裁剪，并推 `context` 事件 |
 | `session/cancel` | 壳 → Core | ✅ 已实现：带 `turnId` 只中断该轮，不带则中断全部在跑的轮次；**真断网络流**（abort → `turnEnd{stopReason:'cancelled'}`） |
-| `session/load` | 壳 → Core | ❌ 未注册 → `methodNotFound` |
+| `session/load` | 壳 → Core | ✅ 已实现（壳声明 `storage: true` 才读写存档；未声明时明确 `unsupportedOp`）：按 `sessionId` 从壳 `storage/read` 读 `SessionArchive v1` 恢复历史并继续对话；缺失/损坏/版本不符明确报错，不静默新建空会话 |
 | `permission/respond` | 壳 → Core | ❌ 未注册 |
 | `provider/list` | 壳 → Core | ✅ 已实现（列出 6 个提供方，未配置的 `hasApiKey=false`） |
 | `provider/configure` | 壳 → Core | ✅ 已实现（下发 baseUrl/model/apiKey/summaryModel/planModel，**密钥只存内存、不落盘**；summaryModel 仅摘要路由，planModel 仅 plan 模式会话默认路由） |
@@ -74,7 +74,7 @@ InitializeParams {
     platform: Platform              // Remote-SSH 下必须是"远端"平台
     workspaceRoots: string[]        // 至少 1 个
   }
-  capabilities: { diffPreview, terminal, diagnostics, psiAwareEdit? }
+  capabilities: { diffPreview, terminal, diagnostics, psiAwareEdit?, checkpoint?, storage? }
 }
 ```
 
@@ -102,7 +102,18 @@ PromptParams { sessionId, ... }
 PromptResult { turnId }        // 正文走 event 流，不走 result
 
 CancelParams { sessionId, turnId? }
+
+SessionLoadParams { sessionId: 'sess_<N>' }
+SessionLoadResult { sessionId, mode, createdAt, messages, summary, model, provider }
+SessionArchive = SessionLoadResult & { version: 1 }   // 壳侧持久化的存档体
 ```
+
+`session/load` 的 `sessionId` 必须匹配 `/^sess_[1-9][0-9]{0,14}$/`。只有初始化时声明 `capabilities.storage: true` 的壳才会收到
+`storage/*` 反向请求并启用自动持久化；未声明的老壳不会因存档请求被拖慢。Core 每次会话变更会按会话串行写入
+`session_${sessionId}`（经 `storage/write`）；缺失存档、损坏存档、版本不符都返回错误，壳只在
+明确“没有存档”时清理旧 id 并新建会话，损坏/读取错误不换新会话。`SessionMessage` 用 camelCase
+`toolCalls`/`toolCallId`，模型请求历史仍用 OpenAI 的 snake_case。存档由壳放在工作区哈希隔离目录中，
+避免不同项目的同名 `sess_1` 互相覆盖。
 
 注意 `PromptResult` 只回一个 `turnId`：正文全部通过 `event` 通知流回来。
 原因是大模型输出是持续流，等整轮结束再返回会让用户盯着空屏十几秒。
@@ -133,6 +144,8 @@ CancelParams { sessionId, turnId? }
 | `terminal/run` | `command`, `cwd`, `timeoutMs=120000`, `maxOutputBytes=65536` | `TerminalResult{exitCode, stdout, stderr, truncated, timedOut, interactiveDetected}` |
 | `diagnostics/get` | `paths[]`（**必填**，1–50 个，相对工作区） | `DiagnosticsResult{items[], truncated, analyzed}`：`items[].path/line/column`（1-based）、`severity: error\|warning\|info\|hint`、`message`、`source?`、`code?` |
 | `open/show` | `path`, `line?` | 打开某文件某行 |
+| `storage/read` | `key` | `StorageReadResult{content: string \| null}`；缺失返回 `content: null` |
+| `storage/write` | `key`, `content` | `StorageWriteResult{ok: boolean}`；两端壳按工作区隔离目录、临时文件 + 原子重命名落盘 |
 
 `terminal/run` 的语义要点：`stdin` 立即关闭（子进程**没有 TTY**，交互式程序只能读到 EOF 或挂到超时）；
 `exitCode` 为 `null` 表示被信号杀死/超时终止后拿不到退出码（**绝不编造 0**）；
@@ -160,6 +173,7 @@ CancelParams { sessionId, turnId? }
 | `terminal/run` | ✅ `spawn('/bin/sh' 或 cmd.exe /d /s /c)`，`stdio: ['ignore','pipe','pipe']`，`close` 收尾；单流上限 `maxOutputBytes*4`；SIGTERM → 2s → SIGKILL；cwd 越界拒绝；仅纯逻辑单测（`test/terminal.test.mjs` 16 例） | ✅ `ProcessBuilder` + 两个 daemon 读线程 + `BoundedSink`（同上限）；`destroy()` → 2s → `destroyForcibly()`；stdin 立刻 close；`Terminal.resolveCwd` 拒越界/不存在目录；仅编译 + `TerminalCheck` 19 项断言 |
 | `diagnostics/get` | ✅ `languages.getDiagnostics`（先 `openTextDocument` 触发分析，再最多 3×150ms 轮询；打不开的文件跳过且不计入 `analyzed`） | ✅ `DaemonCodeAnalyzerImpl.getHighlights`（读不到高亮时**最多** `restart(vf)` 一次再读，不 sleep；未分析到的文件写日志，不假装 0 问题） |
 | `checkpoint/*` | ✅ 影子 git 仓库；快照覆盖未保存缓冲区，merge 冲突保护/hard，二进制文件报告冲突 | ✅ 影子仓库在 IDE 系统目录；快照用未保存缓冲区覆盖 index，回滚已打开文件走 `Document.setText`（进 undo 栈），未打开文件走 VFS，二进制文件不直接恢复 |
+| `storage/read` `storage/write` | ✅ `globalStorage/sessions/<工作区哈希>/<key>.json`，临时文件 + 原子重命名 | ✅ IDE 系统目录 `vibecoding/sessions/<工作区哈希>/<key>.json`，临时文件 + 原子重命名；纯逻辑由 `SessionStorageCheck` 5 项校验 |
 
 JetBrains 侧的写**只能**经 `WriteCommandAction` + `Document` 完成：直接 `File.writeText`
 会绕开 undo 栈，用户按 Ctrl+Z 撤不回来。写完之后文件在 IDEA 里是"未保存的脏缓冲区"，

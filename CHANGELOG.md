@@ -7,6 +7,25 @@
 
 ## [Unreleased]
 
+### 新增（跨进程会话恢复）
+
+- 协议新增 `session/load`（`SessionLoadParams` / `SessionLoadResult`）与 `SessionArchive v1`，
+  `request/editor` 新增 `storage/read` / `storage/write`，让 Core 通过壳读写会话存档而不直接碰文件系统
+- Core 新增 `session-archive.ts`：每次会话创建、用户消息、压缩、助手回复与工具轮后按会话串行落盘；
+  `session/load` 可恢复历史并继续对话；缺失/损坏/版本不兼容存档都明确报错，不静默新建空会话；
+  即使加载失败也会保留该 `sess_N` 序号，避免新会话覆盖用户仍保存的存档
+- 两端壳接入持久化并声明 `capabilities.storage: true`：VS Code 用 `workspaceState` 记录会话 id、`globalStorage/sessions/<工作区哈希>/` 存存档；
+  JetBrains 用 `PropertiesComponent` 记录会话 id、IDE 系统目录 `vibecoding/sessions/<工作区哈希>/` 存存档；
+  均使用临时文件 + 原子重命名，并按工作区隔离不同项目的 `sess_1`
+- 壳声明 `capabilities.storage: true` 后才启用手动/自动存档；未声明的老壳或最小宿主不会收到存档反向请求
+- 壳首次发消息时自动尝试恢复上次会话并把历史回显到面板；只有明确“没有存档”才新建，
+  损坏或读取失败直接显示错误并保留会话 id
+- 测试：protocol 40、Core 202（新增跨进程恢复、缺失/损坏/版本错误、id 不复用与未声明 storage 能力断言）、
+  VS Code 冒烟新增“关面板重启 Core 后恢复同一会话与历史”；JetBrains 新增 `SessionStorageCheck.kt` 5 项
+  纯逻辑断言并接入 `pnpm check:jb`
+- **验证边界**：Core 跨进程恢复与 VS Code 壳重启恢复已由测试覆盖；JetBrains 侧仅覆盖存档纯逻辑与全量编译，
+  **尚未在真 IDEA 中人工验证重启恢复与历史渲染**；真实外部模型端点未验证
+
 ### 新增（JetBrains Checkpoint & Rollback，补齐 M1 回滚点）
 
 - JetBrains 壳新增回滚点：`CheckpointStore.kt` 镜像 VS Code 的影子 git 仓库语义
