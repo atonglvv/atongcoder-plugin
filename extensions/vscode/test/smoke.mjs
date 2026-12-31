@@ -117,12 +117,39 @@ const written = []
 const posted = [] // 发给 webview 的消息
 const outputs = [] // 输出通道里的日志
 const commands = new Map()
+const lmProviders = new Map()
 let webviewMessageHandler = null
 
 // ── vscode API stub（只覆盖扩展实际用到的表面）────────────
 const vscodeStub = {
   version: '1.116.0',
   ViewColumn: { One: 1 },
+  LanguageModelTextPart: class {
+    constructor(value) {
+      this.value = value
+    }
+  },
+  LanguageModelToolCallPart: class {
+    constructor(callId, name, input) {
+      this.callId = callId
+      this.name = name
+      this.input = input
+    }
+  },
+  LanguageModelToolResultPart: class {
+    constructor(callId, content) {
+      this.callId = callId
+      this.content = Array.isArray(content) ? content : [content]
+    }
+  },
+  LanguageModelChatMessageRole: { User: 1, Assistant: 2 },
+  LanguageModelChatToolMode: { Auto: 1, Required: 2 },
+  lm: {
+    registerLanguageModelChatProvider: (vendor, provider) => {
+      lmProviders.set(vendor, provider)
+      return { dispose() {} }
+    },
+  },
   FileType: { File: 1, Directory: 2 },
   TextEditorRevealType: { InCenter: 1 },
   Uri: {
@@ -489,6 +516,38 @@ const denyStatuses = posted
 if (!denyStatuses.includes('denied')) fail(`拒绝轮没有 denied 状态：${denyStatuses.join(' → ')}`)
 if (denyStatuses.includes('running')) fail('拒绝之后还在执行，权限闸门形同虚设')
 console.log(`✓ 用户拒绝后零落盘，状态机：${denyStatuses.join(' → ')}`)
+
+// ── 第六轮：VS Code LanguageModelChatProvider 接入（真 Core、真假 SSE）──────────
+const lm = lmProviders.get('vibecoding')
+if (!lm) fail('未注册 vibecoding 的 LanguageModelChatProvider')
+const lmToken = {
+  isCancellationRequested: false,
+  onCancellationRequested: () => ({ dispose() {} }),
+}
+const lmModels = await lm.provideLanguageModelChatInformation({ silent: true }, lmToken)
+if (!Array.isArray(lmModels) || lmModels.length === 0) fail('LM Provider 没列出已配置模型')
+const lmModel = lmModels.find((m) => m.id.includes('smoke-model'))
+if (!lmModel) fail(`LM Provider 模型列表缺少 smoke-model：${lmModels.map((m) => m.id).join(', ')}`)
+const lmParts = []
+await lm.provideLanguageModelChatResponse(
+  lmModel,
+  [
+    {
+      role: vscodeStub.LanguageModelChatMessageRole.User,
+      content: [new vscodeStub.LanguageModelTextPart('M0 冒烟')],
+    },
+  ],
+  {},
+  { report: (part) => lmParts.push(part) },
+  lmToken,
+)
+const lmText = lmParts
+  .filter((p) => p instanceof vscodeStub.LanguageModelTextPart)
+  .map((p) => p.value)
+  .join('')
+if (lmText !== '反向调用链路可用') fail(`LM Provider 文本不对：${JSON.stringify(lmText)}`)
+if (await lm.provideTokenCount(lmModel, 'abcdefgh') !== 2) fail('LM Provider token 估算不对')
+console.log('✓ VS Code LM Provider：列模型 → 经 Core 流式补全 → progress 文本增量')
 
 // 收尸：必须能干净退出，不留孤儿进程，临时工作区也不留在磁盘上
 for (const dir of [WS_ROOT, STORAGE_DIR]) {

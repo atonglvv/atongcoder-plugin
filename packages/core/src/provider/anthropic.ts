@@ -103,7 +103,12 @@ export function toAnthropicRequest(opts: StreamOptions): Record<string, unknown>
       description: t.function.description,
       input_schema: t.function.parameters,
     }))
-    body.tool_choice = opts.toolChoice === 'none' ? { type: 'none' } : { type: 'auto' }
+    body.tool_choice =
+      opts.toolChoice === 'none'
+        ? { type: 'none' }
+        : opts.toolChoice === 'required'
+          ? { type: 'any' }
+          : { type: 'auto' }
   }
   return body
 }

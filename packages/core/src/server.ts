@@ -14,6 +14,8 @@ import {
   InitializeParams,
   InitializeResult,
   Methods,
+  ModelCancelParams,
+  ModelCompleteParams,
   PromptParams,
   ProviderConfigureParams,
   ProviderProbeParams,
@@ -26,6 +28,7 @@ import {
   type CheckpointRestoreResult,
   type ContextItem,
   type Event,
+  type ModelCompleteResult,
   type ProviderConfigureResult,
   type ProviderProbeResult,
 } from '@vibecoding/protocol'
@@ -101,6 +104,8 @@ export class AgentServer {
   private readonly providers = new ProviderRegistry()
   /** turnId → 取消句柄。取消必须真能中断网络流，不能只是打个标记 */
   private readonly inflight = new Map<string, AbortController>()
+  /** completionId → 取消句柄（无会话的单次补全） */
+  private readonly completions = new Map<string, AbortController>()
 
   /** L1 代码索引：懒建，一次进程一份（窗口/工作区变化需要重建时走 index/build） */
   private readonly index: CodeIndex
@@ -154,6 +159,10 @@ export class AgentServer {
         return this.checkpointRestore(rawParams)
       case Methods.indexBuild:
         return this.indexBuild(rawParams)
+      case Methods.modelComplete:
+        return this.modelComplete(rawParams)
+      case Methods.modelCancel:
+        return this.modelCancel(rawParams)
       case Methods.shutdown:
         return this.shutdown()
       default:
@@ -185,6 +194,127 @@ export class AgentServer {
       throw new RpcError(RpcErrorCodes.unsupportedOp, '当前 IDE 壳未实现 checkpoint，无法回滚')
     }
     return await this.editor.checkpointRestore(params.data.checkpointId, params.data.strategy)
+  }
+
+  // ── 单次模型补全（VS Code LanguageModelChatProvider 用）──────
+  //
+  // 这条路径刻意不建会话、不跑工具循环、不触发权限：调用方（VS Code 原生 Chat）
+  // 自己负责工具执行与用户审批；Core 只负责把消息发给已配置的 provider 并把
+  // 流式文本/工具调用原样返回。这样不会绕开 Agent 主路径的权限模型。
+
+  private async modelComplete(rawParams: unknown): Promise<ModelCompleteResult> {
+    this.requireInit()
+    const parsed = ModelCompleteParams.safeParse(rawParams)
+    if (!parsed.success) {
+      throw new RpcError(RpcErrorCodes.invalidParams, 'model/complete 参数不合法', {
+        issues: parsed.error.issues,
+      })
+    }
+    const params = parsed.data
+    const resolved = this.providers.resolve(params.model)
+    if ('error' in resolved) {
+      throw new RpcError(RpcErrorCodes.invalidParams, resolved.error, { hint: resolved.hint })
+    }
+
+    const messages: ChatMessage[] = params.messages.map((m) => {
+      const base: ChatMessage = { role: m.role, content: m.content }
+      if (m.toolCalls && m.toolCalls.length > 0) {
+        base.tool_calls = m.toolCalls.map((c) => ({
+          id: c.id,
+          type: 'function',
+          function: { name: c.name, arguments: c.arguments },
+        }))
+      }
+      if (m.toolCallId !== undefined) base.tool_call_id = m.toolCallId
+      return base
+    })
+    const tools: ToolDef[] | undefined = params.tools?.map((t) => ({
+      type: 'function',
+      function: {
+        name: t.name,
+        description: t.description,
+        parameters: t.inputSchema,
+      },
+    }))
+
+    const controller = new AbortController()
+    this.completions.set(params.completionId, controller)
+    let text = ''
+    let finishReason: string | null = null
+    let usage = { input: 0, output: 0, cacheRead: 0 }
+    const calls = new Map<number, { id: string; name: string; args: string }>()
+    try {
+      const options = {
+        baseUrl: resolved.baseUrl,
+        apiKey: resolved.apiKey,
+        model: resolved.model,
+        messages,
+        signal: controller.signal,
+        maxTokens: params.maxTokens ?? resolved.caps.maxOutput,
+        ...(tools && tools.length > 0 ? { tools } : {}),
+        ...(params.toolChoice ? { toolChoice: params.toolChoice } : {}),
+      }
+      const stream =
+        resolved.provider === 'anthropic' ? streamAnthropicChat(options) : streamChat(options)
+      for await (const chunk of stream) {
+        if (chunk.text) {
+          text += chunk.text
+          this.emit({ type: 'modelDelta', completionId: params.completionId, text: chunk.text })
+        }
+        if (chunk.toolCalls) {
+          for (const delta of chunk.toolCalls) accumulateCall(calls, delta)
+        }
+        if (chunk.usage) {
+          usage = {
+            input: chunk.usage.input,
+            output: chunk.usage.output,
+            cacheRead: chunk.usage.cacheRead,
+          }
+        }
+        if (chunk.finishReason) finishReason = chunk.finishReason
+      }
+    } catch (err) {
+      if (controller.signal.aborted) {
+        throw new RpcError(RpcErrorCodes.timeout, '模型补全已取消')
+      }
+      if (err instanceof ProviderError) {
+        throw new RpcError(RpcErrorCodes.internalError, err.message, {
+          code: err.code,
+          hint: err.hint,
+        })
+      }
+      throw err
+    } finally {
+      this.completions.delete(params.completionId)
+    }
+
+    return {
+      model: resolved.model,
+      provider: resolved.provider,
+      text,
+      toolCalls: [...calls.entries()]
+        .sort((a, b) => a[0] - b[0])
+        .map(([, c], i) => ({
+          id: c.id || `call_${i + 1}`,
+          name: c.name,
+          arguments: c.args,
+        })),
+      finishReason,
+      usage,
+    }
+  }
+
+  private modelCancel(rawParams: unknown): boolean {
+    const parsed = ModelCancelParams.safeParse(rawParams)
+    if (!parsed.success) {
+      throw new RpcError(RpcErrorCodes.invalidParams, 'model/cancel 参数不合法', {
+        issues: parsed.error.issues,
+      })
+    }
+    const controller = this.completions.get(parsed.data.completionId)
+    if (!controller) return false
+    controller.abort()
+    return true
   }
 
   // ── 代码索引（L1 · 词法符号 + BM25，不是向量检索）────────

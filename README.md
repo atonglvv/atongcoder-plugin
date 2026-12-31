@@ -4,7 +4,7 @@
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-当前状态：**M0 骨架完成**（协议 + Core + 两个壳的最小可运行版本，模型尚未接入）。
+当前状态：**M1 可用 + M2 部分完成**（协议、Core、两个壳、Agent 工具循环、回滚点、L1 索引、多提供方接入均已落地；MCP server 与 VS Code 原生 Chat Provider 已接入但未在真实客户端手工验证；真模型效果无数据）。
 
 设计文档、路线图、风险清单、架构决策记录都在 [`docs/`](docs/README.md)，本文件只讲**怎么跑起来**。
 
@@ -46,7 +46,8 @@
 ```
 packages/protocol/    协议：zod schema + Content-Length 帧格式（两端唯一契约）
 packages/core/        Core：stdio JSON-RPC 服务端 + 会话 + 工具编排
-extensions/vscode/    VS Code 壳：Webview 面板 + Core 客户端 + editor 能力实现
+packages/mcp/         独立 MCP server：stdio 暴露工作区读写工具（默认只读）
+extensions/vscode/    VS Code 壳：Webview 面板 + Core 客户端 + editor 能力实现 + LanguageModelChatProvider
 extensions/jetbrains/ JetBrains 壳：JCEF 面板 + Kotlin 版 Core 客户端
 dist/core/            Core 编译产物（每平台 133–155MB，不进 git）
 ```
@@ -63,12 +64,31 @@ pnpm verify          # 全量：类型检查 + 构建 + 护栏 + 测试 + 冒烟
 分步：
 
 ```bash
-pnpm build                    # protocol → core → vscode 扩展
+pnpm build                    # protocol → core → mcp → vscode 扩展
 pnpm test                     # 先构建再跑测试（Core 是子进程测试，需要 dist）
 pnpm plain:check              # 确认 Core 仍然是纯 JS、零副作用
 pnpm core:pack                # 交叉编译四平台二进制到 dist/core/
 pnpm smoke                    # 无头驱动 VS Code 扩展跑完整链路
 ```
+
+### MCP server（外部 Agent 接入）
+
+```bash
+pnpm build
+node packages/mcp/dist/index.js --workspace /path/to/workspace            # 默认只读
+node packages/mcp/dist/index.js --workspace /path/to/workspace --allow-write
+```
+
+MCP 客户端配置里用 `command: "node"`、`args: ["<仓库绝对路径>/packages/mcp/dist/index.js", "--workspace", "<工作区绝对路径>"]`。
+默认只读工具：`read_file` / `list_dir` / `search_files`；`--allow-write` 才暴露 `write_file`，
+覆写已存在文件必须带 `read_file` 返回的 `baseVersion` 乐观锁。**不提供终端执行**（MCP 没有审批通道，
+按 fail-closed 不暴露），也不读取 IDE 未保存 buffer。**尚未在真实 MCP 客户端（Cursor/Claude Code 等）里手工验证。**
+
+### VS Code 原生 Chat 模型接入
+
+在面板里配置好 provider 后，VS Code Chat 的模型选择器会出现 `Vibecoding` 下的模型（`contributes.languageModelChatProviders`，
+`vendor: vibecoding`），文本增量经 Core 的 `model/complete` + `modelDelta` 流式回传，模型发起的工具调用交回 VS Code 执行。
+**尚未在真实 VS Code Chat 中手工验证；`LanguageModelTool` 自定义工具注册未实现。**
 
 ### 在 VS Code 里手测
 

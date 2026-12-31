@@ -7,6 +7,21 @@
 
 ## [Unreleased]
 
+### 新增（MCP server / VS Code LanguageModelChatProvider 接入）
+
+- 新增独立包 `packages/mcp`：`vibecoding-mcp --workspace <dir> [--allow-write]`，基于 stdio
+  换行分隔 JSON-RPC 的 MCP server；默认只读工具 `read_file`/`list_dir`/`search_files`，
+  `--allow-write` 才暴露 `write_file`（已存在文件必须带 `read_file` 返回的 `baseVersion`
+  乐观锁）；所有路径限制在工作区内并检查符号链接逃逸；不提供终端（无审批通道 → fail closed）
+- 协议新增 `model/complete`、`model/cancel` 方法与 `event.type='modelDelta'`；Core 复用现有
+  provider 层完成流式补全、工具调用分片拼接与取消，消息支持 system/user/assistant/tool 历史
+- VS Code 壳新增 `LanguageModelChatProvider`（`vendor: vibecoding`）及
+  `languageModelChatProviders` 贡献点：把已配置且可用的模型暴露给 VS Code 原生 Chat，
+  文本增量经 `modelDelta` 转发到 `progress`，工具调用通过 `LanguageModelToolCallPart`
+  交回 VS Code 执行；旧版 VS Code 无该 API 时跳过注册、不影响主面板
+- 验证：protocol 37、core 196（e2e 33，新增 3 项 `model/*` 真实子进程测试）、MCP 7、VS Code 66；VS Code 冒烟新增一轮 LM Provider 列模型 → 经 Core 流式补全 → `progress` 文本增量；
+  **MCP server 未在真实 MCP 客户端中手工验证；VS Code LM Provider 未在真实 VS Code Chat
+  中手工验证；未实现 `LanguageModelTool` 自定义工具注册**
 ### 新增（M2 · 小上下文降级与模型路由）
 
 - `provider/configure` 新增可选 `summaryModel`（省略保持不变、空字符串清除），`provider/list` 返回

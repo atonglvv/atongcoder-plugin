@@ -86,7 +86,7 @@ export interface StreamOptions {
   temperature?: number
   /** 非空时请求带上 tools；模型可能返回 tool_calls 而不是正文 */
   tools?: ToolDef[]
-  toolChoice?: 'auto' | 'none'
+  toolChoice?: 'auto' | 'none' | 'required'
   /** 让服务端在最后一个块里带 usage；DeepSeek/OpenAI 都支持，不支持的端点会忽略 */
   includeUsage?: boolean
 }

@@ -10,7 +10,8 @@
 vibecoding/
 ├── packages/
 │   ├── protocol/          ← 协议包（唯一事实来源）：帧编解码 + zod schema
-│   └── core/              ← Core：JSON-RPC 服务端 + 分发 + 编辑器网关 + 打包
+│   ├── core/              ← Core：JSON-RPC 服务端 + 分发 + 编辑器网关 + 打包
+│   └── mcp/               ← 独立 MCP server（stdio，直接读写工作区）
 ├── extensions/
 │   ├── vscode/            ← VS Code 扩展（TypeScript，esbuild 打包）
 │   └── jetbrains/         ← IDEA 插件（Kotlin + Gradle + JCEF）
@@ -52,16 +53,25 @@ vibecoding/
 | `test/e2e.test.ts` | — | 27 项端到端测试（真实 spawn 子进程 + 真 SSE + 假壳） |
 | `test/index.test.ts` | 320 | 23 项索引单测（切分/BM25/切块/增量刷新/截断/进度） |
 
+### packages/mcp（独立 MCP server）
+
+| 文件 | 行数 | 干什么 |
+|---|---|---|
+| `src/server.ts` | — | MCP JSON-RPC 处理器：initialize / tools/list / tools/call / ping；read_file、list_dir、search_files（默认只读），`--allow-write` 时加 write_file（baseVersion 乐观锁）；工作区路径与符号链接逃逸检查 |
+| `src/index.ts` | — | stdio 入口：换行分隔 JSON-RPC，日志只进 stderr；`--workspace`、`--allow-write`、`--version` |
+| `test/mcp.test.mjs` | 7 | 初始化/工具列表/读写工具/路径越界/符号链接/乐观锁/错误处理 |
+
 ### extensions/vscode（约 930 行）
 
 | 文件 | 行数 | 干什么 |
 |---|---|---|
-| `src/extension.ts` | 49 | 激活入口：注册 `vibecoding.open`、`vibecoding.showCoreLog` 命令 |
+| `src/extension.ts` | 49 | 激活入口：注册命令、`LanguageModelChatProvider`（`vendor: vibecoding`） |
 | `src/coreClient.ts` | 875 | 起子进程、握手、请求/响应配对、**实现 `request/editor` 的 `fs/*` / `diagnostics/get` / `terminal/run` / `checkpoint/*` / `open/show`**、`fs/write` 乐观锁 |
 | `src/terminal.ts` | 330 | `terminal/run` 的纯逻辑（不 import vscode）：`buildSpawn`（posix / win32 `cmd /d /s /c`）、有界累积、超时 SIGTERM→2s→SIGKILL、交互式启发式 |
 | `src/fileOps.ts` | 190 | 列目录 / 检索 / `fs/glob` 的纯逻辑（注入 `findFiles` 以便纯 node 单测） |
 | `src/context.ts` | — | 上下文采集纯逻辑：活动编辑器选区 / 当前文件 / 诊断（error/warning ≤20 条；>200k 字符的巨文件不传） |
 | `src/chatPanel.ts` | — | Webview 面板：渲染事件流、CSP、主题颜色变量 |
+| `src/lmChatProvider.ts` | — | VS Code 原生 Chat 的 `LanguageModelChatProvider`：列模型、消息/工具翻译、流式文本、回传工具调用 |
 | `test/smoke.mjs` | 195 | 无头冒烟：不开编辑器窗口，直接跑 Core 链路，验退出与孤儿进程 |
 | `esbuild.mjs` | — | 打包成单文件 `out/extension.js` |
 | `package.json` | — | 配置项 `corePath` / `coreArgs` / `logCoreStderr`、命令、菜单 |

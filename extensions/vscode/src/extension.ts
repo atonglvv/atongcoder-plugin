@@ -6,10 +6,12 @@ import * as vscode from 'vscode'
 
 import { ChatPanel } from './chatPanel'
 import { CoreClient } from './coreClient'
+import { LM_VENDOR, VibecodingLanguageModelProvider } from './lmChatProvider'
 import { API_KEY_SECRET, applyProviderSettings } from './providerSettings'
 
 let client: CoreClient | undefined
 let output: vscode.OutputChannel | undefined
+let lmProvider: VibecodingLanguageModelProvider | undefined
 
 export function activate(context: vscode.ExtensionContext): void {
   output = vscode.window.createOutputChannel('Vibecoding Core')
@@ -29,9 +31,21 @@ export function activate(context: vscode.ExtensionContext): void {
     askPermission: async (req) => ChatPanel.current?.askApproval(req),
     onReady: async (): Promise<void> => {
       await applyProviderSettings(coreClient, context, (line) => output?.appendLine(line))
+      lmProvider?.refresh()
     },
   })
   client = coreClient
+
+  // 次路径：把已配置模型暴露给 VS Code 原生 Chat（主路径仍是自建面板）
+  // API 在较旧的 VS Code 上不存在时静默跳过，不能因此让面板起不来。
+  lmProvider = new VibecodingLanguageModelProvider(() => client)
+  if (typeof vscode.lm?.registerLanguageModelChatProvider === 'function') {
+    context.subscriptions.push(
+      vscode.lm.registerLanguageModelChatProvider(LM_VENDOR, lmProvider),
+    )
+  } else {
+    output.appendLine('[lm] 当前 VS Code 不支持 LanguageModelChatProvider，跳过注册')
+  }
 
   context.subscriptions.push(
     vscode.commands.registerCommand('vibecoding.open', () => {
@@ -97,6 +111,7 @@ export function activate(context: vscode.ExtensionContext): void {
       output?.appendLine('[provider] API Key 已保存到钥匙串')
       if (client?.isRunning()) {
         await applyProviderSettings(client, context, (l) => output?.appendLine(l))
+        lmProvider?.refresh()
       }
     }),
   )

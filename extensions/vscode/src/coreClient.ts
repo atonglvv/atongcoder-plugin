@@ -29,10 +29,14 @@ import {
   type CheckpointRestoreResult,
   type InitializeParams,
   type InitializeResult,
+  type ModelCompleteMessage,
+  type ModelCompleteParams,
+  type ModelCompleteResult,
   type PermissionDecision,
   type PermissionRequest,
   type ProviderConfigureResult,
   type ProviderEntry,
+  type ProviderListResult,
   type TerminalResult,
 } from '@vibecoding/protocol'
 import * as vscode from 'vscode'
@@ -98,6 +102,7 @@ export class CoreClient {
   private disposed = false
   /** 每个工作区一份影子仓库（懒建：没用到 checkpoint 就一个文件都不写） */
   private readonly stores = new Map<string, CheckpointStore>()
+  private readonly eventListeners = new Set<(evt: Event) => void>()
 
   constructor(private readonly opts: CoreClientOptions) {}
 
@@ -193,7 +198,7 @@ export class CoreClient {
 
   // ── 出站请求 ──────────────────────────────────────────
 
-  request(method: string, params?: unknown): Promise<unknown> {
+  request(method: string, params?: unknown, timeoutMs = 60_000): Promise<unknown> {
     if (!this.child?.stdin) {
       return Promise.reject(new Error('Core 未启动'))
     }
@@ -206,7 +211,7 @@ export class CoreClient {
       const timer = setTimeout(() => {
         this.pending.delete(id)
         reject(new Error(`调用 ${method} 超时`))
-      }, 60_000)
+      }, timeoutMs)
       this.pending.set(id, { resolve, reject, timer })
     })
   }
@@ -219,6 +224,24 @@ export class CoreClient {
   }
 
   /** 下发提供方配置（密钥只在内存里，落盘由壳负责） */
+  /** 订阅 Core 事件（除全局 onEvent 之外的多播通道，供 LM Provider 监听 modelDelta） */
+  onEvent(listener: (evt: Event) => void): { dispose: () => void } {
+    this.eventListeners.add(listener)
+    return { dispose: () => this.eventListeners.delete(listener) }
+  }
+
+  async listProviders(): Promise<ProviderListResult> {
+    return (await this.request(Methods.providerList)) as ProviderListResult
+  }
+
+  async completeModel(params: ModelCompleteParams, timeoutMs = 300_000): Promise<ModelCompleteResult> {
+    return (await this.request(Methods.modelComplete, params, timeoutMs)) as ModelCompleteResult
+  }
+
+  async cancelModel(completionId: string): Promise<void> {
+    await this.request(Methods.modelCancel, { completionId })
+  }
+
   async configureProvider(params: {
     provider: string
     baseUrl?: string
@@ -321,7 +344,11 @@ export class CoreClient {
     if (typeof method !== 'string') return
 
     if (!hasId) {
-      if (method === Methods.event) this.opts.onEvent(msg['params'] as Event)
+      if (method === Methods.event) {
+        const evt = msg['params'] as Event
+        this.opts.onEvent(evt)
+        for (const listener of this.eventListeners) listener(evt)
+      }
       return
     }
 

@@ -48,11 +48,13 @@ Content-Length: <字节数>\r\n
 | `provider/list` | 壳 → Core | ✅ 已实现（列出 6 个提供方，未配置的 `hasApiKey=false`） |
 | `provider/configure` | 壳 → Core | ✅ 已实现（下发 baseUrl/model/apiKey/summaryModel/planModel，**密钥只存内存、不落盘**；summaryModel 仅摘要路由，planModel 仅 plan 模式会话默认路由） |
 | `provider/probe` | 壳 → Core | ✅ 已实现（`max_tokens:1` 的真实往返，返回延迟与回显，用于验证"通道真的通"） |
+| `model/complete` | 壳 → Core | ✅ 已实现（一次性模型补全：流式文本走 `modelDelta` 事件，工具调用在 result 返回；供 VS Code `LanguageModelChatProvider` 等壳侧入口使用） |
+| `model/cancel` | 壳 → Core | ✅ 已实现（按 `completionId` 中止进行中的补全） |
 | `index/build` | 壳 → Core | ✅ 建/重建 L1 词法索引，返回 `IndexStats{files,symbols,chunks,bytes,truncatedGlob,skippedLarge,builtAt}`；`force=false` 时已建好就直接复用（`reused:true`）。`index/status` 仍未注册（进度走 `indexStatus` 事件） |
-| `checkpoint/list` `checkpoint/restore` | 壳 → Core | ❌ 未注册 |
+| `checkpoint/list` `checkpoint/restore` | 壳 → Core | ✅ 已实现（Core 转发到壳；VS Code 壳支持，JetBrains 壳无 checkpoint） |
 | `event` | Core → 壳（通知） | ✅ 已实现 |
 | `request/editor` | Core → 壳（反向请求） | ✅ 已实现 |
-| `request/permission` | Core → 壳（反向请求） | ⚠️ 协议已定义；M0 无调用方 |
+| `request/permission` | Core → 壳（反向请求） | ✅ 已实现（`destructive`/需审批工具调用前必问） |
 
 **未注册的方法一律返回 `methodNotFound`，绝不"假装成功"**——这条在测试里守着。
 虚报成功比报错危险得多：错误会立刻暴露，假成功能让用户以为操作生效了。
@@ -242,6 +244,33 @@ JSON-RPC 层标准码另有一套：`-32700` 解析错误、`-32600` 非法请�
 HTTP 402 + `insufficient_balance_error`。一开始我们把 402 归进 `PROVIDER_UNAVAILABLE`，
 文案是"服务暂时不可用，可重试"——而用户重试一万次也不会变出余额。
 四类问题必须在码上分开：**鉴权（换 key）/ 限流（等）/ 额度（充钱）/ 故障（重试）**。
+
+## 7.6 `model/*`（VS Code `LanguageModelChatProvider` 接入）
+
+这组方法给壳侧 Chat 入口提供“一次补全”，不是 Agent 会话；不改会话历史，不触发工具执行。
+
+| 方法 | 请求 | 响应 |
+|---|---|---|
+| `model/complete` | `ModelCompleteParams` | `ModelCompleteResult` |
+| `model/cancel` | `{completionId}` | `boolean`（是否找到并中止了对应补全） |
+
+```ts
+ModelCompleteMessage { role: 'system'|'user'|'assistant'|'tool', content: string|null,
+  toolCalls?: Array<{id, name, arguments}>, toolCallId?: string }
+ModelCompleteTool { name, description, inputSchema }
+ModelCompleteParams { completionId, model?, messages: ModelCompleteMessage[],
+  tools?: ModelCompleteTool[], toolChoice?: 'auto'|'none'|'required', maxTokens? }
+ModelCompleteResult { model, provider, text, toolCalls: Array<{id, name, arguments}>,
+  finishReason: string|null, usage: {input, output, cacheRead} }
+```
+
+- 流式文本增量通过 `event{type:'modelDelta', completionId, text}` 推送；`completionId` 由壳生成，
+  同一 id 的增量只对应本次补全。
+- 工具调用参数分片在 Core 内拼接完整后才放进 `result.toolCalls`，由壳（VS Code）负责执行。
+- 未传 `model` 时走默认模型；模型无法解析或 provider 报错时返回 JSON-RPC 错误，消息沿用
+  provider 错误文案（带 `code`/`hint`），不做静默降级。
+- 取消：`model/cancel` 找到对应 `AbortController` 时中止网络请求并让 `model/complete` 以
+  超时/取消错误返回。
 
 ## 8. 改协议的规则（硬约束）
 

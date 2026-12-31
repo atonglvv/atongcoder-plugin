@@ -669,6 +669,12 @@ export const Event = z.discriminatedUnion('type', [
       'error',
     ]),
   }),
+  /** 供 VS Code LanguageModelChatProvider 等直接模型调用使用的增量文本 */
+  z.object({
+    type: z.literal('modelDelta'),
+    completionId: z.string(),
+    text: z.string(),
+  }),
 ])
 export type Event = z.infer<typeof Event>
 
@@ -824,6 +830,68 @@ export const ProviderProbeResult = z.object({
 })
 export type ProviderProbeResult = z.infer<typeof ProviderProbeResult>
 
+// ── 单次模型补全（无工具循环、无会话状态）──────────────
+// 专供 VS Code LanguageModelChatProvider 把模型暴露给原生 Chat：
+// 壳发消息，Core 走已配置的 provider，工具调用由 VS Code 自己执行。
+
+export const ModelCompleteMessage = z.object({
+  role: z.enum(['system', 'user', 'assistant', 'tool']),
+  content: z.string().nullable(),
+  toolCalls: z
+    .array(
+      z.object({
+        id: z.string(),
+        name: z.string(),
+        arguments: z.string(),
+      }),
+    )
+    .optional(),
+  toolCallId: z.string().optional(),
+})
+export type ModelCompleteMessage = z.infer<typeof ModelCompleteMessage>
+
+export const ModelCompleteTool = z.object({
+  name: z.string().min(1),
+  description: z.string().default(''),
+  inputSchema: z.record(z.unknown()).default({ type: 'object', properties: {} }),
+})
+export type ModelCompleteTool = z.infer<typeof ModelCompleteTool>
+
+export const ModelCompleteParams = z.object({
+  /** 壳生成的本次流 id，用于把 modelDelta 事件对上 */
+  completionId: z.string().min(1).max(200),
+  /** 省略时用已配置的默认模型；显式指定时按模型名解析 */
+  model: z.string().optional(),
+  messages: z.array(ModelCompleteMessage).min(1),
+  tools: z.array(ModelCompleteTool).optional(),
+  toolChoice: z.enum(['auto', 'none', 'required']).optional(),
+  maxTokens: z.number().int().min(1).max(200_000).optional(),
+})
+export type ModelCompleteParams = z.infer<typeof ModelCompleteParams>
+
+export const ModelCompleteResult = z.object({
+  model: z.string(),
+  provider: ProviderId,
+  text: z.string(),
+  toolCalls: z.array(
+    z.object({
+      id: z.string(),
+      name: z.string(),
+      arguments: z.string(),
+    }),
+  ),
+  finishReason: z.string().nullable(),
+  usage: z.object({
+    input: z.number().int(),
+    output: z.number().int(),
+    cacheRead: z.number().int(),
+  }),
+})
+export type ModelCompleteResult = z.infer<typeof ModelCompleteResult>
+
+export const ModelCancelParams = z.object({ completionId: z.string().min(1).max(200) })
+export type ModelCancelParams = z.infer<typeof ModelCancelParams>
+
 // ─────────────────────────────────────────────────────────────
 // 10. 方法名常量（两端与 CI 都从这里取，禁止裸字符串）
 // ─────────────────────────────────────────────────────────────
@@ -844,6 +912,8 @@ export const Methods = {
   indexStatus: 'index/status',
   checkpointList: 'checkpoint/list',
   checkpointRestore: 'checkpoint/restore',
+  modelComplete: 'model/complete',
+  modelCancel: 'model/cancel',
   // Core → 壳
   event: 'event',
   requestPermission: 'request/permission',

@@ -1727,6 +1727,132 @@ describe('Core 端到端', () => {
     }
   })
 
+  it('model/complete 流式补全：modelDelta 事件、文本结果与 usage', async () => {
+    const model = await startMockModel({
+      chunks: ['你', '好'],
+      usage: { prompt_tokens: 12, completion_tokens: 2, prompt_cache_hit_tokens: 4 },
+      finishReason: 'stop',
+    })
+    try {
+      const c = makeClient()
+      await c.request(Methods.initialize, INIT_PARAMS)
+      await c.request(Methods.providerConfigure, {
+        provider: 'openai-compatible',
+        baseUrl: model.url,
+        apiKey: 'k',
+        model: 'mock-lm',
+      })
+      const res = await c.request(Methods.modelComplete, {
+        completionId: 'cmp-1',
+        messages: [{ role: 'user', content: '打个招呼' }],
+        tools: [
+          {
+            name: 'read_file',
+            description: '读文件',
+            inputSchema: { type: 'object', properties: { path: { type: 'string' } } },
+          },
+        ],
+        toolChoice: 'auto',
+      })
+      const result = res['result'] as Json
+      expect(result['text']).toBe('你好')
+      expect(result['model']).toBe('mock-lm')
+      expect(result['finishReason']).toBe('stop')
+      expect(result['usage']).toEqual({ input: 12, output: 2, cacheRead: 4 })
+      expect(result['toolCalls']).toEqual([])
+      const deltas = c
+        .events()
+        .filter((e) => e['type'] === 'modelDelta')
+        .map((e) => e['text'])
+      expect(deltas).toEqual(['你', '好'])
+      const body = JSON.parse(model.requests[0]!.body) as Json
+      expect(body['tools']).toEqual([
+        {
+          type: 'function',
+          function: {
+            name: 'read_file',
+            description: '读文件',
+            parameters: { type: 'object', properties: { path: { type: 'string' } } },
+          },
+        },
+      ])
+      expect(body['tool_choice']).toBe('auto')
+    } finally {
+      await model.close()
+    }
+  })
+
+  it('model/complete 拼接多片工具调用并透传 tool/assistant 历史', async () => {
+    const model = await startScriptedModel([
+      [...toolCallDeltas('call_lm', 'read_file', '{"path":"README.md"}')],
+    ])
+    try {
+      const c = makeClient()
+      await c.request(Methods.initialize, INIT_PARAMS)
+      await c.request(Methods.providerConfigure, {
+        provider: 'openai-compatible',
+        baseUrl: model.url,
+        apiKey: 'k',
+        model: 'mock-lm',
+      })
+      const res = await c.request(Methods.modelComplete, {
+        completionId: 'cmp-tool',
+        messages: [
+          { role: 'user', content: '看看 README' },
+          { role: 'assistant', content: null, toolCalls: [{ id: 'call_1', name: 'read_file', arguments: '{"path":"a"}' }] },
+          { role: 'tool', content: 'file body', toolCallId: 'call_1' },
+        ],
+        tools: [
+          { name: 'read_file', description: '读文件', inputSchema: { type: 'object', properties: {} } },
+        ],
+        toolChoice: 'required',
+      })
+      const result = res['result'] as Json
+      expect(result['toolCalls']).toEqual([
+        { id: 'call_lm', name: 'read_file', arguments: '{"path":"README.md"}' },
+      ])
+      const body = JSON.parse(model.requests[0]!.body) as Json
+      expect(body['tool_choice']).toBe('required')
+      const messages = body['messages'] as Json[]
+      expect(messages.some((m) => m['role'] === 'assistant' && Array.isArray(m['tool_calls']))).toBe(true)
+      expect(messages.some((m) => m['role'] === 'tool' && m['tool_call_id'] === 'call_1')).toBe(true)
+    } finally {
+      await model.close()
+    }
+  })
+
+  it('model/cancel 中止进行中的补全请求', async () => {
+    const model = await startMockModel({ chunks: ['第一块'], delayMs: 40, hang: true })
+    try {
+      const c = makeClient()
+      await c.request(Methods.initialize, INIT_PARAMS)
+      await c.request(Methods.providerConfigure, {
+        provider: 'openai-compatible',
+        baseUrl: model.url,
+        apiKey: 'k',
+        model: 'slow-lm',
+      })
+      const pending = c.request(Methods.modelComplete, {
+        completionId: 'cmp-cancel',
+        messages: [{ role: 'user', content: '慢一点' }],
+      })
+      await c.expectMessage(
+        (m) =>
+          m['params'] != null &&
+          (m['params'] as Json)['type'] === 'modelDelta' &&
+          String((m['params'] as Json)['text']).includes('第一块'),
+        '首块 modelDelta',
+      )
+      const cancelled = await c.request(Methods.modelCancel, { completionId: 'cmp-cancel' })
+      expect(cancelled['result']).toBe(true)
+      const res = await pending
+      expect((res['error'] as Json)['code']).toBeDefined()
+      expect(String((res['error'] as Json)['message'])).toContain('取消')
+    } finally {
+      await model.close()
+    }
+  })
+
   it('stdout 只承载协议帧，日志必须全在 stderr', async () => {
     const c = makeClient()
     await c.request(Methods.initialize, INIT_PARAMS)

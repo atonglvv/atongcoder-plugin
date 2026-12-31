@@ -10,7 +10,7 @@
   },
   "scripts": {
     "typecheck": "pnpm -r --if-present run typecheck",
-    "build": "pnpm --filter @vibecoding/protocol run build && pnpm --filter @vibecoding/core run build && pnpm --filter vibecoding-vscode run build",
+    "build": "pnpm --filter @vibecoding/protocol run build && pnpm --filter @vibecoding/core run build && pnpm --filter @vibecoding/mcp run build && pnpm --filter vibecoding-vscode run build",
     "test": "pnpm run build && pnpm -r --if-present run test",
     "fixtures:check": "bash scripts/check-protocol-fixtures.sh",
     "core:pack": "pnpm --filter @vibecoding/core run pack",

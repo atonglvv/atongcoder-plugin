@@ -1,0 +1,21 @@
+{
+  "name": "@vibecoding/mcp",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "description": "Vibecoding MCP server：把工作区只读能力（可选写入）通过 MCP stdio 暴露给外部 Agent",
+  "type": "module",
+  "main": "./dist/index.js",
+  "bin": {
+    "vibecoding-mcp": "./dist/index.js"
+  },
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc -b",
+    "test": "node --test test/*.test.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "typescript": "^5.9.3"
+  }
+}

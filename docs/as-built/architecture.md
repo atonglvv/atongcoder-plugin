@@ -44,11 +44,12 @@ Core 里**没有 fs、没有 child_process**（`plain:check` 强制）。它要�
 
 | 方向 | 方法 | 用途 |
 |---|---|---|
-| 壳 → Core | `initialize` `shutdown` `session/create` `session/prompt` `session/cancel` | 已实现 |
-| 壳 → Core | `session/load` `permission/respond` `provider/*` `index/*` `checkpoint/*` | 协议已定义，Core 未注册（调用会得到 `methodNotFound`） |
+| 壳 → Core | `initialize` `shutdown` `session/create` `session/prompt` `session/cancel` `provider/*` `index/build` `checkpoint/list` `checkpoint/restore` | 已实现 |
+| 壳 → Core | `session/load` `permission/respond` `index/status` | 协议已定义，Core 未注册（调用会得到 `methodNotFound`） |
+| 壳 → Core | `model/complete` `model/cancel` | 已实现：给 VS Code `LanguageModelChatProvider` 等壳侧入口做一次模型补全，可用 `modelDelta` 事件流式取文本；工具调用在 result 中返回，由壳执行 |
 | Core → 壳 | `request/editor` | 读写文件、跑终端、取诊断（唯一副作用出口） |
 | Core → 壳 | `request/permission` | 审批（`destructive` 硬编码必问） |
-| Core → 壳 | `event`（通知，无 id，不需应答） | 流式文本、工具调用状态、错误、turn 结束 |
+| Core → 壳 | `event`（通知，无 id，不需应答） | 流式文本、工具调用状态、错误、turn 结束、`modelDelta` 补全增量 |
 
 `request/editor` 的设计要点：Core 发的是**语义操作**（`fs/read`、`fs/write`、`terminal/run`），
 不是"给我一个 fs 模块"。这样壳才能用 IDE 自己的能力实现——VS Code 用 `workspace.fs`
@@ -58,9 +59,9 @@ Core 里**没有 fs、没有 child_process**（`plain:check` 强制）。它要�
 
 `initialize` 双向交换能力位，**每一端都必须如实声明**：
 
-| 侧 | 字段 | M0 真实值 |
+| 侧 | 字段 | 当前真实值 |
 |---|---|---|
-| Core → 壳 | `streaming` / `checkpoint` / `mcpServer` / `semanticIndex` | 全部 `false`（M0 没有 provider、没有 checkpoint） |
+| Core → 壳 | `streaming` / `checkpoint` / `mcpServer` / `semanticIndex` / `codeIndex` | `streaming=true`；`checkpoint` 跟随壳能力（VS Code 可建回滚点，JetBrains 为 `false`）；`mcpServer=false`（MCP 是独立包 `packages/mcp`，不随 Core 进程启动）；`semanticIndex=false`；`codeIndex=true`（L1 词法索引） |
 | 壳 → Core | `diffPreview` / `terminal` / `diagnostics` / `psiAwareEdit?` | VS Code：`diffPreview`/`terminal`/`diagnostics` 均 `true`；JetBrains：`diagnostics` 已 `true`，`diffPreview`/`terminal` 仍为 `false`。`diagnostics` 决定 Core 写完之后要不要自动回灌一次诊断 |
 
 为什么较真：能力位一旦说谎，上层就会去调用不存在的功能，最后表现为"某个按钮偶尔没反应"。
@@ -71,8 +72,8 @@ Core 里**没有 fs、没有 child_process**（`plain:check` 强制）。它要�
 | 组件 | 有 | 明确没有 |
 |---|---|---|
 | `packages/protocol` | 帧编解码、zod schema、枚举、方法名、错误码 | 任何 I/O、任何业务逻辑（纯数据） |
-| `packages/core` | 帧收发、方法分发、会话记账、能力声明、编辑器网关、**provider 抽象与 OpenAI 兼容流式客户端**（增量 SSE 解析、错误码映射、取消） | 密钥持久化（无 fs 权限，刻意做不到）、工具执行、索引、checkpoint |
-| `extensions/vscode` | 启动 Core、握手、`fs/*` 与 `open/show` 实现、Webview 面板、冒烟测试、**从设置 + SecretStorage 取 provider 配置并下发** | Agent 逻辑（不放在壳里）、密钥落盘到设置文件（只进钥匙串） |
+| `packages/core` | 帧收发、方法分发、会话记账、能力声明、编辑器网关、**provider 抽象与 OpenAI 兼容/Anthropic 原生流式客户端**、Agent 工具循环、上下文/压缩、L1 词法索引、checkpoint 转发、`model/complete`/`model/cancel` | 密钥持久化（无 fs 权限，刻意做不到）、工具执行、checkpoint 实际落盘 |
+| `extensions/vscode` | 启动 Core、握手、`fs/*` 与 `open/show` 实现、Webview 面板、冒烟测试、**从设置 + SecretStorage 取 provider 配置并下发**、**`LanguageModelChatProvider`（把 Core 模型暴露给 VS Code 原生 Chat）** | Agent 逻辑（不放在壳里）、密钥落盘到设置文件（只进钥匙串）、`LanguageModelTool` 自定义工具注册（未做） |
 | `extensions/jetbrains` | JCEF 面板、启动 Core、握手、`fs/stat`、`fs/read`、**设置页 + 钥匙串 + provider 配置下发** | `fs/write`（返回 `-32001`）、`terminal/run`（同上） |
 
 JetBrains 侧故意不实现写入：写入必须走 PSI + `WriteCommandAction` 才能进 undo 栈，
@@ -111,6 +112,7 @@ JetBrains 侧故意不实现写入：写入必须走 PSI + `WriteCommandAction` 
 | `provider/openai.ts` | `/chat/completions` 流式客户端 + HTTP→`ErrorCode` 映射 | 换 provider 只换这一层；上层只认 `StreamChunk` 与 `ProviderError` |
 | `provider/anthropic.ts` | Anthropic 原生 `/v1/messages` 流式客户端：消息/工具翻译与 SSE 事件解析 | 非 OpenAI 兼容协议；输出与 openai 适配层同形，按 `resolved.provider` 路由 |
 | `provider/registry.ts` | 谁配了 key、默认用哪个模型、自建端点任意模型名 | 内存态，无 I/O，可单元测试 |
+| `server.ts` 的 `model/complete` | 壳侧一次性模型补全：消息/工具翻译、`modelDelta` 流式事件、工具调用拼接、取消 | 复用同一套 provider 与错误映射，避免 VS Code LM Provider 另写一份协议 |
 | `prompt.ts` | 系统提示、上下文项渲染、成本估算 | 上下文怎么变成文本是我们的产品决定，不该散落在两端 UI |
 | `context.ts` | 上下文构建器：`@文件`/`@文件夹` 展开、优先级排序、按模型窗口预算裁剪、统计 | 预算与优先级必须两端一致，且只有 Core 知道模型上下文窗口 |
 | `compaction.ts` | 多轮历史压缩：按模型窗口预算把最老完整轮次压成摘要、保留最近单元；小上下文模型更早压缩并截短历史工具结果；返回被压消息供可选 `summaryModel` 路由 | 必须成组处理 assistant(tool_calls)+tool，不能拆散；小窗口阈值 ≤32k token；摘要模型失败回退确定性摘要；纯函数可测试 |
@@ -122,11 +124,13 @@ JetBrains 侧故意不实现写入：写入必须走 PSI + `WriteCommandAction` 
 
 ## 8. 当前不存在的部分（避免误以为有）
 
-- **没有工具调用**：`session/prompt` 已经真的调模型并流式回显，但不解析 tool_calls（模型不会改文件）
-- **没有 Agent 循环**：一次 prompt = 一次补全 = 一个 turn，没有"看结果→再决定"的多轮决策
-- **没有工具层**：`read_file` / `write_file` / `run_command` 等工具尚未实现
-- **没有 checkpoint / 回滚**：协议里的 `checkpoint/*` 未注册
-- **索引只有 L1 词法层**：`index/build` 已注册，`find_symbol`/`file_outline` 走 `CodeIndex`（内存、不落盘、无向量）；`index/status` 仍未注册
+- **索引只有 L1 词法层**：`index/build` 已注册，`find_symbol`/`file_outline` 走 `CodeIndex`（内存、不落盘、无向量）；`index/status` 仍未注册，L2 语义检索未做
+- **`session/load` / `permission/respond` 未注册**：跨进程恢复会话与外部应答审批仍未接
+- **JetBrains 无写入与内置终端**：`fs/write` / `terminal/run` 返回 `-32001`，无 checkpoint，未做实数 IDE 手工验证
+- **MCP 只有 server，没有 client**：独立包 `packages/mcp` 让外部 MCP 客户端读写工作区；Core 不会消费外部 MCP 工具
+- **MCP server 未提供终端**：MCP 链路没有人类审批通道，按 fail-closed 不暴露 `run_terminal`
+- **VS Code 没有 `LanguageModelTool` 自定义工具注册**：`LanguageModelChatProvider` 只负责把 Core 模型和工具调用协议暴露给原生 Chat；工具执行由 VS Code 宿主完成
+- **MCP server / VS Code LM Provider 未在真实客户端手工验证**：只有单元测试、假端点与本地协议测试
 - **没有共享 UI**：两端各自写了最小面板，没有共用组件
 
 这份清单是有意维护的：新人和 AI agent 最容易的错误就是**假设某个能力已经存在**并据此写代码。
