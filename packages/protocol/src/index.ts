@@ -68,7 +68,7 @@ export const ClientCapabilities = z.object({
   psiAwareEdit: z.boolean().optional(), // JetBrains 独有：走 PSI 的结构化改写
   /**
    * 壳是否实现了 `checkpoint/*`。Core 拿它决定"写之前要不要建回滚点"——
-   * 不能假设壳支持，JetBrains 侧目前就不支持。
+   * 不能假设壳支持；当前 VS Code 与 JetBrains 壳都声明 true。
    */
   checkpoint: z.boolean().optional(),
 })

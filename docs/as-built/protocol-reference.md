@@ -52,7 +52,7 @@ Content-Length: <字节数>\r\n
 | `model/cancel` | 壳 → Core | ✅ 已实现（按 `completionId` 中止进行中的补全） |
 | `tool/invoke` | 壳 → Core | ✅ 已实现（独立只读工具调用：仅 `read_file`/`list_dir`/`search_files`/`find_symbol`/`file_outline`/`get_diagnostics`；`write_file`/`run_terminal` 返回 `unsupportedOp`） |
 | `index/build` | 壳 → Core | ✅ 建/重建 L1 词法索引，返回 `IndexStats{files,symbols,chunks,bytes,truncatedGlob,skippedLarge,builtAt}`；`force=false` 时已建好就直接复用（`reused:true`）。`index/status` 仍未注册（进度走 `indexStatus` 事件） |
-| `checkpoint/list` `checkpoint/restore` | 壳 → Core | ✅ 已实现（Core 转发到壳；VS Code 壳支持，JetBrains 壳无 checkpoint） |
+| `checkpoint/list` `checkpoint/restore` | 壳 → Core | ✅ 已实现（Core 转发到壳；VS Code 与 JetBrains 壳都声明 `checkpoint: true`） |
 | `event` | Core → 壳（通知） | ✅ 已实现 |
 | `request/editor` | Core → 壳（反向请求） | ✅ 已实现 |
 | `request/permission` | Core → 壳（反向请求） | ✅ 已实现（`destructive`/需审批工具调用前必问） |
@@ -159,11 +159,12 @@ CancelParams { sessionId, turnId? }
 | `open/show` | ✅ | ❌ |
 | `terminal/run` | ✅ `spawn('/bin/sh' 或 cmd.exe /d /s /c)`，`stdio: ['ignore','pipe','pipe']`，`close` 收尾；单流上限 `maxOutputBytes*4`；SIGTERM → 2s → SIGKILL；cwd 越界拒绝；仅纯逻辑单测（`test/terminal.test.mjs` 16 例） | ✅ `ProcessBuilder` + 两个 daemon 读线程 + `BoundedSink`（同上限）；`destroy()` → 2s → `destroyForcibly()`；stdin 立刻 close；`Terminal.resolveCwd` 拒越界/不存在目录；仅编译 + `TerminalCheck` 19 项断言 |
 | `diagnostics/get` | ✅ `languages.getDiagnostics`（先 `openTextDocument` 触发分析，再最多 3×150ms 轮询；打不开的文件跳过且不计入 `analyzed`） | ✅ `DaemonCodeAnalyzerImpl.getHighlights`（读不到高亮时**最多** `restart(vf)` 一次再读，不 sleep；未分析到的文件写日志，不假装 0 问题） |
-| `checkpoint/*` | ✅ | ❌（握手如实声明 `checkpoint: false`） |
+| `checkpoint/*` | ✅ 影子 git 仓库；快照覆盖未保存缓冲区，merge 冲突保护/hard，二进制文件报告冲突 | ✅ 影子仓库在 IDE 系统目录；快照用未保存缓冲区覆盖 index，回滚已打开文件走 `Document.setText`（进 undo 栈），未打开文件走 VFS，二进制文件不直接恢复 |
 
 JetBrains 侧的写**只能**经 `WriteCommandAction` + `Document` 完成：直接 `File.writeText`
-会绕开 undo 栈，用户按 Ctrl+Z 撤不回来（这正是此前它一直拒绝 `fs/write` 的原因）。
-写完之后文件在 IDEA 里是"未保存的脏缓冲区"，落盘时机由用户决定，`appliedVia` 如实标成 `psi`。
+会绕开 undo 栈，用户按 Ctrl+Z 撤不回来。写完之后文件在 IDEA 里是"未保存的脏缓冲区"，
+落盘时机由用户决定，`appliedVia` 如实标成 `psi`。回滚点快照会把这些未保存缓冲区内容
+覆盖进影子仓库 index；回滚已打开文件也走 `Document.setText`，因此可继续撤销。
 
 ## 6. `event` 通知（Core → 壳）
 

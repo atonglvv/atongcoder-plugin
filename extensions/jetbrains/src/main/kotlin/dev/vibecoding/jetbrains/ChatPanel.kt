@@ -5,6 +5,7 @@ import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.wm.ToolWindow
 import com.intellij.openapi.wm.ToolWindowFactory
@@ -16,6 +17,11 @@ import com.intellij.ui.jcef.JBCefJSQuery
 import javax.swing.JLabel
 import javax.swing.JPanel
 import java.awt.BorderLayout
+import java.time.Instant
+import java.time.OffsetDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 工具窗口入口。
@@ -34,6 +40,7 @@ class VibecodingToolWindowFactory : ToolWindowFactory {
     }
 
     override fun shouldBeAvailable(project: Project): Boolean = true
+
 }
 
 class ChatPanelView(private val project: Project) : Disposable {
@@ -47,6 +54,7 @@ class ChatPanelView(private val project: Project) : Disposable {
     @Volatile private var sessionId: String? = null
 
     init {
+        views[project] = this
         if (!JBCefApp.isSupported()) {
             // 宁可明确告知，也不要给出一个空白窗口让用户以为插件坏了
             component.add(
@@ -168,7 +176,123 @@ class ChatPanelView(private val project: Project) : Disposable {
         }
     }
 
+    /**
+     * 回滚入口（「Vibecoding: 回滚到某个版本…」）。
+     *
+     * 先让用户选 checkpoint，再选 merge / hard，然后调 Core 的 `checkpoint/restore`；
+     * 真正的 git 操作和写回都在壳的 `checkpoint/…` editor op 里。
+     */
+    fun promptRestoreCheckpoint() {
+        if (!connection.isRunning()) {
+            Messages.showWarningDialog(
+                project,
+                "Vibecoding 尚未连接 Core。请先在右侧 Vibecoding 面板里发送一条消息，再使用回滚。",
+                "Vibecoding",
+            )
+            return
+        }
+        ApplicationManager.getApplication().executeOnPooledThread {
+            try {
+                val params = mapper.createObjectNode().put("limit", 50)
+                val items = connection.request("checkpoint/list", params)
+                ApplicationManager.getApplication().invokeLater { chooseCheckpoint(items) }
+            } catch (e: Exception) {
+                ApplicationManager.getApplication().invokeLater {
+                    Messages.showErrorDialog(project, "读取回滚点失败：${e.message}", "Vibecoding 回滚")
+                }
+            }
+        }
+    }
+
+    private fun chooseCheckpoint(items: com.fasterxml.jackson.databind.JsonNode) {
+        if (!items.isArray || items.size() == 0) {
+            Messages.showInfoMessage(
+                project,
+                "还没有可回滚的版本（Agent 每次改文件前才会记一个）",
+                "Vibecoding 回滚",
+            )
+            return
+        }
+        val choices = items.map { item ->
+            val files = item.path("filesChanged").asInt(0)
+            val added = item.path("added").asInt(0)
+            val removed = item.path("removed").asInt(0)
+            val settledNote = if (item.path("settled").asBoolean(false)) {
+                ""
+            } else {
+                "（没有记录\"写完后\"的状态，回滚只报冲突不覆盖）"
+            }
+            "${item.path("label").asText("未命名改动")} · ${formatCheckpointTime(item.path("createdAt").asText(""))} · " +
+                "$files 个文件 +$added −$removed$settledNote"
+        }.toTypedArray()
+        val picked = Messages.showChooseDialog(
+            project,
+            "回滚到哪个版本？（只回滚 Agent 动过的文件）",
+            "Vibecoding 回滚",
+            Messages.getQuestionIcon(),
+            choices,
+            choices[0],
+        )
+        if (picked < 0 || picked >= items.size()) return
+        val selected = items[picked]
+        val strategies = arrayOf(
+            "安全回滚（推荐）：你之后手改过的文件只报冲突，不覆盖",
+            "强制回滚：覆盖你之后的手改（不可自动撤销，慎选）",
+        )
+        val mode = Messages.showChooseDialog(
+            project,
+            "选择回滚方式",
+            "Vibecoding 回滚",
+            Messages.getQuestionIcon(),
+            strategies,
+            strategies[0],
+        )
+        if (mode < 0) return
+        val strategy = if (mode == 1) "hard" else "merge"
+        val id = selected.path("id").asText("")
+        if (id.isEmpty()) return
+        ApplicationManager.getApplication().executeOnPooledThread {
+            try {
+                val params = mapper.createObjectNode().apply {
+                    put("checkpointId", id)
+                    put("strategy", strategy)
+                }
+                val res = connection.request("checkpoint/restore", params)
+                val restored = res.path("restored")
+                val conflicts = res.path("conflicts")
+                val parts = mutableListOf("已恢复 ${restored.size()} 个文件")
+                if (conflicts.size() > 0) {
+                    val paths = conflicts.mapNotNull { it.path("path").asText("").takeIf { p -> p.isNotBlank() } }
+                    parts += "${conflicts.size()} 个文件没有覆盖（你之后改过，或是二进制文件）：${paths.joinToString("、")}"
+                }
+                val text = parts.joinToString("；")
+                ApplicationManager.getApplication().invokeLater {
+                    if (conflicts.size() > 0) {
+                        Messages.showWarningDialog(project, text, "Vibecoding 回滚")
+                    } else {
+                        Messages.showInfoMessage(project, text, "Vibecoding 回滚")
+                    }
+                }
+            } catch (e: Exception) {
+                ApplicationManager.getApplication().invokeLater {
+                    Messages.showErrorDialog(project, "回滚失败：${e.message}", "Vibecoding 回滚")
+                }
+            }
+        }
+    }
+
+    private fun formatCheckpointTime(raw: String): String {
+        if (raw.isBlank()) return ""
+        val instant = runCatching { Instant.parse(raw) }.getOrNull()
+            ?: runCatching { OffsetDateTime.parse(raw).toInstant() }.getOrNull()
+            ?: return raw
+        return DateTimeFormatter.ofPattern("MM-dd HH:mm")
+            .withZone(ZoneId.systemDefault())
+            .format(instant)
+    }
+
     override fun dispose() {
+        views.remove(project, this)
         try {
             connection.stop()
         } catch (e: Exception) {
@@ -264,4 +388,10 @@ class ChatPanelView(private val project: Project) : Disposable {
 </script>
 </body>
 </html>"""
+
+    companion object {
+        private val views = ConcurrentHashMap<Project, ChatPanelView>()
+
+        fun forProject(project: Project): ChatPanelView? = views[project]
+    }
 }

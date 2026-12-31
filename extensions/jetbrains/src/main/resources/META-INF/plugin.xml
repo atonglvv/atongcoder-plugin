@@ -30,4 +30,15 @@
                                  displayName="Vibecoding"
                                  instance="dev.vibecoding.jetbrains.VibecodingConfigurable"/>
     </extensions>
+
+    <actions>
+        <!-- 与 VS Code 的 Vibecoding: 回滚到某个版本 对齐：只回滚 Agent 动过的文件 -->
+        <action id="Vibecoding.RestoreCheckpoint"
+                class="dev.vibecoding.jetbrains.CheckpointRestoreAction"
+                text="Vibecoding: 回滚到某个版本…"
+                description="只回滚 Agent 动过的文件；你之后手改过的默认只报冲突、不覆盖">
+            <add-to-group group-id="ToolsMenu" anchor="last"/>
+            <add-to-group group-id="ProjectViewPopupMenu" anchor="last"/>
+        </action>
+    </actions>
 </idea-plugin>

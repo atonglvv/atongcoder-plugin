@@ -206,8 +206,9 @@ pnpm run probe dist/core/vibecoding-core-darwin-arm64
 ## 已知缺口（都记录在案，不是遗漏）
 
 1. **JetBrains 插件已能在真机加载并渲染面板**（2026-12-29 在 IDEA 2026.1.4 上手工装
-   `buildPlugin` 产物验证过双向链路），但 **M1 新增的审批弹窗与 `fs/write` 还没在真机上
-   点过**：能证明的只有编译、打包，以及 17 例纯逻辑断言（版本口径/乐观锁/换行/审批策略）。
+   `buildPlugin` 产物验证过双向链路）；**审批弹窗与回滚菜单仍没在真机上人工点过**。
+   写入/回滚底层另有编译、打包、17 例写入策略断言、14 例回滚点真 git 断言，
+   以及 2026-12-31 隔离 IDEA 自动链路 14 项通过（含未保存缓冲区快照、冲突保护、undo 栈、真实 Core 转发）。
    另外记一个坑：网上的 IntelliJ 插件教程大多是 Gradle 插件 **1.x**，照抄必失败——
    插件 id 已是 `org.jetbrains.intellij.platform`（2.20.1）、需要 Gradle 9.0+、
    依赖写法是 `intellijPlatform { intellijIdea(version) }`；2025.3 起 JetBrains
@@ -215,10 +216,10 @@ pnpm run probe dist/core/vibecoding-core-darwin-arm64
 2. **Windows / macOS 上的「真机运行」仍只覆盖到 Core 二进制**：CI 的 `smoke-binary`
    已在三平台跑通 `--version` + 协议握手，但两端壳（VS Code 扩展 / IDEA 插件）
    在这些平台上的**交互行为**没有自动化验证。扩展与插件的 GUI 冒烟需要真机或带显示的环境。
-3. **JetBrains 侧 `fs/write` 只改缓冲区、不替你保存**：写入走 `Document.setText` +
-   `WriteCommandAction`（进 undo 栈，Ctrl+Z 能撤回），写完后文件在 IDEA 里是脏的，
-   落盘时机由用户决定。**IDEA 侧也没有回滚点**（握手如实声明 `checkpoint: false`），
-   回滚目前只有 VS Code 有。
+3. **JetBrains 侧 `fs/write` 与回滚只改缓冲区、不替你保存**：写入与回滚已打开文件都走
+   `Document.setText` + `WriteCommandAction`（进 undo 栈，Ctrl+Z 能撤回），写完后文件在 IDEA 里是脏的，
+   落盘时机由用户决定。回滚点已实现（影子仓库在 IDE 系统目录，快照覆盖未保存缓冲区，
+   回滚未打开文件走 VFS）；二进制文件两端都不直接恢复；回滚菜单仍缺真机人工点击。
 4. **`terminal/run` 两端都实现了，但没在真 IDE/真项目里跑过**（M1 · 1.2）：
    命令走子进程（posix `/bin/sh -c`、Windows `cmd.exe /d /s /c`），**没有 TTY**——stdin 立即关闭，
    交互式程序需要自己加非交互参数（`-y/--yes/--no-pager`）；

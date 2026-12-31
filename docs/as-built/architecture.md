@@ -65,8 +65,8 @@ Core 里**没有 fs、没有 child_process**（`plain:check` 强制）。它要�
 
 | 侧 | 字段 | 当前真实值 |
 |---|---|---|
-| Core → 壳 | `streaming` / `checkpoint` / `mcpServer` / `semanticIndex` / `codeIndex` | `streaming=true`；`checkpoint` 跟随壳能力（VS Code 可建回滚点，JetBrains 为 `false`）；`mcpServer=false`（MCP 是独立包 `packages/mcp`，不随 Core 进程启动）；`semanticIndex=false`；`codeIndex=true`（L1 词法索引） |
-| 壳 → Core | `diffPreview` / `terminal` / `diagnostics` / `psiAwareEdit?` | VS Code：`diffPreview`/`terminal`/`diagnostics` 均 `true`；JetBrains：`diagnostics` 已 `true`，`diffPreview`/`terminal` 仍为 `false`。`diagnostics` 决定 Core 写完之后要不要自动回灌一次诊断 |
+| Core → 壳 | `streaming` / `checkpoint` / `mcpServer` / `semanticIndex` / `codeIndex` | `streaming=true`；`checkpoint` 跟随壳能力（两端壳均可建回滚点，因此为 `true`）；`mcpServer=false`（MCP 是独立包 `packages/mcp`，不随 Core 进程启动）；`semanticIndex=false`；`codeIndex=true`（L1 词法索引） |
+| 壳 → Core | `diffPreview` / `terminal` / `diagnostics` / `psiAwareEdit?` / `checkpoint?` | VS Code：`diffPreview`/`terminal`/`diagnostics`/`checkpoint` 均 `true`；JetBrains：`terminal`/`diagnostics`/`psiAwareEdit`/`checkpoint` 为 `true`，`diffPreview` 仍为 `false`。`diagnostics` 决定 Core 写完之后要不要自动回灌一次诊断，`checkpoint` 决定写入前是否建回滚点 |
 
 为什么较真：能力位一旦说谎，上层就会去调用不存在的功能，最后表现为"某个按钮偶尔没反应"。
 测试里专门有一条断言"未实现的能力必须如实为 false"（`packages/core/test/e2e.test.ts`）。
@@ -78,10 +78,10 @@ Core 里**没有 fs、没有 child_process**（`plain:check` 强制）。它要�
 | `packages/protocol` | 帧编解码、zod schema、枚举、方法名、错误码 | 任何 I/O、任何业务逻辑（纯数据） |
 | `packages/core` | 帧收发、方法分发、会话记账、能力声明、编辑器网关、**provider 抽象与 OpenAI 兼容/Anthropic 原生流式客户端**、Agent 工具循环、上下文/压缩、L1 词法索引、checkpoint 转发、`model/complete`/`model/cancel` | 密钥持久化（无 fs 权限，刻意做不到）、工具执行、checkpoint 实际落盘 |
 | `extensions/vscode` | 按需启动 Core（懒启动且幂等）、握手、`fs/*` 与 `open/show` 实现、Webview 面板、冒烟测试、**从设置 + SecretStorage 取 provider 配置并下发**、**`LanguageModelChatProvider`（把 Core 模型暴露给 VS Code 原生 Chat）**、**6 个只读 `LanguageModelTool`（经 `tool/invoke` 调到工作区）** | Agent 逻辑（不放在壳里）、密钥落盘到设置文件（只进钥匙串）、写入/终端工具注册（写与执行仍走 VS Code 原生 Chat 自己的路径） |
-| `extensions/jetbrains` | JCEF 面板、启动 Core、握手、`fs/stat`、`fs/read`、**设置页 + 钥匙串 + provider 配置下发** | `fs/write`（返回 `-32001`）、`terminal/run`（同上） |
+| `extensions/jetbrains` | JCEF 面板、启动 Core、握手、`fs/stat`、`fs/read`、`fs/write`（`WriteCommandAction` + `Document.setText`，进 undo 栈、乐观锁）、`fs/list`、`fs/search`、`fs/glob`、`terminal/run`、`diagnostics/get`、`request/permission` 原生审批框、`checkpoint/*`（影子 git 仓库，覆盖未保存缓冲区）、**设置页 + 钥匙串 + provider 配置下发** | `fs/previewDiff`、`open/show`；二进制文件不直接回滚 |
 
-JetBrains 侧故意不实现写入：写入必须走 PSI + `WriteCommandAction` 才能进 undo 栈，
-偷偷落盘会毁掉用户的撤销历史。宁可明确报错，也不做半吊子实现。
+JetBrains 的写入与回滚都走 IDE API：写入和回滚已打开文件用 `WriteCommandAction` + `Document.setText`
+保住 undo 栈，回滚未打开文件走 VFS；不会绕过 IDE 直接覆盖用户文件。
 
 ## 6. 生命周期与"不留孤儿进程"
 
@@ -130,7 +130,7 @@ JetBrains 侧故意不实现写入：写入必须走 PSI + `WriteCommandAction` 
 
 - **索引只有 L1 词法层**：`index/build` 已注册，`find_symbol`/`file_outline` 走 `CodeIndex`（内存、不落盘、无向量）；`index/status` 仍未注册，L2 语义检索未做
 - **`session/load` / `permission/respond` 未注册**：跨进程恢复会话与外部应答审批仍未接
-- **JetBrains 无写入与内置终端**：`fs/write` / `terminal/run` 返回 `-32001`，无 checkpoint，未做实数 IDE 手工验证
+- **JetBrains 写、终端、回滚点已实现但未人工点过**：`fs/write`、`terminal/run`、`checkpoint/*` 都有实现与断言，回滚点另经隔离 IDEA 自动链路验证；审批弹窗、终端和回滚菜单尚未在真 IDE 里人工操作
 - **MCP 只有 server，没有 client**：独立包 `packages/mcp` 让外部 MCP 客户端读写工作区；Core 不会消费外部 MCP 工具
 - **MCP server 未提供终端**：MCP 链路没有人类审批通道，按 fail-closed 不暴露 `run_terminal`
 - **VS Code 只注册了只读 `LanguageModelTool`**：`vibecoding_write_file` / `vibecoding_run_terminal` 不存在；原生 Chat 的工具调用组件已可产出、`vscode.lm.invokeTool` 能经 Core 读文件，但**真实 Chat 界面内 Chat Agent 自动编排并回灌工具结果尚未验证**（测试宿主没有可用 Chat Agent）

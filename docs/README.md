@@ -25,6 +25,7 @@
 | [`as-built/protocol-reference.md`](as-built/protocol-reference.md) | 帧格式、方法表（含实现状态）、字段、错误码、风险与模式、**两端实现矩阵**、改协议规则 | 现行 |
 | [`as-built/repo-map.md`](as-built/repo-map.md) | 逐文件说明 + "我想改 X 该动哪里" + 读代码顺序 + 不要做的事 | 现行 |
 | [`as-built/testing.md`](as-built/testing.md) | 五层测试、CI 四 job、本地工具链特殊情况、**目前证明不了的缺口** | 现行 |
+| [`verification/jetbrains-checkpoint-2026-12-31.md`](verification/jetbrains-checkpoint-2026-12-31.md) | JetBrains 回滚点在隔离 IDEA 中的真实链路验证记录 | 一次性记录 |
 
 ### `handbook/` —— 学习和查阅
 
@@ -88,5 +89,5 @@
 ## 待补
 
 - `docs/adr/` 后续按需追加：「Provider 抽象」「索引方案」「二进制签名与分发」
-- JetBrains 真机验证记录（`runIde` 是否成功、JCEF 是否渲染）——目前无人验证
+- JetBrains 其余真机验证记录（完整人工交互、审批弹窗、回滚菜单、终端）——回滚底层已有一份隔离自动记录，见 `verification/`
 - 协议 fixture 双向校验的设计说明（M1 前必须补）

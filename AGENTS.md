@@ -95,7 +95,7 @@ Gradle 跑不动时（沙箱/网络受限）：`scripts/check-kotlin.sh` 用 IDE
 | `session/cancel` | ✅ 真实中断（abort 网络流 → `turnEnd{stopReason:'cancelled'}`） |
 | `provider/list` `provider/configure` `provider/probe` | ✅ 已实现（密钥只在 Core 内存，不回显、不落盘） |
 | `checkpoint/list` `checkpoint/restore` | ✅ 已注册（校验参数；壳没声明 `checkpoint` 能力时回 `unsupportedOp`，不假装有） |
-| `request/editor`: `checkpoint/create` `checkpoint/settle` `checkpoint/list` `checkpoint/restore` | ✅ VS Code 壳（影子 git 仓库）；JetBrains 未实现 |
+| `request/editor`: `checkpoint/create` `checkpoint/settle` `checkpoint/list` `checkpoint/restore` | ✅ VS Code 与 JetBrains 壳（影子 git 仓库；JetBrains 快照覆盖未保存缓冲区，回滚写回 IDE、已打开文件进 undo 栈） |
 | `session/load` `permission/respond` `index/*` | ❌ 未注册 → `methodNotFound` |
 | `request/editor`: VS Code `fs/read` `fs/write` `fs/stat` `fs/previewDiff` `open/show` | ✅ |
 | `request/editor`: JetBrains `fs/stat` `fs/read` | ✅ |
@@ -113,7 +113,7 @@ Gradle 跑不动时（沙箱/网络受限）：`scripts/check-kotlin.sh` 用 IDE
 | `request/editor`: `fs/list` `fs/search` | ✅ 两端壳已实现（VS Code 走 `findFiles` 因而尊重 ignore 规则；JetBrains 走 `java.io.File`，**不读** `.gitignore`），逻辑各有真跑测试；Core 侧已由工具循环发出这些调用 |
 | `request/permission` 往返 | ✅ Core 侧 `PermissionBroker`（5 分钟超时；超时/非法/`requestId` 不匹配一律拒绝），壳侧两端有最小应答 |
 | Agent 循环 | ✅ v1（模型 → 工具 → 回灌，最多 12 步；步数/重复/取消三道刹车） |
-| checkpoint / 回滚 | ✅ VS Code：每轮第一次改文件前自动建快照（影子 git 仓库，不碰用户 `.git`），本轮结束补记"写完之后"；命令「回滚到某个版本」按文件回滚，用户手改过的只报冲突不覆盖。11 例真 git 单测 + 冒烟真回滚；**JetBrains 无**（如实声明 `checkpoint: false`），**没有真机人手点击验证** |
+| checkpoint / 回滚 | ✅ 两端：每轮第一次改文件前自动建快照（影子 git 仓库，不碰用户 `.git`），本轮结束补记"写完之后"；命令/菜单「回滚到某个版本」按文件回滚，用户手改过的只报冲突不覆盖；JetBrains 快照包含未保存缓冲区，回滚已打开文件走 `Document.setText`（进 undo 栈）。VS Code 11 例真 git 单测 + 冒烟真回滚；JetBrains 14 例真 git 断言 + 隔离 IDEA 自动链路 14 项通过；**没有真机人手点击验证**，二进制文件两端都不直接恢复 |
 | 上下文构建器（M2） | ✅ `packages/core/src/context.ts` + 两端壳采集（VS Code `src/context.ts`、JetBrains `PromptContext.kt`）：选区/当前文件/诊断由壳送来，`@文件`/`@文件夹/`（含 `"带空格路径"`、忽略代码块与邮箱）经壳的 `fs/read`/`fs/glob` 展开；优先级 选区 → 诊断 → 当前文件 → @文件 → @文件夹 → 终端 → 备注；预算取模型窗口 25%（4k–48k 字符），超限保留头尾并标注省略字符数，重复/预算不足/失败记入 `context` 事件的 `skipped`。**VS Code 单测覆盖采集逻辑；JetBrains 只过 `pnpm check:jb` 编译，未在真机跑过；真模型效果无数据** |
 | 多轮历史压缩（M2） | ✅ `packages/core/src/compaction.ts`：普通模型历史超窗口 65%（夹 8k–160k 字符）、小上下文模型（≤32k）按 35%（夹 4k–16k 字符）时，从最老完整轮次压成确定性摘要，最近 2 个完整轮次原样保留；绝不拆散 `assistant(tool_calls)` 与 `tool` 结果；小上下文还会把历史工具结果截到 500 字符并标注；摘要上限 6000 字符；摘要以 system 消息插在系统提示后；推 `compaction` 事件。可选 `summaryModel` 在压缩时用配置模型重写摘要，失败/未配置回退确定性摘要（路由用量暂不计入本轮汇总）。core 测试 193 条。**未在真模型上验证摘要质量，未做 planning 强模型路由** |
 | 黄金任务集（M2 评测） | 🟡 v1：**30 个任务**（含 2 个多文件），夹具为零依赖 JS 小库；`pnpm golden:replay` 在 CI 里守 harness 与隐藏测试（30/30，负向对照全红，可见测试 24/24 门禁，判分器做过变异验证）。**live 真模型无分数**（2026-12-31 试跑：真端点鉴权通过但余额 0，HTTP 402）；评测壳自实现 fs/terminal，不走真 IDE 壳，`diagnostics/get` 恒 `analyzed:0`。详见 [`docs/as-built/golden-tasks.md`](docs/as-built/golden-tasks.md) |
@@ -222,8 +222,8 @@ export PATH="$HOME/.local/bin:/opt/homebrew/bin:$HOME/.bun/bin:$PATH"
 6. Windows / Linux 的包**没在真机装过**：多平台产物能打出来，但能否装、能否跑未知。
    别在文档或对外的说法里把它当"已支持"
 7. M1：provider 接入 ✅ → 工具层（只读）✅ → VS Code 审批 UI + 渲染 ✅ → 写类工具 `write_file`
-   ✅（VS Code 端到端可用）→ checkpoint / 回滚 ✅（仅 VS Code）→
-   ~~JetBrains 审批 UI + `fs/write`~~ ✅（回滚仍只有 VS Code 有）→ 代码索引 L1 ✅
+   ✅（VS Code 端到端可用）→ checkpoint / 回滚 ✅（两端）→
+   ~~JetBrains 审批 UI + `fs/write`~~ ✅（回滚点已补）→ 代码索引 L1 ✅
    （词法符号 + BM25；向量/语义检索仍无）→ ~~诊断回灌 1.6~~ ✅（两端壳都取了数，
    真机未点）→ ~~`terminal/run`~~ ✅（两端壳都起进程，**真机未跑**；无 TTY）
    → 上下文构建器 ✅（选区/当前文件/诊断 + @文件/@文件夹 预算化注入；VS Code 采集有单测，JetBrains 仅编译通过）→ 多轮历史压缩 ✅（确定性摘要、保最近完整轮次、不拆工具配对；真模型质量未验证）→ 黄金任务集 v1 ✅（**30/30 个任务**，含 2 个多文件；判分器含可见测试门禁；replay 跑分进 CI；**live 真模型无数据**）
@@ -235,10 +235,12 @@ export PATH="$HOME/.local/bin:/opt/homebrew/bin:$HOME/.bun/bin:$PATH"
    同一个 run 里其余 8 个 job 全绿。判断方法：job 的 `started_at` 有值但 `steps` 为空。
    处置：等 macOS 队列缓解后重跑；macOS 行为本身靠本机 `pnpm preflight`（含 darwin-arm64 二进制真跑）兜底。
 
-8. **JetBrains 侧的写与审批没有真机验证**：`fs/write` + 审批弹窗靠 ① `pnpm check:jb`
-   （对真实 IDEA jar 全量编译）② `gradle --offline buildPlugin` 打包成功
+8. **JetBrains 侧审批弹窗仍没人工点过；回滚点已做隔离 IDEA 自动真机验证**：`fs/write` + 审批弹窗靠
+   ① `pnpm check:jb`（对真实 IDEA jar 全量编译）② `gradle --offline buildPlugin` 打包成功
    ③ `tools/WritePlanCheck.kt` 17 例断言（版本口径 / 换行归一 / 乐观锁 / diff 预览 / 审批策略）。
-   **没做**：在真 IDEA 里手点弹窗、真工程里确认 Ctrl+Z 能撤回、观察脏缓冲区的保存行为。
-   另外 JetBrains 侧仍无回滚点（`checkpoint: false`），写入只改缓冲区不替用户保存。
+   2026-12-31 在隔离配置的真实 IDEA 中用临时验证插件跑通 14 项：`fs/write` 写入未保存缓冲区、
+   回滚点 merge/hard、用户手改冲突不覆盖、删除 Agent 新建文件、回滚进 undo 栈、真实 Core 握手并
+   转发 `checkpoint/list`。**没做**：在真 IDEA 里手点审批弹窗与回滚菜单、观察人工保存流程。
+   回滚点已实现并声明 `capabilities.checkpoint = true`；写入仍只改缓冲区，落盘时机由用户决定。
 
 细化现状见 [`docs/vibecoding-plan/02-路线图.md`](docs/vibecoding-plan/02-路线图.md) 的「实际进度」表。

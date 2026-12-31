@@ -7,6 +7,25 @@
 
 ## [Unreleased]
 
+### 新增（JetBrains Checkpoint & Rollback，补齐 M1 回滚点）
+
+- JetBrains 壳新增回滚点：`CheckpointStore.kt` 镜像 VS Code 的影子 git 仓库语义
+  （`before`/`after` refs、固定身份、排除用户 `.git`、merge 冲突保护、`hard` 覆盖、新建文件回滚删除），
+  仓库放在 IDE 系统目录 `<system>/vibecoding/checkpoints/<sha256 前16位>`；`IdeCheckpointHost.kt`
+  负责真实 git 与 IDE 文件操作
+- JetBrains 快照覆盖未保存缓冲区（`FileDocumentManager.unsavedDocuments`），不会替用户保存；
+  回滚已打开文件走 `Document.setText`（进 undo 栈），未打开文件走 VFS；二进制文件两端都不直接恢复
+- `CoreConnection` 处理 `checkpoint/create|settle|list|restore` 并声明 `capabilities.checkpoint = true`；
+  新增「回滚到某个版本…」Tools/Project 菜单动作（`CheckpointRestoreAction`）
+- 测试：新增 `tools/CheckpointCheck.kt` 14 例真 git 断言与 `scripts/check-checkpoints.sh`（并入 `pnpm check:jb`）
+- 真实验证（2026-12-31）：在隔离配置的 IDEA 2026.1.4 中加载当前 `buildPlugin` 产物，
+  用临时 StartupActivity 驱动生产类完成 14 项（含未保存缓冲区、merge/hard、冲突保护、删除新建文件、
+  undo 栈、真实 Core 握手与 `checkpoint/list` 转发），全部通过；详见
+  `docs/verification/jetbrains-checkpoint-2026-12-31.md`
+- **未验证**：尚未在真 IDE 中人工点击审批弹窗或回滚菜单；临时验证插件不随产品发布
+- 文档同步：回滚点现状、能力协商、JetBrains 已有写入/终端/回滚的边界说明；协议注释更新；
+  根 `engines.node` 提升到 `>=22.12`（与 CI Node 22 对齐）
+
 ### 新增（MCP server / VS Code LanguageModelChatProvider 接入）
 
 - 新增独立包 `packages/mcp`：`vibecoding-mcp --workspace <dir> [--allow-write]`，基于 stdio

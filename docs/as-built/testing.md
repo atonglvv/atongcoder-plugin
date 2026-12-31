@@ -158,6 +158,7 @@ diff 预览、审批策略抽成不碰 IDE API 的 `WritePlan` / `ApprovalPolicy
 |---|---|---|
 | MCP server + 官方 MCP 客户端 | `packages/mcp/test/client.test.mjs` 已纳入 `pnpm test`：用 `@modelcontextprotocol/sdk` 的 `Client` + `StdioClientTransport` 真实 fork `packages/mcp/dist/index.js`，走通 `initialize` → `tools/list` → `tools/call`，只读拒绝写入、`--allow-write` 乐观锁、符号链接越界 | **未在 Cursor / Claude Code 客户端配置里验证** |
 | VS Code 真扩展宿主 | 在隔离 profile 安装本地 VSIX（VS Code 1.116.0），真实 `vscode.lm` API：`selectChatModels` 列出 `vibecoding:openai-compatible:real-vscode-model`；`model.sendRequest` 流式返回文本且请求带 6 个工具定义；模型返回 `read_file` 工具调用时 Provider 产出 `LanguageModelToolCallPart`；`vscode.lm.tools` 可见 6 个只读工具，`vscode.lm.invokeTool('vibecoding_read_file', ...)` 经 Core 读文件成功、越界路径被拒 | **原生 Chat 界面的 Agent 自动编排与工具结果回灌未验证**（测试宿主无可用 Chat Agent，干净 profile 下 `workbench.action.chat.open` 不发起模型请求）；真实外部模型端点未验证 |
+| JetBrains 真 IDEA 隔离自测（回滚点） | 在隔离配置的 IDEA 2026.1.4 中启动当前 `buildPlugin` 产物 + 临时 StartupActivity 验证插件；14 项全部通过：`fs/write` 进未保存缓冲区、快照含未保存内容、`checkpoint/list` 的 settle 统计、merge 恢复、冲突不覆盖、hard 覆盖、Agent 新建文件回滚删除、回滚进 undo 栈、真实 Core 握手后转发 `checkpoint/list` | **没人工点审批弹窗/回滚菜单**；仅 macOS arm64；临时验证插件不随产品发布，不能替代 CI 回归 |
 
 ### 5.3 仍未覆盖
 
@@ -166,7 +167,7 @@ diff 预览、审批策略抽成不碰 IDE API 的 `WritePlan` / `ApprovalPolicy
 | Windows / Linux 包能否真机安装运行 | 包已能打出（见 §5.5），但**只在 macOS 上真机验证过**；Windows/Linux 的壳与 Core 都没在真机跑过 | 真机手测，或 CI 里加装壳的 smoke |
 | 真实 Cursor / Claude Code 客户端接入 | 官方 SDK Client 已验证协议，但各客户端自己的配置 UI / 会话行为没有手工验证 | 真机安装客户端后按 README 配置并调用 |
 | 真实 VS Code Chat 界面工具回灌 | Provider 与 `LanguageModelTool` 分别验证通过，但 Chat Agent 是否在真实 UI 里自动调用并回灌未验证 | 在带 Chat Agent 的 VS Code 中按 README 手测 |
-| 权限审批与回滚的真机手测 | JetBrains 审批弹窗与 `fs/write` 未真机点过 | M1 收尾（见 [ADR-0003](../adr/0003-permission-and-rollback-are-m1-gate.md)） |
+| 权限审批与回滚的人工真机手测 | JetBrains 审批弹窗未人工点过；回滚菜单/命令未人工点过（回滚底层已由隔离 IDEA 自动脚本验证） | M1 收尾（见 [ADR-0003](../adr/0003-permission-and-rollback-are-m1-gate.md)） |
 
 ### 5.4 帧契约：TS 与 Kotlin 跑同一批字节（2026-12-29）
 

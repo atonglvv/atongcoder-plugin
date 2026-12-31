@@ -27,7 +27,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  NODE_VERSION: '22' # 与 engines.node >=20 对齐，取偶数 LTS 更稳
+  NODE_VERSION: '22' # 满足 engines.node >=22.12，取偶数 LTS 更稳
   BUN_VERSION: '1.5.0'
 
 jobs:

@@ -7,6 +7,7 @@ import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.command.WriteCommandAction
 import com.intellij.openapi.editor.Document
 import com.intellij.openapi.fileEditor.FileDocumentManager
+import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VirtualFile
@@ -152,6 +153,114 @@ class EditorGateway(
                 }
             }
         }
+    }
+
+    /**
+     * 回滚点用：未保存的缓冲区内容（工作区相对路径）。
+     *
+     * Agent 的 `fs/write` 只改 Document、不落盘；普通 git 快照只看磁盘就会把 Agent 的
+     * 改动整段漏掉。所以快照必须用这里的覆盖列表把缓冲区内容写进影子仓库的 index。
+     */
+    fun unsavedOverrides(): List<BufferOverride> {
+        val root = runCatching { workspaceRoot().canonicalFile }.getOrElse { workspaceRoot().absoluteFile }
+        val out = mutableListOf<BufferOverride>()
+        onEdt {
+            val dm = FileDocumentManager.getInstance()
+            for (doc in dm.unsavedDocuments) {
+                val vf = dm.getFile(doc) ?: continue
+                if (!vf.isInLocalFileSystem || vf.isDirectory) continue
+                val f = runCatching { File(vf.path).canonicalFile }.getOrElse { File(vf.path) }
+                if (!f.startsWith(root)) continue
+                val rel = f.relativeTo(root).invariantSeparatorsPath
+                if (rel.isEmpty()) continue
+                if (rel == ".git" || rel.startsWith(".git/") ||
+                    rel == ".vibecoding" || rel.startsWith(".vibecoding/")
+                ) continue
+                out += BufferOverride(rel, doc.text, if (f.canExecute()) "100755" else "100644")
+            }
+        }
+        return out
+    }
+
+    /** 回滚点用：读当前可见内容（缓冲区优先）；不存在返回 null。 */
+    fun readWorkingContent(path: String): String? {
+        val f = resolve(path)
+        val doc = onEdt { documentFor(f) }
+        if (doc != null) return doc.text
+        if (!f.isFile) return null
+        return runCatching { f.readText() }.getOrNull()
+    }
+
+    /**
+     * 回滚写回文件。已打开的文件走 `Document.setText`（进 undo 栈、保持脏），
+     * 没打开的文件直接通过 VFS 落盘；content=null 表示删除。
+     *
+     * 不直接 `File.writeText`：否则用户按 Ctrl+Z 撤销不了，编辑器缓冲区也会和磁盘打架。
+     */
+    fun restoreWorkingFile(path: String, content: String?) {
+        val f = resolve(path)
+        if (content == null) {
+            deleteFile(f)
+            return
+        }
+
+        var failure: Throwable? = null
+        onEdtVoid {
+            try {
+                val project = projectProvider()
+                val openDoc = documentFor(f)
+                if (openDoc != null) {
+                    if (openDoc.text != content) {
+                        WriteCommandAction.runWriteCommandAction(project, "Vibecoding 回滚 ${f.name}", null, {
+                            openDoc.setText(content)
+                            project?.let { PsiDocumentManager.getInstance(it).commitDocument(openDoc) }
+                        })
+                    }
+                    return@onEdtVoid
+                }
+                if (f.isFile) {
+                    val onDisk = runCatching { f.readText() }.getOrNull()
+                    if (onDisk == content) return@onEdtVoid
+                }
+                val vf = ensureVirtualFile(f)
+                    ?: throw IllegalStateException("无法在 IDE 里定位文件: ${f.path}")
+                WriteCommandAction.runWriteCommandAction(project, "Vibecoding 回滚 ${f.name}", null, {
+                    vf.setBinaryContent(content.toByteArray(Charsets.UTF_8))
+                })
+                LocalFileSystem.getInstance().refreshAndFindFileByIoFile(f)
+            } catch (t: Throwable) {
+                failure = t
+            }
+        }
+        failure?.let { throw it }
+    }
+
+    private fun deleteFile(f: File) {
+        var failure: Throwable? = null
+        onEdtVoid {
+            try {
+                val project = projectProvider()
+                val fs = LocalFileSystem.getInstance()
+                val vf = if (f.exists()) fs.refreshAndFindFileByIoFile(f) else null
+                if (vf != null) {
+                    val dm = FileDocumentManager.getInstance()
+                    dm.getCachedDocument(vf)?.let { doc ->
+                        if (dm.isDocumentUnsaved(doc)) dm.saveDocument(doc)
+                    }
+                    project?.let { FileEditorManager.getInstance(it).closeFile(vf) }
+                    WriteCommandAction.runWriteCommandAction(project, "Vibecoding 回滚删除 ${f.name}", null, {
+                        vf.delete(project)
+                    })
+                }
+                if (f.exists()) {
+                    f.delete()
+                    f.parentFile?.let { fs.refreshAndFindFileByIoFile(it) }
+                }
+            } catch (t: Throwable) {
+                failure = t
+            }
+        }
+        failure?.let { throw it }
     }
 
     /** 新建文件也走 IDE：先落一个空文件，再由调用方在同一处 `Document.setText` 填内容 */

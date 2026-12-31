@@ -18,8 +18,10 @@
 
 JetBrains 侧现在也有写能力了：`request/permission` 弹原生审批框（允许一次 / 本轮同类都允许 /
 改参数 / 拒绝，带 diff 预览），`fs/write` 走 `Document.setText` + `WriteCommandAction`，
-**写入进 IDEA 的 undo 栈**，用户 Ctrl+Z 撤得回来。代价是它没有影子 git 仓库，
-所以 JetBrains 如实声明 `capabilities.checkpoint = false`：那边**没有回滚点**，只能靠 undo。
+**写入进 IDEA 的 undo 栈**，用户 Ctrl+Z 撤得回来。JetBrains 也已经补齐回滚点：影子仓库在 IDE 系统目录，
+快照把未保存缓冲区内容覆盖进 index，回滚已打开文件走 `Document.setText` 进 undo 栈、未打开文件走 VFS。
+两端都声明 `capabilities.checkpoint = true`。证据：14 例真 git 断言 + 隔离 IDEA 自动链路 14 项通过；
+**尚未在真 IDE 里人工点审批弹窗或回滚菜单**。
 
 ## 2. 已经存在的代码
 
@@ -37,6 +39,8 @@ JetBrains 侧现在也有写能力了：`request/permission` 弹原生审批框�
 | `packages/core/src/permission-broker.ts` | `PermissionBroker`：`request/permission` 往返，把壳的答复变成 `PermissionDecision` |
 | `packages/core/src/checkpoint.ts` | `TurnCheckpoint`：一轮一份快照、首次写入前建、建不出来就阻断写入、结束补 settle |
 | `extensions/vscode/src/checkpoints.ts` | `CheckpointStore`：影子仓库的 `create` / `settle` / `list` / `restore`（只调 git CLI） |
+| `extensions/jetbrains/src/main/kotlin/.../CheckpointStore.kt` | JetBrains `CheckpointStore` + `CheckpointHost`：影子仓库、未保存缓冲区覆盖、冲突保护、hard、二进制文件报告冲突 |
+| `extensions/jetbrains/src/main/kotlin/.../IdeCheckpointHost.kt` | 生产宿主：影子仓库 `PathManager.getSystemPath()/vibecoding/checkpoints/<sha256 前16位>`，git 子进程，读写委托 `EditorGateway` |
 | `packages/core/src/server.ts` | turn 循环（工具调用、刹车、事件发射）、`request/permission` 接线、`checkpoint/*` 转发 |
 
 八个工具：`read_file`（带行号切片、优先读未保存 buffer）、`list_dir`（尊重 IDE 忽略规则）、
@@ -151,12 +155,14 @@ pending → [awaitingApproval → approved] → running → done / denied / fail
 
 ## 4.3 回滚点（checkpoint）
 
-**谁做**：Core 决策"什么时候该记"，壳做"怎么记"（`extensions/vscode/src/checkpoints.ts`）。
-Core 不碰文件系统，git 只在壳里跑。
+**谁做**：Core 决策"什么时候该记"，壳做"怎么记"（VS Code `extensions/vscode/src/checkpoints.ts`，
+JetBrains `CheckpointStore.kt` + `IdeCheckpointHost.kt`）。Core 不碰文件系统，git 只在壳里跑。
 
 **影子仓库**：`gitDir = <globalStorage>/checkpoints/<sha256(工作区根) 前16位>`，
 每次操作都显式 `--git-dir ... --work-tree <工作区根>`。因此：
 
+- **影子仓库位置**：VS Code 在 `<globalStorage>/checkpoints/<sha256 前16位>`；JetBrains 在 IDE 系统目录
+  `<system>/vibecoding/checkpoints/<sha256 前16位>`。
 - **不碰用户的 `.git`**：不建分支、不改 HEAD、不依赖用户 git 身份（用固定
   `identity` 环境变量 + `git commit-tree`）；测试里断言了用户仓库的 HEAD 与 reflog 不变
 - 影子仓库若被配到工作区内部（`globalStorage` 在仓库里就会这样），`git add` 会显式
@@ -182,7 +188,10 @@ Core 不碰文件系统，git 只在壳里跑。
 2. 当前内容 == `after` 的快照内容 ⇒ 视为"没人动过"，直接恢复成 `before`
 3. 当前内容 ≠ `after`（用户手改过），或快照没 `settle` ⇒ 进 `conflicts`，**不覆盖**
 4. `strategy: 'hard'` 才无条件覆盖；VS Code 面板的命令只用 `merge`
-5. `before` 里不存在的文件（Agent 新建的）→ 回滚时删除；删除走回收站
+5. `before` 里不存在的文件（Agent 新建的）→ 回滚时删除；VS Code 删除走回收站，JetBrains 走 VFS/IDE 删除
+6. 二进制文件不通过文本通道恢复：即使 `hard` 也只报冲突（`<二进制文件>` / `<回滚点不直接恢复二进制文件>`）
+7. JetBrains 快照额外把 `FileDocumentManager.unsavedDocuments` 的内容覆盖进影子 index，**不会替用户保存**；
+   回滚已打开文件进 undo 栈，未打开文件经 VFS 写回
 
 ## 4.5 代码索引与 `find_symbol` / `file_outline`
 
@@ -306,11 +315,12 @@ Core 只发 `terminal/run`，进程起在壳那边（Core 不许 `child_process`
 - ❌ **VS Code 审批卡片没做真机交互验证**：卡片渲染、按钮、改参数的 JSON 编辑框
   都是 webview 里的 DOM，冒烟测试只能验证"消息收发 + 决策结果"，
   不能验证"按钮点下去真的好看好用"
-- ⚠️ **回滚只在 VS Code 侧可用**，且有明确边界：
+- ⚠️ **回滚双端都有，但仍有明确边界**：
   ① 只回滚 Agent 这一轮动过的文件，不是"整仓时间旅行"（不做 git reset，也不碰未跟踪文件之外的改动）；
-  ② 面板里的冲突目前只能"报告出来让你自己处理"，没有逐文件挑拣的 UI；
-  ③ **JetBrains 侧没有回滚点**（如实声明 `checkpoint: false`）；
-  ④ 回滚命令是通过真 git 验证的（冒烟里恢复成功），但**没有真机 IDE 里的人手点击验证**
+  ② 冲突目前只能"报告出来让你自己处理"，没有逐文件挑拣的 UI；
+  ③ 二进制文件不直接恢复，即使 `hard` 也只报冲突；
+  ④ VS Code 回滚在冒烟里用真 git 验证；JetBrains 底层经隔离 IDEA 自动链路 14 项验证，
+     但**回滚命令/菜单没有真机 IDE 里的人手点击验证**
 - ⚠️ `approveTurn`（本轮同类都放行）在 VS Code 面板里可用，但**没有测试覆盖它的持续效果**：
   测试只证明"这条决策被正确转成 `PermissionDecision`"，
   "下一次同类调用真的不再问人"由 Core 侧 `permission.test.ts` 覆盖
@@ -336,10 +346,10 @@ Core 只发 `terminal/run`，进程起在壳那边（Core 不许 `child_process`
 | 文件枚举 `fs/glob` | `workspace.findFiles(RelativePattern(第一个工作区根))`，`\` 归一成 `/`，去重排序 | 自写 glob（`**`/`*`/`?`，大小写不敏感，跳过 `node_modules`/`build`/`dist`/`.gradle`/`.idea`/`vendor`/`target` 与点开头目录）；**截断时返回的是遍历序前缀，不是全局字典序前 N** |
 | `request/permission` | 面板审批卡片（允许一次 / 本轮同类都允许 / 改参数 / 拒绝），面板不可见时回落原生 modal；`read` 自动放行 | 原生 `DialogWrapper` 弹窗（同上四选一，带 diff 预览）；`read` 自动放行，弹窗起不来时 fail closed |
 | `fs/write` | ✅ `WorkspaceEdit` 或 `writeFile` + `baseVersion` 校验 + `conflict` | ✅ `Document.setText` + `WriteCommandAction`（进 undo 栈），`appliedVia: "psi"`，版本口径 `sha256:<hex>` |
-| `checkpoint/*` | ✅ 影子 git 仓库：`create` / `settle` / `list` / `restore`（命令「回滚到某个版本」） | ❌ 未实现，握手时如实声明 `checkpoint: false` |
+| `checkpoint/*` | ✅ 影子 git 仓库：`create` / `settle` / `list` / `restore`（命令「回滚到某个版本」） | ✅ 影子仓库在 IDE 系统目录；快照覆盖未保存缓冲区，回滚已打开文件进 undo 栈、未打开走 VFS；菜单「回滚到某个版本…」；二进制文件只报冲突 |
 | 逻辑单测 | `extensions/vscode/test/file-ops.test.mjs`（含 4 例 glob，真实临时目录；`pnpm --filter vibecoding-vscode test` 共 34 例） | `extensions/jetbrains/tools/FileOpsCheck.kt`（20 项，真实临时目录） |
-| 写/审批逻辑单测 | `extensions/vscode/test/*.test.mjs`（含乐观锁与冲突） | `extensions/jetbrains/tools/WritePlanCheck.kt`（17 例：版本口径、换行归一、乐观锁、diff 预览、审批策略） |
-| 命令 | `pnpm --filter vibecoding-vscode test` | `bash scripts/check-file-ops.sh`、`bash scripts/check-write-plan.sh`（`pnpm check:jb` 内含） |
+| 写/审批逻辑单测 | `extensions/vscode/test/*.test.mjs`（含乐观锁与冲突） | `extensions/jetbrains/tools/WritePlanCheck.kt`（17 例：版本口径、换行归一、乐观锁、diff 预览、审批策略）；`tools/CheckpointCheck.kt`（14 例真 git 回滚点断言） |
+| 命令 | `pnpm --filter vibecoding-vscode test` | `bash scripts/check-file-ops.sh`、`bash scripts/check-write-plan.sh`、`bash scripts/check-checkpoints.sh`（`pnpm check:jb` 内含） |
 
 两端刻意保持的行为约定：
 

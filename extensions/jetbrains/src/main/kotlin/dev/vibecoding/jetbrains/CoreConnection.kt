@@ -34,6 +34,7 @@ class CoreConnection(
      * 不会阻塞 EDT；但一次长命令会占住读帧线程，期间其它 editor op 排队。
      */
     private val terminal = TerminalGateway(editor, onLog)
+    private val checkpointStores = ConcurrentHashMap<String, CheckpointStore>()
     private val nextId = AtomicLong(1)
     private val pending = ConcurrentHashMap<Long, CompletableFuture<JsonNode>>()
 
@@ -94,9 +95,9 @@ class CoreConnection(
                 put("terminal", true)
                 put("diagnostics", true)
                 put("psiAwareEdit", true) // JetBrains 独有能力：结构化改写
-                // 回滚点还没在 JetBrains 侧实现（没有影子仓库、也没有写入通道），
-                // 如实声明 false：Core 会因此不假装本轮"可回滚"。
-                put("checkpoint", false)
+                // JetBrains 回滚点已实现：影子仓库在 IDE 系统目录，快照覆盖未保存缓冲区，
+                // 回滚写回走 IDE（已打开文件进 undo 栈）。声明 true 后 Core 才会让用户回滚。
+                put("checkpoint", true)
             }
         }
 
@@ -141,6 +142,8 @@ class CoreConnection(
         }
         write(proc, msg)
     }
+
+    fun isRunning(): Boolean = process?.isAlive == true
 
     fun stop() {
         closed = true
@@ -405,9 +408,76 @@ class CoreConnection(
                     }
                 }
             }
+            // 回滚点：所有 git 操作都在影子仓库里，绝不碰用户工作区的 .git。
+            // 建快照/补拍 after 会在 Core 每次写文件前/一轮结束后被调用。
+            "checkpoint/create" -> {
+                val turnId = params?.path("turnId")?.asText()?.takeIf { it.isNotBlank() }
+                    ?: throw IllegalArgumentException("checkpoint/create 缺少非空的 turnId")
+                val label = params?.path("label")?.asText().orEmpty()
+                val info = checkpointStore().create(CheckpointCreateInput(turnId, label))
+                onLog("已记下回滚点 ${info.id}（${info.label}）")
+                checkpointInfoJson(info)
+            }
+            "checkpoint/settle" -> {
+                val checkpointId = params?.path("checkpointId")?.asText()?.takeIf { it.isNotBlank() }
+                    ?: throw IllegalArgumentException("checkpoint/settle 缺少非空的 checkpointId")
+                checkpointStore().settle(checkpointId)
+                mapper.createObjectNode().put("ok", true)
+            }
+            "checkpoint/list" -> {
+                val limit = params?.path("limit")?.asInt(20) ?: 20
+                if (limit !in 1..200) throw IllegalArgumentException("checkpoint/list 的 limit 必须在 1..200")
+                val items = checkpointStore().list(limit)
+                mapper.createArrayNode().also { arr -> items.forEach { arr.add(checkpointInfoJson(it)) } }
+            }
+            "checkpoint/restore" -> {
+                val checkpointId = params?.path("checkpointId")?.asText()?.takeIf { it.isNotBlank() }
+                    ?: throw IllegalArgumentException("checkpoint/restore 缺少非空的 checkpointId")
+                val strategy = params?.path("strategy")?.takeIf { !it.isMissingNode && !it.isNull }?.asText()
+                    ?: "merge"
+                if (strategy != "merge" && strategy != "hard") {
+                    throw IllegalArgumentException("checkpoint/restore 的 strategy 只能是 merge 或 hard")
+                }
+                val res = checkpointStore().restore(checkpointId, strategy)
+                onLog("回滚 ${checkpointId}：恢复 ${res.restored.size} 个，冲突 ${res.conflicts.size} 个")
+                mapper.createObjectNode().apply {
+                    put("ok", res.ok)
+                    putArray("restored").also { arr -> res.restored.forEach { arr.add(it) } }
+                    putArray("conflicts").also { arr ->
+                        res.conflicts.forEach { c ->
+                            arr.addObject().apply {
+                                put("path", c.path)
+                                put("ours", c.ours)
+                                put("theirs", c.theirs)
+                            }
+                        }
+                    }
+                }
+            }
             else -> throw UnsupportedOperationException("尚未实现编辑器操作: $op")
         }
     }
+
+    private fun checkpointStore(): CheckpointStore {
+        val root = runCatching { editor.workspaceRoot().canonicalFile }
+            .getOrElse { editor.workspaceRoot().absoluteFile }
+        return checkpointStores.computeIfAbsent(root.path) {
+            CheckpointStore(IdeCheckpointHost(editor, root))
+        }
+    }
+
+    private fun checkpointInfoJson(info: CheckpointInfo): ObjectNode =
+        mapper.createObjectNode().apply {
+            put("id", info.id)
+            put("turnId", info.turnId)
+            put("createdAt", info.createdAt)
+            put("label", info.label)
+            put("filesChanged", info.filesChanged)
+            put("added", info.added)
+            put("removed", info.removed)
+            put("settled", info.settled)
+            put("before", info.before)
+        }
 
     /**
      * `request/permission` 的落点：read 自动放行，其余弹原生审批框。

@@ -83,10 +83,14 @@ vibecoding/
 | 文件 | 行数 | 干什么 |
 |---|---|---|
 | `src/main/kotlin/.../Framing.kt` | 85 | Kotlin 侧帧编解码（与 TS 版本对等实现，**这就是需要 fixture 校验的地方**） |
-| `.../CoreConnection.kt` | 起进程、握手、请求配对、`fs/*` / `diagnostics/get` / `terminal/run` / `request/permission` 实现、其余 op 返回 `-32001` |
+| `.../CoreConnection.kt` | 起进程、握手、请求配对、`fs/*` / `diagnostics/get` / `terminal/run` / `request/permission` / `checkpoint/*` 实现、其余 op 返回 `-32001` |
 | `.../Terminal.kt` | 213 | 终端纯逻辑：`buildCommand`（posix / win32）、`truncate`（按码点字节）、`detectInteractive`（启发式）、`resolveCwd`（拒越界/不存在）、`Outcome.toWire` |
 | `.../TerminalGateway.kt` | 173 | `ProcessBuilder` + 两个 daemon 读线程 + `BoundedSink`、`destroy()`→2s→`destroyForcibly()`、stdin 立即 close |
-| `.../ChatPanel.kt` | 237 | `VibecodingToolWindowFactory` + JCEF 面板 + 输入输出 |
+| `.../ChatPanel.kt` | — | `VibecodingToolWindowFactory` + JCEF 面板 + 输入输出 + 回滚点选择/确认 |
+| `.../EditorGateway.kt` | — | 文件读写（缓冲区优先、`WriteCommandAction` 进 undo 栈）、未保存缓冲区枚举、回滚写回/删除 |
+| `.../CheckpointStore.kt` | — | 回滚点影子 git 仓库：create/settle/list/restore、未保存缓冲区覆盖、merge 冲突保护、hard、二进制拒绝 |
+| `.../IdeCheckpointHost.kt` | — | 生产宿主：影子仓库放 IDE 系统目录，git 子进程读写，未保存缓冲区与回滚委托 `EditorGateway` |
+| `.../CheckpointRestoreAction.kt` | — | Tools/Project 菜单「回滚到某个版本…」入口 |
 | `.../PromptContext.kt` | — | 上下文采集：selectedTextEditor 选区 / 当前文件 / 诊断（最多 20 条，>200k 字符不传） |
 | `src/main/resources/META-INF/plugin.xml` | — | 插件 id `dev.vibecoding`、toolWindow 注册、只依赖 `com.intellij.modules.platform`（保证 Community 可用） |
 | `build.gradle.kts` | — | IntelliJ Platform Gradle Plugin **2.20.1**、`intellijIdea(platformVersion)`、JDK 21 |
@@ -103,6 +107,7 @@ vibecoding/
 | `package-jetbrains.mjs` | 按平台打 zip：确认 Core 二进制 → `gradle buildPlugin -PcorePlatform=<平台>`。Gradle 取 `$GRADLE_CMD` → PATH → `./gradlew` |
 | `check-kotlin.sh` | 用 IDEA 自带 jars 直接 `kotlinc` 编译 JetBrains 源码（`-Xskip-metadata-version-check`）。**Gradle 跑不动时的快速替代** |
 | `check-terminal.sh` | 只编译 `Terminal.kt` + `TerminalCheck.kt` 跑 19 项断言（不需要 IDEA jar，并入 `pnpm check:jb` / `pnpm check:terminal`） |
+| `check-checkpoints.sh` | 只编译 `CheckpointStore.kt` + `CheckpointCheck.kt` 跑 14 项真 git 断言（不需要 IDEA jar，并入 `pnpm check:jb`） |
 | `golden.mjs` | 黄金任务集跑分器：真 Core 二进制 + 评测壳（真 fs / 真 spawn）+ 隐藏测试判分；`--mode replay`（假模型，CI）与 `--mode live`（真 provider，本地）。详见 `docs/as-built/golden-tasks.md` |
 
 ### golden/
