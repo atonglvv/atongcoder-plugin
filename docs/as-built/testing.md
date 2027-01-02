@@ -48,7 +48,7 @@ pnpm verify          # = typecheck + build + plain:check + 所有测试 + VS Cod
 | 单元：权限 / 审批往返 / 工具 / 回滚 | `packages/core/test/{permission,permission-broker,tools,checkpoint}.test.ts` | 50 / 6 / 45 / 8 | 路径逃逸与模式、敏感路径硬拒绝（yolo/审批不能放行、工具预检先于读文件）、审批超时拒绝、工具经壳执行与拒绝零 IPC、诊断过滤与截断、`run_terminal` 审批/越界/超时/脱敏先于截断、取消时发 `terminal/cancel` 并返回 `cancelled`、开始前已取消不发起调用、快照幂等 |
 | 单元：终端输出截断 | `packages/core/test/terminal-output.test.ts` | 10 | 头 25%/尾 75% 预算、永不超上限、多字节不留 `U+FFFD`、正好等于上限不算截断、退化只留尾 |
 | 契约：零原生模块 | `packages/core/scripts/check-plain.ts` | 规则集 | Core 里没有 fs/child_process/IDE API 依赖 |
-| 冒烟：壳链路 | `extensions/vscode/test/smoke.mjs` | 22 项断言 | 壳取设置+密钥 → 下发 provider 配置 → 真流式 SSE → 事件到 webview；含 LM Provider 列模型 → 经 Core 流式补全 → `progress` 文本增量；6 个只读 `LanguageModelTool` 经 Core `tool/invoke` 读真文件、越界被拒；未保存 buffer 编辑通知经 300ms 防抖刷新索引，且 `index_l1_v1` 经壳 storage 落盘（stub VS Code API + 真 Core/假端点） |
+| 冒烟：壳链路 | `extensions/vscode/test/smoke.mjs` | 23 项断言 | 壳取设置+密钥 → 下发 provider 配置 → 真流式 SSE → 事件到 webview；模型请求经壳下发的 CONNECT 代理访问自签 HTTPS 端点并校验额外 CA，可断言代理连接次数与 Core 网络日志；含 LM Provider 列模型 → 经 Core 流式补全 → `progress` 文本增量；6 个只读 `LanguageModelTool` 经 Core `tool/invoke` 读真文件、越界被拒；未保存 buffer 编辑通知经 300ms 防抖刷新索引，且 `index_l1_v1` 经壳 storage 落盘（stub VS Code API + 真 Core/假端点） |
 | 逻辑：JetBrains 企业策略 | `extensions/jetbrains/tools/PolicyCheck.kt`（`pnpm check:jb`） | 5 | 完整解析与空白裁剪、省略字段、非法策略 fail closed、环境变量/工作区定位规则、文件缺失/目录/超大文件错误 |
 | 逻辑：JetBrains 配置判定 | `extensions/jetbrains/tools/ProviderConfigCheck.kt`（`pnpm check:jb`） | 24 | 没 key 该不该下发、apiKey 省略 vs 空串、未知 provider 回落、embeddingModel 去空格/始终下发/清除与 describe 不含密钥；网络配置空值不下发、代理/NO_PROXY/strictSSL、CA 作为 PEM 下发、describe 不含凭据、相对 CA 路径拒绝（kotlinc 直跑） |
 | 逻辑：JetBrains 文件枚举/检索/glob | `extensions/jetbrains/tools/FileOpsCheck.kt`（`pnpm check:jb`） | 27 | 真实临时目录上的递归、深度/条数上限、忽略规则、正则与非法正则、`**`/`*`/`?`/花括号 glob 与截断；根/嵌套 `.gitignore` 的锚定、取反、目录剪枝同时覆盖 glob 与检索、敏感路径策略与 TS 对齐、敏感文件不列出/不检索/不 glob、普通隐藏文件仍可搜、符号链接跳过 |
@@ -218,6 +218,16 @@ HTTP `/embeddings` 服务接入；由临时壳脚本拉起编译后的真实 Cor
 | 会话恢复的壳侧真机手测 | Core 跨进程恢复与 VS Code 壳重启恢复已有自动化覆盖；JetBrains 仅覆盖存档纯逻辑与编译，**未在真 IDEA 验证重启恢复和历史渲染**；真实外部模型端点未验证 | 在真 IDE 用例：发消息 → 关 IDE/重启 → 重开面板确认历史与续聊；再补真实模型往返 |
 | 索引编辑刷新的壳侧真机手测 | Core 缓存/校准、连续编辑合并写与多窗口旧存档版本校准均由单测覆盖，VS Code 冒烟覆盖未保存 buffer 编辑通知与 `index_l1_v1` 落盘；JetBrains 的 `DocumentListener` 与 `fs/stat.version` 仅通过编译与既有纯逻辑检查，**未在真 IDEA 验证编辑后自动刷新** | 在真 IDEA 打开带索引的 Kotlin/TS 文件，编辑但不保存 → 调 `find_symbol` 确认新符号可见；再重启确认缓存复用 |
 | 多窗口并发写入的真机验证 | 单测只证明“旧窗口后写整份存档后，新窗口按版本校准能收敛”；没有跨进程锁、没有真双窗口并发写压力测试 | 在真 IDE 开两个窗口同仓库交替编辑与重启，确认最终索引包含两边的最新内容 |
+
+**企业网络真机验收清单（自动化边界之外）**
+
+自动化已覆盖 Core transport、真实子进程 `initialize.network`、VS Code 壳设置下发与无头冒烟；以下只用于补真 IDE 设置页与平台证书链证据：
+
+1. 在仓库根运行 `pnpm network:lab`，保持终端运行。
+2. VS Code：填入打印的 `Proxy`、`Base URL`、`Extra CA File`，`Model` 填 `lab-model`，`Strict SSL` 勾选；保存后重载窗口。JetBrains：在设置页填同样四项并勾选「校验 TLS 证书」，保存后重新打开面板。
+3. 发一条消息，应看到模型流式回复「企业网络链路可用」；实验台终端应出现 `[proxy] CONNECT` 与 `[model] POST /chat/completions`。
+4. 负向检查：清空 Extra CA 文件并保持 Strict SSL 开启，重启 Core 后请求应因自签证书失败；再只把 Strict SSL 关掉，应成功。验证后恢复严格校验。
+5. 该清单尚未由自动化执行；在真机勾选并确认后，再把结果写回本表。不要把 `strictSSL=false` 留在生产配置。
 
 ### 5.4 帧契约：TS 与 Kotlin 跑同一批字节（2026-12-29）
 

@@ -117,8 +117,9 @@ MCP 客户端配置里用 `command: "node"`、`args: ["<仓库绝对路径>/pack
 - **环境变量兜底**：未在壳里显式配置时，Core 读取 `VIBECODING_PROXY` / `HTTPS_PROXY` / `HTTP_PROXY`、`NO_PROXY`，以及 `VIBECODING_PROXY_STRICT_SSL`。不会为了自签环境自动忽略 `NODE_TLS_REJECT_UNAUTHORIZED=0`；需要关闭严格校验时必须显式配置。
 - **生效方式**：网络配置属于 Core 进程级 `initialize.network`，修改后需重启 Core（VS Code 重载窗口 / JetBrains 重新打开面板）。只支持 `http://` / `https://` 代理，**不支持 SOCKS**；额外 CA 只接收 PEM 内容（由壳读文件，Core 不访问 fs）。
 - **安全边界**：代理 URL 中的账号密码不会出现在日志或错误文案里；日志只输出是否配置、协议与主机摘要。
+- **真机验收**：运行 `pnpm network:lab` 会启动本地自签 HTTPS 假模型和 CONNECT 代理，并打印要填的 Base URL、Proxy、Extra CA File 等值；在 IDE 设置页填入后重启 Core，发一条消息，终端出现 `[proxy] CONNECT` 与 `[model] POST` 即说明整条链路通。它不是生产代理，只用于验收设置页与证书配置。
 
-**已验证**：本地真实 HTTPS 端点 + 自签证书 + 真实 CONNECT 代理，覆盖严格校验、显式关闭校验、`NO_PROXY` 绕过、代理鉴权与错误脱敏、OpenAI/Anthropic 流式请求、embedding 请求，以及 `initialize.network` → 配置 provider → probe 的真实子进程 e2e。**未验证**：真实企业代理设备、Windows/Linux 证书链差异、真 IDE 设置界面手工操作。
+**已验证**：本地真实 HTTPS 端点 + 自签证书 + 真实 CONNECT 代理，覆盖严格校验、显式关闭校验、`NO_PROXY` 绕过、代理鉴权与错误脱敏、OpenAI/Anthropic 流式请求、embedding 请求，以及 `initialize.network` → 配置 provider → probe 的真实子进程 e2e；VS Code 无头冒烟也已走「壳设置 → `initialize.network` → CONNECT 代理 → 自签 HTTPS 模型」。**未验证**：真实企业代理设备、Windows/Linux 证书链差异、真 IDE 设置界面手工操作。
 
 ### VS Code 原生 Chat 模型接入
 
@@ -246,9 +247,9 @@ pnpm run probe dist/core/vibecoding-core-darwin-arm64
 | 内联指令（M3） | ✅ Core 假模型 e2e + 5 项提示词单测 + 两端壳各 5 项纯逻辑测试；**真 IDE 交互与真模型未验证** | `packages/core/test/{inline-edit,e2e}.test.ts`、`extensions/vscode/test/inlineEdit.test.mjs`、`extensions/jetbrains/tools/InlineEditCheck.kt` |
 | Core 二进制自检 | ✅ `--version` 正常，Mach-O arm64，133MB | `dist/core/vibecoding-core-darwin-arm64` |
 | 跨进程会话恢复 | ✅ Core e2e 跨进程 + VS Code 壳冒烟重启恢复；JetBrains 仅纯逻辑/编译 | `packages/core/test/e2e.test.ts`、`extensions/vscode/test/smoke.mjs`、`extensions/jetbrains/tools/SessionStorageCheck.kt` |
-| VS Code 壳全链路 | ✅ 无头冒烟 22 项断言全部通过，退出码 0，无孤儿进程 | `extensions/vscode/test/smoke.mjs` |
+| VS Code 壳全链路 | ✅ 无头冒烟 23 项断言全部通过，退出码 0，无孤儿进程；模型请求经真实 CONNECT 代理与自签 HTTPS | `extensions/vscode/test/smoke.mjs` |
 | Core 零原生模块护栏 | ✅ 通过 | `pnpm plain:check` |
-| 协议/核心单测总数 | ✅ protocol 143 / Core 277 / MCP 17 / VS Code 91 / JetBrains 策略检查 5 | `pnpm verify`、`pnpm check:jb` |
+| 协议/核心单测总数 | ✅ protocol 143 / Core 287 / MCP 17 / VS Code 91 / JetBrains 配置检查 24 | `pnpm verify`、`pnpm check:jb` |
 | 五平台交叉编译 | ✅ 产物均能生成（含 linux-arm64，133–155MB/个） | `pnpm core:pack` |
 | JetBrains 壳 | ✅ CI 打包通过（`kotlinc` 对真实 IDEA jar 全量编译 + `buildPlugin`），产物 `jetbrains-plugin` 可下载；本地 `pnpm check:jb` 通过 | CI `jetbrains` job + `scripts/check-kotlin.sh`、`check-file-ops.sh`（27 项，含敏感路径与符号链接）、`check-checkpoints.sh`（15 项，含敏感文件不进快照/旧快照不回滚）、`check-write-plan.sh` |
 | Windows / Linux 运行 | ✅ 真机跑通 `--version` + 握手 | CI `smoke-binary` job（三平台矩阵） |

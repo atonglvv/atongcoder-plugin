@@ -33,6 +33,7 @@
     "check:jb": "bash scripts/check-kotlin.sh && bash scripts/check-policy.sh && bash scripts/check-provider-config.sh && bash scripts/check-file-ops.sh && bash scripts/check-write-plan.sh && bash scripts/check-diagnostics.sh && bash scripts/check-checkpoints.sh && bash scripts/check-session-storage.sh && bash scripts/check-terminal.sh && bash scripts/check-inline-edit.sh",
     "check:version": "node scripts/check-version.mjs",
     "probe:host": "node scripts/probe-host.mjs",
+    "network:lab": "node scripts/network-lab.mjs",
     "ci:status": "node scripts/ci-status.mjs",
     "preflight": "pnpm run verify && pnpm run core:pack:host && pnpm run probe:host && pnpm run golden:replay",
     "check:inline-edit": "bash scripts/check-inline-edit.sh"

@@ -13,7 +13,9 @@
 //
 // 运行前置：pnpm --filter vibecoding-vscode build && pnpm core:pack darwin-arm64
 
-import { createServer } from 'node:http'
+import { createServer as createHttpServer } from 'node:http'
+import { createServer as createHttpsServer } from 'node:https'
+import { connect as netConnect } from 'node:net'
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -68,7 +70,19 @@ function replyPlan(body) {
   return { text: ['反向调用', '链路', '可用'], toolCall: false }
 }
 
-const mockModel = createServer((req, res) => {
+const CERT_DIR = join(HERE, '..', '..', '..', 'packages', 'core', 'test', 'fixtures')
+const TLS_CERT_PATH = join(CERT_DIR, 'localhost-cert.pem')
+const TLS_KEY_PATH = join(CERT_DIR, 'localhost-key.pem')
+const mockSockets = new Set()
+const trackSocket = (socket) => {
+  mockSockets.add(socket)
+  socket.on('close', () => mockSockets.delete(socket))
+}
+
+const mockModel = createHttpsServer({
+  cert: readFileSync(TLS_CERT_PATH, 'utf8'),
+  key: readFileSync(TLS_KEY_PATH, 'utf8'),
+}, (req, res) => {
   let body = ''
   req.on('data', (c) => {
     body += c.toString('utf8')
@@ -103,8 +117,39 @@ const mockModel = createServer((req, res) => {
     res.end()
   })
 })
+mockModel.on('connection', trackSocket)
 await new Promise((r) => mockModel.listen(0, '127.0.0.1', r))
-const MOCK_URL = `http://127.0.0.1:${mockModel.address().port}`
+const MOCK_URL = `https://127.0.0.1:${mockModel.address().port}`
+
+// 真实 CONNECT 代理：把「壳设置 → Core initialize.network → 代理隧道 → 自签 HTTPS 模型」
+// 整条链路纳入同一个无头冒烟，而不是只在 Core 单测里验证 transport。
+let proxyConnects = 0
+const proxySockets = new Set()
+const trackProxySocket = (socket) => {
+  proxySockets.add(socket)
+  socket.on('close', () => proxySockets.delete(socket))
+}
+const mockProxy = createHttpServer()
+mockProxy.on('connection', trackProxySocket)
+mockProxy.on('connect', (req, socket, head) => {
+  const [host, port] = String(req.url ?? '').split(':')
+  if (!host || !port) {
+    socket.destroy()
+    return
+  }
+  proxyConnects += 1
+  const upstream = netConnect(Number(port), host, () => {
+    socket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+    if (head.length > 0) upstream.write(head)
+    upstream.pipe(socket)
+    socket.pipe(upstream)
+  })
+  trackProxySocket(upstream)
+  upstream.on('error', () => socket.destroy())
+  socket.on('error', () => upstream.destroy())
+})
+await new Promise((r) => mockProxy.listen(0, '127.0.0.1', r))
+const MOCK_PROXY_URL = `http://127.0.0.1:${mockProxy.address().port}`
 
 const SMOKE_FILE_TEXT = 'export const answer = 42\n// smoke: 反向读取\n'
 const SMOKE_NEW_TEXT = 'export const answer = 43\n// smoke: 反向读取\n'
@@ -257,8 +302,14 @@ const vscodeStub = {
         if (key === 'provider') return 'openai-compatible'
         if (key === 'baseUrl') return MOCK_URL
         if (key === 'model') return 'smoke-model'
+        if (key === 'proxy') return MOCK_PROXY_URL
+        if (key === 'noProxy') return ['not-this-host.invalid']
+        if (key === 'extraCaFile') return TLS_CERT_PATH
+        if (key === 'strictSSL') return true
         return dflt
       },
+      // 真实 VS Code 有 inspect；壳用它区分「用户显式关了校验」与默认值
+      inspect: (key) => (key === 'strictSSL' ? { workspaceValue: true } : undefined),
     }),
     // 真读写磁盘（FileType.File = 1）：checkpoint 的影子仓库要用真内容
     fs: {
@@ -721,6 +772,13 @@ if (workspaceState.get('vibecoding.sessionId') !== oldSessionId) {
 }
 console.log('✓ 关面板重启 Core 后恢复同一会话：历史回显且模型请求延续旧对话')
 
+// 网络配置确实由壳下发、经真实代理访问自签 HTTPS 端点，而不是 Core 偷偷直连
+if (proxyConnects === 0) fail('模型请求没有经过壳配置的 CONNECT 代理')
+if (!outputs.some((l) => l.includes('[network] proxy=') && l.includes('extraCA=1 strictSSL=true'))) {
+  fail(`壳下发的网络配置未在 Core 日志体现：${outputs.filter((l) => l.includes('[network]')).join(' | ')}`)
+}
+console.log(`✓ 企业网络链路：壳设置 → initialize.network → CONNECT 代理（${proxyConnects} 次）→ 自签 HTTPS 模型`)
+
 // 收尸：必须能干净退出，不留孤儿进程，临时工作区也不留在磁盘上
 for (const dir of [WS_ROOT, STORAGE_DIR]) {
   try {
@@ -732,7 +790,12 @@ for (const dir of [WS_ROOT, STORAGE_DIR]) {
 }
 ext.deactivate()
 await new Promise((r) => setTimeout(r, 800))
-mockModel.close()
+for (const socket of mockSockets) socket.destroy()
+for (const socket of proxySockets) socket.destroy()
+mockSockets.clear()
+proxySockets.clear()
+await new Promise((r) => mockProxy.close(() => r()))
+await new Promise((r) => mockModel.close(() => r()))
 
 const stubMessages = outputs.filter((l) => l.includes('[client]'))
 console.log('✓ 客户端日志条数:', stubMessages.length)

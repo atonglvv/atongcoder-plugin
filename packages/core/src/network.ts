@@ -342,7 +342,7 @@ export class NetworkTransport {
         agent: false,
         ...(isHttpsProxy
           ? {
-              servername: proxy.url.hostname,
+              servername: isIpLiteral(proxy.url.hostname) ? undefined : proxy.url.hostname,
               ca: this.caOptions,
               rejectUnauthorized: this.strictSSL,
             }
@@ -454,7 +454,7 @@ export class NetworkTransport {
         headers,
         agent: false,
         ...(isHttpsProxy
-          ? { servername: proxy.url.hostname, ca: this.caOptions, rejectUnauthorized: this.strictSSL }
+          ? { servername: isIpLiteral(proxy.url.hostname) ? undefined : proxy.url.hostname, ca: this.caOptions, rejectUnauthorized: this.strictSSL }
           : {}),
       }
       const requestFn = isHttpsProxy ? httpsRequest : httpRequest
@@ -464,7 +464,7 @@ export class NetworkTransport {
     const opts = requestOptionsForTransport(target, init, headers, {
       agent: false,
       ...(target.protocol === 'https:'
-        ? { servername: target.hostname, ca: this.caOptions, rejectUnauthorized: this.strictSSL }
+        ? { servername: isIpLiteral(target.hostname) ? undefined : target.hostname, ca: this.caOptions, rejectUnauthorized: this.strictSSL }
         : {}),
     })
     const requestFn = target.protocol === 'https:' ? httpsRequest : httpRequest
