@@ -32,6 +32,8 @@ export interface ProviderSettings {
   summaryModel?: string
   /** 可选：plan 模式规划路由强模型 id（留空用默认模型） */
   planModel?: string
+  /** 可选：L2 语义索引的 embedding 模型 id（留空关闭语义检索，仅用 L1 词法） */
+  embeddingModel?: string
 }
 
 /**
@@ -59,6 +61,7 @@ export async function readProviderSettings(
   const model = cfg.get<string>('model', '').trim()
   const summaryModel = cfg.get<string>('summaryModel', '').trim()
   const planModel = cfg.get<string>('planModel', '').trim()
+  const embeddingModel = cfg.get<string>('embeddingModel', '').trim()
 
   return {
     provider,
@@ -67,6 +70,8 @@ export async function readProviderSettings(
     // 始终下发（空串 = 清除 Core 侧旧值），否则用户清空设置后 Core 仍保留旧路由模型
     summaryModel,
     planModel,
+    // 始终下发（空串 = 清除 Core 侧旧值，关闭语义索引并丢弃内存向量）
+    embeddingModel,
     ...(apiKey ? { apiKey } : {}),
   }
 }

@@ -66,7 +66,7 @@ Core 里**没有 fs、没有 child_process**（`plain:check` 强制）。它要�
 
 | 侧 | 字段 | 当前真实值 |
 |---|---|---|
-| Core → 壳 | `streaming` / `checkpoint` / `mcpServer` / `semanticIndex` / `codeIndex` | `streaming=true`；`checkpoint` 跟随壳能力（两端壳均可建回滚点，因此为 `true`）；`mcpServer=false`（MCP 是独立包 `packages/mcp`，不随 Core 进程启动）；`semanticIndex=false`；`codeIndex=true`（L1 词法索引） |
+| Core → 壳 | `streaming` / `checkpoint` / `mcpServer` / `semanticIndex` / `codeIndex` | `streaming=true`；`checkpoint` 跟随壳能力（两端壳均可建回滚点，因此为 `true`）；`mcpServer=false`（MCP 是独立包 `packages/mcp`，不随 Core 进程启动）；`semanticIndex=true`（Core 支持 L2 混合检索；未配置 embeddingModel 时仍是纯 L1，不发 embedding 请求）；`codeIndex=true`（L1 词法索引始终可用） |
 | 壳 → Core | `diffPreview` / `terminal` / `diagnostics` / `psiAwareEdit?` / `checkpoint?` / `storage?` | VS Code：`diffPreview`/`terminal`/`diagnostics`/`checkpoint`/`storage` 均 `true`；JetBrains：`terminal`/`diagnostics`/`psiAwareEdit`/`checkpoint`/`storage` 为 `true`，`diffPreview` 仍为 `false`。`diagnostics` 决定 Core 写完之后要不要自动回灌一次诊断，`checkpoint` 决定写入前是否建回滚点，`storage` 决定是否启用会话存档与索引缓存 |
 
 为什么较真：能力位一旦说谎，上层就会去调用不存在的功能，最后表现为"某个按钮偶尔没反应"。
@@ -129,7 +129,7 @@ JetBrains 的写入与回滚都走 IDE API：写入和回滚已打开文件用 `
 
 ## 8. 当前不存在的部分（避免误以为有）
 
-- **索引只有 L1 词法层**：`index/build` 已注册，`find_symbol`/`file_outline` 走 `CodeIndex`（无向量）；源码枚举用一次花括号 glob，两端壳在遍历阶段应用工作区 `.gitignore`；索引在有 `storage` 能力的壳上以 `index_l1_v1` 落盘缓存，编辑后合并写（默认 1 秒），靠 `fs/stat.version` 校准和 `editor/changed` 刷新，损坏/旧版本回退重建，多窗口无跨进程锁但旧存档下次加载会校准收敛；`index/status` 仍未注册，L2 语义检索未做
+- **索引有 L1 + 可选的 L2，但 L2 不是默认开启**：`index/build` 已注册，`find_symbol`/`file_outline` 走 `CodeIndex`；L1 是正则切块 + BM25，源码枚举用一次花括号 glob，两端壳在遍历阶段应用工作区 `.gitignore`，有 `storage` 能力时以 `index_l1_v1` 落盘，编辑后合并写（默认 1 秒），靠 `fs/stat.version` 校验和 `editor/changed` 刷新；L2 只在配置 `embeddingModel` 后启用，复用提供方端点调用 OpenAI 兼容 `/embeddings`，向量存独立的 `index_l2_v1`，与 BM25 做混合排序并在失败时降级 L1。缺失/损坏/配置不符缓存重建，多窗口无跨进程锁但旧存档下次加载会按版本校验收敛；`index/status` 仍未注册；**L2 未在真实 embedding 服务上验证**
 - **`permission/respond` 未注册**：外部应答审批仍未接；`session/load` 已由 Core 与两端壳接入（存档经壳 `storage/*` 落盘）
 - **JetBrains 写、终端、回滚点已实现但未人工点过**：`fs/write`、`terminal/run`、`checkpoint/*` 都有实现与断言，回滚点另经隔离 IDEA 自动链路验证；审批弹窗、终端和回滚菜单尚未在真 IDE 里人工操作
 - **MCP 只有 server，没有 client**：独立包 `packages/mcp` 让外部 MCP 客户端读写工作区；Core 不会消费外部 MCP 工具

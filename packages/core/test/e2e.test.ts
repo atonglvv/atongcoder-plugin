@@ -134,6 +134,53 @@ async function startScriptedModel(turns: Array<Array<Record<string, unknown>>>):
   }
 }
 
+/** OpenAI 兼容的假 embedding 端点：按文本映射到二维向量 */
+async function startEmbeddingEndpoint(): Promise<{
+  url: string
+  requests: Array<{ url: string; auth: string; body: { model: string; input: string[] } }>
+  close: () => Promise<void>
+}> {
+  const { createServer } = await import('node:http')
+  const requests: Array<{ url: string; auth: string; body: { model: string; input: string[] } }> = []
+  const server = createServer((req, res) => {
+    let body = ''
+    req.on('data', (chunk: Buffer) => {
+      body += chunk.toString('utf8')
+    })
+    req.on('end', () => {
+      const parsed = JSON.parse(body) as { model: string; input: string[] }
+      requests.push({
+        url: req.url ?? '',
+        auth: String(req.headers['authorization'] ?? ''),
+        body: parsed,
+      })
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(
+        JSON.stringify({
+          data: parsed.input.map((text, index) => ({
+            index,
+            embedding:
+              text.includes('settleInvoice') || text.includes('take money from customer')
+                ? [1, 0]
+                : [0, 1],
+          })),
+        }),
+      )
+    })
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const port = (server.address() as { port: number }).port
+  return {
+    url: `http://127.0.0.1:${port}/v1`,
+    requests,
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.closeAllConnections?.()
+        server.close(() => resolve())
+      }),
+  }
+}
+
 /** 一个工具调用分两片到达：name+前半段 arguments，再补后半段 */
 function toolCallDeltas(id: string, name: string, args: string): Array<Record<string, unknown>> {
   const half = Math.ceil(args.length / 2)
@@ -375,7 +422,9 @@ describe('Core 端到端', () => {
     expect(caps['streaming']).toBe(true)
     // 壳没声明 checkpoint ⇒ Core 必须如实说没有，不能谎报 true
     expect(caps['checkpoint']).toBe(false)
-    expect(caps['semanticIndex']).toBe(false)
+    // L2 语义索引能力已实现（semanticIndex=能力支持，不等于默认开启）：
+    // 只有配置 embeddingModel 才会走向量，未配置时仍是 L1 词法检索
+    expect(caps['semanticIndex']).toBe(true)
   })
 
   it('握手后 Core 主动推通知（证明 Core → 壳 通道可用）', async () => {
@@ -859,6 +908,89 @@ describe('Core 端到端', () => {
     expect(String(reconciled.result['text'])).toContain('symbolsAfterRestart')
     expect(storage.get('index_l1_v1')).toContain('symbolsAfterRestart')
     third.kill()
+  })
+
+  it('L2 语义索引：配置 embeddingModel 后 find_symbol 走混合检索并报告 embedding 阶段', async () => {
+    const embedding = await startEmbeddingEndpoint()
+    try {
+      const c = makeClient()
+      await c.request(Methods.initialize, INIT_PARAMS)
+      await c.request(Methods.providerConfigure, {
+        provider: 'openai-compatible',
+        baseUrl: embedding.url,
+        apiKey: 'sk-e2e-embed',
+        model: 'mock-coder',
+        embeddingModel: 'embed-v1',
+      })
+
+      const billing = [
+        'export function settleInvoice(total: number): void {',
+        '  // 收款、退款与账单结算',
+        '}',
+      ].join('\n')
+      const other = ['export function unrelatedHelper(): void {}'].join('\n')
+
+      let done = false
+      const pending = c
+        .request(Methods.toolInvoke, {
+          name: 'find_symbol',
+          args: { query: 'take money from customer' },
+        })
+        .then((res) => {
+          done = true
+          return res
+        })
+
+      for (;;) {
+        const msg = await c.takeMessageWhile(
+          (m) => m['method'] === Methods.requestEditor,
+          () => done,
+          'L2 索引的 fs 反向调用',
+        )
+        if (msg === null) break
+        const params = msg['params'] as Json
+        const op = params['op']
+        if (op === 'fs/glob') {
+          c.respond(msg['id'], { files: ['src/billing.ts', 'src/other.ts'], truncated: false })
+        } else if (op === 'fs/read') {
+          const path = String(params['path'])
+          c.respond(msg['id'], {
+            text: path === 'src/billing.ts' ? billing : other,
+            version: 'v1',
+            eol: '\n',
+            fromBuffer: true,
+            truncated: false,
+          })
+        } else {
+          c.respondError(msg['id'], -32001, `没料到 L2 索引会发 ${String(op)}`)
+          break
+        }
+      }
+
+      const res = await pending
+      expect(res['error']).toBeUndefined()
+      const result = res['result'] as Json
+      expect(result['status']).toBe('done')
+      const text = String(result['text'])
+      expect(text).toContain('settleInvoice')
+      expect(text).toContain('"mode": "hybrid"')
+      expect(text).toContain('"embedded": 2')
+
+      // 文档一批 + 查询一条：证明真的调用了 embedding，而不是只把配置记下来
+      expect(embedding.requests.length).toBeGreaterThanOrEqual(2)
+      expect(embedding.requests.every((r) => r.auth === 'Bearer sk-e2e-embed')).toBe(true)
+      expect(embedding.requests.every((r) => r.url === '/v1/embeddings')).toBe(true)
+      expect(embedding.requests.some((r) => r.body.input.includes('take money from customer'))).toBe(true)
+
+      const phases = c
+        .events()
+        .filter((e) => e['type'] === 'indexStatus')
+        .map((e) => String(e['phase']))
+      expect(phases).toContain('embedding')
+      expect(phases).toContain('ready')
+    } finally {
+      await embedding.close()
+    }
   })
 
   it('诊断回灌：get_diagnostics 把 IDE 的编译错误带回模型，且不会把"没分析"当没错误', async () => {

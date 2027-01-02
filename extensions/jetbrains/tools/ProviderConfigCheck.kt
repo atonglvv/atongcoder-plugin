@@ -52,6 +52,28 @@ fun main() {
     val described = ProviderConfig(provider = "deepseek", model = "deepseek-chat").describe(hasApiKey = true)
     check("describe 只暴露 hasApiKey，不含密钥内容", described.contains("hasApiKey=true") && !described.contains("sk-"))
 
+    val withEmbedding = ProviderConfig(
+        provider = "openai-compatible",
+        baseUrl = "http://127.0.0.1:9999/v1",
+        model = "main",
+        embeddingModel = "  embed-v1  ",
+    ).toParams(mapper, "sk-test")
+    check("embeddingModel 去空格后下发", withEmbedding.path("embeddingModel").asText() == "embed-v1")
+    val blankEmbedding = ProviderConfig(provider = "deepseek", model = "deepseek-chat").toParams(mapper, "sk-test")
+    check(
+        "embeddingModel 始终下发（空白 = 清除旧值、关闭语义检索）",
+        blankEmbedding.has("embeddingModel") && blankEmbedding.path("embeddingModel").asText() == "",
+    )
+    val describedEmbedding = ProviderConfig(
+        provider = "deepseek",
+        model = "deepseek-chat",
+        embeddingModel = "embed-v1",
+    ).describe(hasApiKey = true)
+    check(
+        "describe 带 embeddingModel 但不含密钥",
+        describedEmbedding.contains("embeddingModel=embed-v1") && !describedEmbedding.contains("sk-"),
+    )
+
     println()
     if (failures == 0) {
         println("✅ ProviderConfig 校验通过（$total 项）")

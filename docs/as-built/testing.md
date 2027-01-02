@@ -18,7 +18,7 @@ pnpm verify          # = typecheck + build + plain:check + 所有测试 + VS Cod
 | 1 | `pnpm typecheck` | 全仓 `tsc --noEmit`，严格模式 |
 | 2 | `pnpm build` | protocol → core → mcp → vscode 依次构建（**顺序不能反**） |
 | 3 | `pnpm plain:check` | Core 零原生模块护栏 |
-| 4 | `pnpm -r test` | protocol 41 项 + core 212 项 + MCP 9 项 + VS Code 壳 66 项 |
+| 4 | `pnpm -r test` | protocol 41 项 + core 229 项 + MCP 9 项 + VS Code 壳 66 项 |
 | 5 | `pnpm smoke` | VS Code 无头冒烟（真实起进程） |
 
 > 第 2 步的顺序是踩过的坑：`core` 依赖 `protocol/dist`，
@@ -31,17 +31,18 @@ pnpm verify          # = typecheck + build + plain:check + 所有测试 + VS Cod
 | 单元：帧格式 | `packages/protocol/src/framing.test.ts` | 10 | 编解码状态机正确（半包/多帧/多字节/超长/坏头） |
 | 契约：协议 fixture | `packages/protocol/src/fixtures.test.ts` | 27 | 两端共用的帧样例可解析、错误用例被拒 |
 | 单元：SSE 解析 | `packages/core/test/sse.test.ts` | 7 | 任意切分下解析结果一致（含逐字节喂入、CRLF、多行 data、无尾空行） |
-| 单元：provider + 注册表 | `packages/core/test/provider.test.ts` | 17 | 真 HTTP 假端点上的流式/错误映射/取消；密钥三态与自建端点 |
-| 集成：Core 端到端 | `packages/core/test/e2e.test.ts` | 40 | 真实 spawn 子进程后的完整协议行为，含真流式往返、取消中断、工具循环与审批往返、`find_symbol` 建索引路径、L1 缓存跨重启复用/编辑通知刷新/版本校准、`get_diagnostics` 与写完自动回灌、`run_terminal` 审批后跑命令、`@文件` 上下文经壳 `fs/read` 展开并推 `context` 事件、连续 6 轮 30k 字符触发历史压缩并断言摘要 system 消息、Anthropic 原生协议工具循环（请求头/请求体/tool_use+tool_result 翻译）、小上下文降级（系统提示+工具结果截断）、`summaryModel` 摘要路由、`planModel` 规划路由（plan/act 会话）、`model/complete` 流式与工具调用历史翻译、`model/cancel` 取消、`tool/invoke` 只读执行与非只读拒绝 |
+| 单元：provider + 注册表 | `packages/core/test/provider.test.ts` | 22 | 真 HTTP 假端点上的流式/错误映射/取消；密钥三态与自建端点；embeddingModel 路由/清除/缺 key 降级 |
+| 集成：Core 端到端 | `packages/core/test/e2e.test.ts` | 41 | 真实 spawn 子进程后的完整协议行为，含真流式往返、取消中断、工具循环与审批往返、`find_symbol` 建索引路径、L1 缓存跨重启复用/编辑通知刷新/版本校准、`get_diagnostics` 与写完自动回灌、`run_terminal` 审批后跑命令、`@文件` 上下文经壳 `fs/read` 展开并推 `context` 事件、连续 6 轮 30k 字符触发历史压缩并断言摘要 system 消息、Anthropic 原生协议工具循环（请求头/请求体/tool_use+tool_result 翻译）、小上下文降级（系统提示+工具结果截断）、`summaryModel` 摘要路由、`planModel` 规划路由（plan/act 会话）、`model/complete` 流式与工具调用历史翻译、`model/cancel` 取消、`tool/invoke` 只读执行与非只读拒绝、配置 embeddingModel 后经假 `/embeddings` 端点完成 `find_symbol` 混合检索并校验鉴权/模式/统计 |
 | 单元：上下文构建器 | `packages/core/test/context.test.ts` | 6 | `@文件`/`@文件夹/`（含引号路径、忽略代码块与邮箱）解析、模型窗口预算夹取、优先级与去重、超限头尾裁剪与省略标记、预算耗尽记 `skipped`、无上下文直通 |
 | 单元：Anthropic 适配 | `packages/core/test/anthropic.test.ts` | 5 | `/v1/messages` 路径拼接、system 顶层提取、tool_use/tool_result 翻译与连续 user 合并、工具定义 `input_schema`、SSE 事件（文本/思考/工具参数分片/usage/stop_reason）解析、401 错误映射 |
 | 单元：历史压缩 | `packages/core/test/compaction.test.ts` | 9 | 窗口预算夹取（含小上下文 35%/4k–16k）、预算内不动、超预算丢最老完整轮次并生成摘要、工具调用与结果不拆散、最近单元保留、摘要上限与省略标记、`summarySystemMessage` 与消息字符估算、小上下文工具结果截短并标注、被压消息/增量摘要返回 |
 | 单元：代码索引 | `packages/core/test/index.test.ts` | 32 | 标识符切分、BM25 排序与增量、符号切块行号、`CodeIndex` 构建/刷新/截断/进度、存档往返与版本未变不触发 Core 重读/切块、新增/变更/删除校准、连续编辑合并写、多窗口旧存档按版本校准收敛、损坏/旧版回退、读写失败降级、截断与超大文件计数回滚 |
+| 单元：L2 语义索引 | `packages/core/test/index-semantic.test.ts` | 14 | HTTP embedding 客户端路径/鉴权/索引重排/维度校验/错误中的密钥擦除/端点指纹；Float32 编解码与存档严格拒绝；未配置不发请求；配置后混合检索召回词法零命中；L1/L2 缓存分别复用且不重复生成文档向量；provider/model 变化失效；坏存档重建；运行时失败降级与统计；文件刷新淘汰；maxEmbeddingChunks 待生成；setEmbedding 清空状态 |
 | 单元：权限 / 审批往返 / 工具 / 回滚 | `packages/core/test/{permission,permission-broker,tools,checkpoint}.test.ts` | 31 / 6 / 36 / 8 | 路径逃逸与模式、审批超时拒绝、工具经壳执行与拒绝零 IPC、诊断过滤与截断、`run_terminal` 审批/越界/超时/截断、快照幂等 |
 | 单元：终端输出截断 | `packages/core/test/terminal-output.test.ts` | 10 | 头 25%/尾 75% 预算、永不超上限、多字节不留 `U+FFFD`、正好等于上限不算截断、退化只留尾 |
 | 契约：零原生模块 | `packages/core/scripts/check-plain.ts` | 规则集 | Core 里没有 fs/child_process/IDE API 依赖 |
 | 冒烟：壳链路 | `extensions/vscode/test/smoke.mjs` | 22 项断言 | 壳取设置+密钥 → 下发 provider 配置 → 真流式 SSE → 事件到 webview；含 LM Provider 列模型 → 经 Core 流式补全 → `progress` 文本增量；6 个只读 `LanguageModelTool` 经 Core `tool/invoke` 读真文件、越界被拒；未保存 buffer 编辑通知经 300ms 防抖刷新索引，且 `index_l1_v1` 经壳 storage 落盘（stub VS Code API + 真 Core/假端点） |
-| 逻辑：JetBrains 配置判定 | `extensions/jetbrains/tools/ProviderConfigCheck.kt`（`pnpm check:jb`） | 14 | 没 key 该不该下发、apiKey 省略 vs 空串、未知 provider 回落（kotlinc 直跑） |
+| 逻辑：JetBrains 配置判定 | `extensions/jetbrains/tools/ProviderConfigCheck.kt`（`pnpm check:jb`） | 17 | 没 key 该不该下发、apiKey 省略 vs 空串、未知 provider 回落、embeddingModel 去空格/始终下发/清除与 describe 不含密钥（kotlinc 直跑） |
 | 逻辑：JetBrains 文件枚举/检索/glob | `extensions/jetbrains/tools/FileOpsCheck.kt`（`pnpm check:jb`） | 23 | 真实临时目录上的递归、深度/条数上限、忽略规则、正则与非法正则、`**`/`*`/`?`/花括号 glob 与截断；根/嵌套 `.gitignore` 的锚定、取反、目录剪枝同时覆盖 glob 与检索 |
 | 逻辑：VS Code 文件枚举/检索/glob | `extensions/vscode/test/file-ops.test.mjs` | 16 | 假宿主上的列目录/检索/glob，含深度与条数上限、二进制跳过、单文件读失败隔离、根/嵌套 `.gitignore`、花括号 glob 与内置跳过目录 |
 | 逻辑：VS Code 上下文采集 | `extensions/vscode/test/context.test.mjs` | 4 | 无活动编辑器返回空、选区/诊断/当前文件顺序与路径归一、诊断过滤（仅 error/warning、≤20）、诊断失败不拦 prompt、巨文件不整份传 |

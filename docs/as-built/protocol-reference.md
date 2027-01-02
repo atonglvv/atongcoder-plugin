@@ -46,12 +46,12 @@ Content-Length: <字节数>\r\n
 | `session/load` | 壳 → Core | ✅ 已实现（壳声明 `storage: true` 才读写存档；未声明时明确 `unsupportedOp`）：按 `sessionId` 从壳 `storage/read` 读 `SessionArchive v1` 恢复历史并继续对话；缺失/损坏/版本不符明确报错，不静默新建空会话 |
 | `permission/respond` | 壳 → Core | ❌ 未注册 |
 | `provider/list` | 壳 → Core | ✅ 已实现（列出 6 个提供方，未配置的 `hasApiKey=false`） |
-| `provider/configure` | 壳 → Core | ✅ 已实现（下发 baseUrl/model/apiKey/summaryModel/planModel，**密钥只存内存、不落盘**；summaryModel 仅摘要路由，planModel 仅 plan 模式会话默认路由） |
+| `provider/configure` | 壳 → Core | ✅ 已实现（下发 baseUrl/model/apiKey/summaryModel/planModel/embeddingModel，**密钥只存内存、不落盘**；summaryModel 仅摘要路由，planModel 仅 plan 模式会话默认路由；embeddingModel 复用该提供方端点调用 OpenAI 兼容 `/embeddings`，空白清除并关闭 L2，未配置时不发 embedding 请求） |
 | `provider/probe` | 壳 → Core | ✅ 已实现（`max_tokens:1` 的真实往返，返回延迟与回显，用于验证"通道真的通"） |
 | `model/complete` | 壳 → Core | ✅ 已实现（一次性模型补全：流式文本走 `modelDelta` 事件，工具调用在 result 返回；供 VS Code `LanguageModelChatProvider` 等壳侧入口使用） |
 | `model/cancel` | 壳 → Core | ✅ 已实现（按 `completionId` 中止进行中的补全） |
 | `tool/invoke` | 壳 → Core | ✅ 已实现（独立只读工具调用：仅 `read_file`/`list_dir`/`search_files`/`find_symbol`/`file_outline`/`get_diagnostics`；`write_file`/`run_terminal` 返回 `unsupportedOp`） |
-| `index/build` | 壳 → Core | ✅ 建/重建 L1 词法索引，返回 `IndexStats & {reused: boolean}`，字段为 `{files,symbols,tokens,skippedLarge,truncatedFiles,truncatedGlob,builtAt,reused}`；`force=false` 时走 `ensureBuilt()`：先尝试恢复并校准缓存，已建好则直接复用（`reused:true`）。`index/status` 仍未注册（进度走 `indexStatus` 事件） |
+| `index/build` | 壳 → Core | ✅ 建/重建索引，返回 `IndexStats & {reused: boolean}`，字段为 `{files,symbols,tokens,skippedLarge,truncatedFiles,truncatedGlob,builtAt,semantic,reused}`；`force=false` 时走 `ensureBuilt()`：先尝试恢复并校准缓存，已建好则直接复用（`reused:true`）。`semantic` 包含 `{enabled,configured,embedded,pending,provider?,model?,dimensions?,error?}`，分别表示当前有可调用 provider、用户显式配置过、已缓存向量数、待生成数及配置/运行错误。配置了 embeddingModel 时构建会尝试补算向量；未配置时只建 L1。`index/status` 仍未注册（进度走 `indexStatus` 事件） |
 | `editor/changed` | 壳 → Core（通知） | ✅ 已实现：`EditorChangedParams{path}`，仅相对工作区路径、最长 4096；Core 忽略绝对路径/盘符/`..` 越界，防抖由壳负责（两端 300ms），Core 收到后刷新该文件 L1 索引；无效/越界路径静默忽略 |
 | `checkpoint/list` `checkpoint/restore` | 壳 → Core | ✅ 已实现（Core 转发到壳；VS Code 与 JetBrains 壳都声明 `checkpoint: true`） |
 | `event` | Core → 壳（通知） | ✅ 已实现 |
@@ -84,13 +84,13 @@ InitializeParams {
 ```ts
 InitializeResult {
   protocolVersion, coreVersion
-  capabilities: { streaming, checkpoint, mcpServer, semanticIndex? }  // M0 全 false
+  capabilities: { streaming, checkpoint, mcpServer, semanticIndex?, codeIndex? }
   compatible: boolean
   message?: string   // compatible=false 时必须给出人话原因，UI 原样展示
 }
 ```
 
-`platform` 枚举固定 5 值：`win32-x64` `darwin-arm64` `darwin-x64` `linux-x64` `linux-arm64`。
+当前 Core：`streaming=true`、`checkpoint` 跟随壳能力、`mcpServer=false`、`semanticIndex=true`（表示支持 L2，**不表示已配置 embedding**，未配置时不发请求）、`codeIndex=true`。`platform` 枚举固定 5 值：`win32-x64` `darwin-arm64` `darwin-x64` `linux-x64` `linux-arm64`。
 二进制产物名与它同名（见 `packages/core/scripts/pack.ts` 的 `TARGETS`）。
 
 ## 4. 会话
@@ -191,7 +191,7 @@ JetBrains 侧的写**只能**经 `WriteCommandAction` + `Document` 完成：直�
 | `plan` | `steps[{id,title,status}]` | 计划清单 |
 | `tokenUsage` | `input/output/cacheRead/cacheWrite`, `costUsd?` | 用量与成本 |
 | `checkpoint` | `filesChanged, added, removed` | 改动摘要（M0 无产出方） |
-| `indexStatus` | `phase: 'scanning' \| 'ready' \| 'failed'`, `done`, `total`, `message?` | 索引进度；建索引可能几秒到几十秒，两端壳都把它渲染成中文行，否则用户以为卡死 |
+| `indexStatus` | `phase: 'idle' \| 'scanning' \| 'embedding' \| 'ready' \| 'failed'`, `done`, `total`, `message?` | 索引进度；建索引可能几秒到几十秒，两端壳都把它渲染成中文行，否则用户以为卡死 |
 | `context` | `turnId`, `budgetChars`, `usedChars`, `items[{kind,path?,chars,truncated}]`, `skipped[{kind,path?,reason}]`, `references` | 本轮上下文注入统计：注入了什么、裁掉了什么、为什么（重复路径/预算不足/读取失败） |
 | `compaction` | `turnId`, `beforeChars`, `afterChars`, `summarizedMessages`, `summaryChars` | 历史超预算时最老完整轮次被压成摘要的统计（摘要随请求以 system 消息发送） |
 | `error` | `code`, `retryable`, `detail`, `hint?` | 错误（**带可重试性**） |

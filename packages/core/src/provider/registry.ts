@@ -31,6 +31,8 @@ export class ProviderRegistry {
   private summaryModel: string | null = null
   /** plan 模式规划步骤的可选强模型；null = 用默认模型 */
   private planModel: string | null = null
+  /** L2 语义索引的 embedding 目标；null = 不启用语义检索 */
+  private embedding: { provider: ProviderId; model: string } | null = null
 
   configure(input: {
     provider: ProviderId
@@ -39,6 +41,7 @@ export class ProviderRegistry {
     model?: string
     summaryModel?: string
     planModel?: string
+    embeddingModel?: string
   }): ProviderConfigureResult {
     const defaults = defaultsFor(input.provider)
     const prev = this.states.get(input.provider)
@@ -73,6 +76,10 @@ export class ProviderRegistry {
       const trimmed = input.planModel.trim()
       this.planModel = trimmed === '' ? null : trimmed
     }
+    if (input.embeddingModel !== undefined) {
+      const trimmed = input.embeddingModel.trim()
+      this.embedding = trimmed === '' ? null : { provider: input.provider, model: trimmed }
+    }
 
     return { ok: true, entry: this.entryOf(input.provider) }
   }
@@ -98,6 +105,34 @@ export class ProviderRegistry {
 
   configuredSummaryModel(): string | null {
     return this.summaryModel
+  }
+
+  /**
+   * 语义索引的 embedding 目标。null = 用户根本没配 embeddingModel；
+   * 配了但缺 key/端点时返回 error，让上层能报告原因并降级回 L1。
+   */
+  resolveEmbedding(): ResolvedEmbedding | { error: string; hint: string } | null {
+    if (this.embedding === null) return null
+    const { provider, model } = this.embedding
+    const defaults = defaultsFor(provider)
+    const s = this.states.get(provider)
+    const baseUrl = s?.baseUrl ?? defaults.baseUrl
+    if (!baseUrl) {
+      return { error: `提供方 ${provider} 没有端点地址`, hint: '配置 baseUrl 后再启用语义索引' }
+    }
+    if (!defaults.local && !s?.apiKey) {
+      return {
+        error: `${defaults.label} 还没有 API Key，无法调用 embedding`,
+        hint: '填入 API Key，或清空 embeddingModel 只使用 L1 词法检索',
+      }
+    }
+    return {
+      provider,
+      model,
+      baseUrl,
+      apiKey: s?.apiKey ?? '',
+      local: defaults.local,
+    }
   }
 
   /** plan 模式路由目标；没配置或解析不了（缺 key 等）返回 null，由调用方用默认模型 */
@@ -200,6 +235,14 @@ export class ProviderRegistry {
   private firstModelOf(provider: ProviderId): string | undefined {
     return defaultsFor(provider).models[0]?.id
   }
+}
+
+export interface ResolvedEmbedding {
+  provider: ProviderId
+  model: string
+  baseUrl: string
+  apiKey: string
+  local: boolean
 }
 
 export interface ResolvedProvider {

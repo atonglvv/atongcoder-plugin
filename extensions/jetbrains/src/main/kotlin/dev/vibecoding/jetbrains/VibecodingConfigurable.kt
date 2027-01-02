@@ -32,6 +32,7 @@ class VibecodingConfigurable : Configurable {
     private var providerBox: JComboBox<String>? = null
     private var baseUrlField: JTextField? = null
     private var modelField: JTextField? = null
+    private var embeddingModelField: JTextField? = null
     private var apiKeyField: JPasswordField? = null
     private var clearKeyCheck: JCheckBox? = null
     private var keyStateLabel: JLabel? = null
@@ -72,6 +73,7 @@ class VibecodingConfigurable : Configurable {
         val box = JComboBox(ProviderConfig.PROVIDER_IDS.toTypedArray())
         val baseUrl = JTextField(40)
         val model = JTextField(40)
+        val embeddingModel = JTextField(40)
         val key = JPasswordField(40)
         val clear = JCheckBox("清除已保存的密钥")
         val keyState = JLabel("")
@@ -79,6 +81,7 @@ class VibecodingConfigurable : Configurable {
         providerBox = box
         baseUrlField = baseUrl
         modelField = model
+        embeddingModelField = embeddingModel
         apiKeyField = key
         clearKeyCheck = clear
         keyStateLabel = keyState
@@ -86,6 +89,7 @@ class VibecodingConfigurable : Configurable {
         addRow("提供方", box)
         addRow("端点", baseUrl, "留空使用提供方默认地址；自建网关/代理时填写")
         addRow("模型", model, "留空使用默认模型；自建端点必须填")
+        addRow("语义索引模型", embeddingModel, "可选：embedding 模型 id，复用当前端点与 API Key；留空关闭语义检索，只用 L1 词法")
         addRow("API Key", key, "保存到系统钥匙串，不写入配置文件；留空表示不修改")
         addRow("", clear)
 
@@ -136,6 +140,7 @@ class VibecodingConfigurable : Configurable {
         providerBox?.selectedItem = saved.provider
         baseUrlField?.text = saved.baseUrl
         modelField?.text = saved.model
+        embeddingModelField?.text = saved.embeddingModel
         apiKeyField?.text = ""
         clearKeyCheck?.isSelected = false
         refreshKeyState()
@@ -146,6 +151,7 @@ class VibecodingConfigurable : Configurable {
         providerBox = null
         baseUrlField = null
         modelField = null
+        embeddingModelField = null
         apiKeyField = null
         clearKeyCheck = null
         keyStateLabel = null
@@ -155,6 +161,7 @@ class VibecodingConfigurable : Configurable {
         provider = ProviderConfig.normalizeProvider(providerBox?.selectedItem as? String),
         baseUrl = baseUrlField?.text?.trim().orEmpty(),
         model = modelField?.text?.trim().orEmpty(),
+        embeddingModel = embeddingModelField?.text?.trim().orEmpty(),
     )
 
     private fun refreshKeyState() {

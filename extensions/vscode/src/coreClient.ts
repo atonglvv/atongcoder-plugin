@@ -291,6 +291,7 @@ export class CoreClient {
     apiKey?: string
     summaryModel?: string
     planModel?: string
+    embeddingModel?: string
   }): Promise<ProviderEntry> {
     const res = (await this.request(Methods.providerConfigure, params)) as ProviderConfigureResult
     return res.entry

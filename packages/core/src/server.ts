@@ -43,6 +43,8 @@ import { CheckpointError, TurnCheckpoint } from './checkpoint.js'
 import { EditorGateway } from './editor-gateway.js'
 import { CodeIndex, type IndexStats } from './index/code-index.js'
 import { INDEX_CACHE_KEY } from './index/cache.js'
+import { HttpEmbeddingProvider } from './index/embedding.js'
+import { INDEX_VECTOR_CACHE_KEY } from './index/vector-cache.js'
 import { PermissionBroker } from './permission-broker.js'
 import { PermissionEngine } from './permission.js'
 import { ProviderRegistry, type ResolvedProvider } from './provider/registry.js'
@@ -135,6 +137,16 @@ export class AgentServer {
             await this.editor.storageWrite(INDEX_CACHE_KEY, content)
           },
         },
+        vectorStore: {
+          load: async () => {
+            if (this.init?.capabilities.storage !== true) return null
+            return (await this.editor.storageRead(INDEX_VECTOR_CACHE_KEY)).content
+          },
+          save: async (content) => {
+            if (this.init?.capabilities.storage !== true) return
+            await this.editor.storageWrite(INDEX_VECTOR_CACHE_KEY, content)
+          },
+        },
         onPersistError: (err) => {
           process.stderr.write(`[core] 索引缓存读写失败（不影响检索）: ${(err as Error).message}\n`)
         },
@@ -143,7 +155,7 @@ export class AgentServer {
           // 不报进度的话用户只会觉得"卡住了"
           this.emit({
             type: 'indexStatus',
-            phase: p.phase === 'failed' ? 'failed' : p.phase === 'ready' ? 'ready' : 'scanning',
+            phase: p.phase,
             done: p.done,
             total: p.total,
             ...(p.message === undefined ? {} : { message: p.message }),
@@ -426,10 +438,12 @@ export class AgentServer {
     this.requireInit()
     const force = (rawParams as { force?: unknown } | undefined)?.force === true
     if (!force && this.index.built) {
+      if (this.index.semanticEnabled) await this.index.syncSemanticVectors()
       return { ...this.index.snapshot, reused: true }
     }
     const stats = force ? await this.index.build() : await this.index.ensureBuilt()
-    return { ...stats, reused: false }
+    if (this.index.semanticEnabled) await this.index.syncSemanticVectors()
+    return { ...this.index.snapshot, reused: false }
   }
 
   // ── 握手 ──────────────────────────────────────────────
@@ -496,8 +510,9 @@ export class AgentServer {
       // 只有壳真的实现了才有回滚点；JetBrains 侧没有，就如实说没有
       checkpoint: this.init?.capabilities.checkpoint ?? false,
       mcpServer: false,
-      // 向量检索没有；L1 词法索引有（find_symbol / file_outline 靠它）
-      semanticIndex: false,
+      // L2 语义检索能力已实现，但只有配置 embeddingModel 后才启用；
+      // L1 词法索引始终可用（find_symbol / file_outline 靠它）
+      semanticIndex: true,
       codeIndex: true,
     }
   }
@@ -1172,7 +1187,32 @@ export class AgentServer {
       `[core] provider 配置: ${result.entry.provider} baseUrl=${result.entry.baseUrl} ` +
         `hasApiKey=${result.entry.hasApiKey}\n`,
     )
+    this.syncEmbeddingProvider()
     return result
+  }
+
+  private syncEmbeddingProvider(): void {
+    const resolved = this.providers.resolveEmbedding()
+    if (resolved === null) {
+      this.index.setEmbedding(undefined)
+      return
+    }
+    if ('error' in resolved) {
+      process.stderr.write(`[core] 语义索引未启用：${resolved.error}（${resolved.hint}）\n`)
+      this.index.setEmbedding(undefined, `${resolved.error}（${resolved.hint}）`)
+      return
+    }
+    this.index.setEmbedding(
+      new HttpEmbeddingProvider({
+        providerId: resolved.provider,
+        baseUrl: resolved.baseUrl,
+        apiKey: resolved.apiKey,
+        model: resolved.model,
+      }),
+    )
+    process.stderr.write(
+      `[core] 语义索引已配置: provider=${resolved.provider} model=${resolved.model}\n`,
+    )
   }
 
   private async providerProbe(rawParams: unknown): Promise<ProviderProbeResult> {

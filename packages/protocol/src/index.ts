@@ -884,6 +884,12 @@ export const ProviderConfigureParams = z.object({
   summaryModel: z.string().optional(),
   /** 可选：plan 模式（规划步骤）用的强模型 id（省略保持不变，空字符串清除）。解析不到时用默认模型 */
   planModel: z.string().optional(),
+  /**
+   * 可选：L2 语义索引用的 embedding 模型 id（省略保持不变，空字符串清除）。
+   * 复用同一个提供方的 baseUrl/apiKey，调用 OpenAI 兼容的 `/embeddings`；
+   * 未配置时只做 L1 词法检索，不会发起任何 embedding 请求。
+   */
+  embeddingModel: z.string().optional(),
 })
 export type ProviderConfigureParams = z.infer<typeof ProviderConfigureParams>
 

@@ -11,13 +11,13 @@ JetBrains IDEA 与 VS Code 的**自主改代码**插件（类 Cline / Devin 的�
 共享 TypeScript Core（独立子进程、编译成单二进制）+ 两个薄壳，中间是一条自己定义的
 stdio JSON-RPC 协议。团队项目，目标是从骨架长成正式产品。
 
-**当前状态：M2 进行中（代码索引 L1、黄金任务集 v1、上下文构建器、历史压缩已落地）。** 模型接入 + Agent 循环 + 只读工具层 + **上下文构建器（选区/当前文件/诊断 + `@文件`/`@文件夹` 预算化注入）** + **多轮历史压缩（compaction，确定性摘要 + 可选小模型摘要路由）** +
-`write_file` + checkpoint/回滚 + **词法代码索引（`find_symbol`/`file_outline`，BM25，非语义检索）** +
+**当前状态：M2 进行中（代码索引 L1/L2、黄金任务集 v1、上下文构建器、历史压缩已落地）。** 模型接入 + Agent 循环 + 只读工具层 + **上下文构建器（选区/当前文件/诊断 + `@文件`/`@文件夹` 预算化注入）** + **多轮历史压缩（compaction，确定性摘要 + 可选小模型摘要路由）** +
+`write_file` + checkpoint/回滚 + **代码索引（L1 词法 BM25；可选 L2 embedding 混合检索，未配置时纯 L1）** +
 **诊断回灌（`get_diagnostics` + 写完自动查一次，两端壳都实现了取数）** +
 **`run_terminal` / `terminal/run`（两边壳都起进程，截断在 Core 做）** +
 **黄金任务集 v1（30 个任务，`pnpm golden:replay` 进 CI；真模型 live 分数尚无）**已接通；
 **VS Code 侧**"读 → 提议改 → 人批准 → 落盘 → 不满意就回滚"这条链端到端跑通（冒烟测试五轮真跑）。
-仍缺：语义/向量检索；JetBrains 侧写入与审批弹窗**没在真实 IDE 里人手点击过**（详见 §已知缺口）。
+仍缺：真实 embedding 服务的 L2 端到端实测；JetBrains 侧写入与审批弹窗**没在真实 IDE 里人手点击过**（详见 §已知缺口）。
 所以准确说法是"**VS Code 里能改代码（每次改动都要你点同意，改错能一键回滚），IDEA 里目前只能读**"。
 
 ## 2. 三条不能破的约束（破了就白做）
@@ -70,7 +70,7 @@ Gradle 跑不动时（沙箱/网络受限）：`scripts/check-kotlin.sh` 用 IDE
 | 方法分发、握手、能力声明 | `packages/core/src/server.ts` 的 `handle()` |
 | RPC 内核（id 配对、超时、反向调用） | `packages/core/src/rpc.ts`（`Peer` 类） |
 | Core 请求壳做编辑器操作 | `packages/core/src/editor-gateway.ts` |
-| 代码索引（切分/BM25/符号表） | `packages/core/src/index/`（`tokenize.ts` `bm25.ts` `chunker.ts` `code-index.ts`） |
+| 代码索引（切分/BM25/符号表/L2 向量） | `packages/core/src/index/`（`tokenize.ts` `bm25.ts` `chunker.ts` `code-index.ts` `embedding.ts` `vector-cache.ts` `cache.ts`） |
 | 进程入口、stdout 纪律 | `packages/core/src/main.ts`（87 行） |
 | 五平台交叉编译 | `packages/core/scripts/pack.ts` 的 `TARGETS` |
 | 零原生模块护栏 | `packages/core/scripts/check-plain.ts` |
@@ -119,7 +119,7 @@ Gradle 跑不动时（沙箱/网络受限）：`scripts/check-kotlin.sh` 用 IDE
 | 上下文构建器（M2） | ✅ `packages/core/src/context.ts` + 两端壳采集（VS Code `src/context.ts`、JetBrains `PromptContext.kt`）：选区/当前文件/诊断由壳送来，`@文件`/`@文件夹/`（含 `"带空格路径"`、忽略代码块与邮箱）经壳的 `fs/read`/`fs/glob` 展开；优先级 选区 → 诊断 → 当前文件 → @文件 → @文件夹 → 终端 → 备注；预算取模型窗口 25%（4k–48k 字符），超限保留头尾并标注省略字符数，重复/预算不足/失败记入 `context` 事件的 `skipped`。**VS Code 单测覆盖采集逻辑；JetBrains 只过 `pnpm check:jb` 编译，未在真机跑过；真模型效果无数据** |
 | 多轮历史压缩（M2） | ✅ `packages/core/src/compaction.ts`：普通模型历史超窗口 65%（夹 8k–160k 字符）、小上下文模型（≤32k）按 35%（夹 4k–16k 字符）时，从最老完整轮次压成确定性摘要，最近 2 个完整轮次原样保留；绝不拆散 `assistant(tool_calls)` 与 `tool` 结果；小上下文还会把历史工具结果截到 500 字符并标注；摘要上限 6000 字符；摘要以 system 消息插在系统提示后；推 `compaction` 事件。可选 `summaryModel` 在压缩时用配置模型重写摘要，失败/未配置回退确定性摘要（路由用量暂不计入本轮汇总）。core 测试 210 条。**未在真模型上验证摘要质量，未做 planning 强模型路由** |
 | 黄金任务集（M2 评测） | 🟡 v1：**30 个任务**（含 2 个多文件），夹具为零依赖 JS 小库；`pnpm golden:replay` 在 CI 里守 harness 与隐藏测试（30/30，负向对照全红，可见测试 24/24 门禁，判分器做过变异验证）。**live 真模型无分数**（2026-12-31 试跑：真端点鉴权通过但余额 0，HTTP 402）；评测壳自实现 fs/terminal，不走真 IDE 壳，`diagnostics/get` 恒 `analyzed:0`。详见 [`docs/as-built/golden-tasks.md`](docs/as-built/golden-tasks.md) |
-| 代码索引（L1） | ✅ **词法**索引，不是语义检索：`fs/glob` 枚举 → `fs/read` 读文本 → 正则切符号块（function/class/method/interface/type/const/enum/module）+ BM25 排序 + 符号表；`index/build` 可显式重建，进度经 `indexStatus` 事件（scanning/ready/failed）推到两端壳；`find_symbol` / `file_outline` 两个只读工具，`write_file` 成功后自动 `refresh` 该文件。索引经壳 `storage/write` 落盘为版本化 JSON `index_l1_v1`（仅壳声明 `storage: true`），启动用 `fs/stat.version` 校准，损坏/旧版缓存回退重建，300ms 防抖的 `editor/changed` 通知刷新用户编辑；多窗口无跨进程锁。`semanticIndex` 仍为 `false`（没有向量/嵌入） |
+| 代码索引（L1/L2） | L1 ✅：`fs/glob` 枚举 → `fs/read` 读文本 → 正则切符号块 + BM25 排序 + 符号表；`index/build` 可显式重建，进度经 `indexStatus` 事件（scanning/embedding/ready/failed）推到两端壳；`find_symbol` 始终可用（L1），配置后对查询做 L2 混合检索，`file_outline` 只列符号；`write_file` 成功后自动刷新该文件。L1 经壳 `storage/write` 落盘为 `index_l1_v1`（仅声明 `storage: true`），启动用 `fs/stat.version` 校准，损坏/旧版回退重建，300ms 防抖的 `editor/changed` 刷新；多窗口无跨进程锁。L2 ✅（可选）：`provider/configure.embeddingModel` 配置后复用提供方 baseUrl/apiKey 调 OpenAI 兼容 `/embeddings`，默认 `maxEmbeddingChunks=2000`、`batch=32`；向量按文件版本存 `index_l2_v1`，严格校验 provider/端点指纹/模型/维度/数量，按 provider/模型/端点变化与文件刷新淘汰；`find_symbol` 用 BM25 + 余弦混合排序并返回 `mode`/`semantic` 统计；缺 key、端点失败、无向量均退回 L1 且错误只记 `semantic.error`；**未配置时不发任何 embedding 请求**。`capabilities.semanticIndex=true` 表示支持能力，不代表已配置。**只用假 embedding 端点验证，未测真实服务** |
 
 **写代码前先确认真实状态**，别基于"应该有"的假设扩展。协议里定义了 ≠ Core 注册了。
 
@@ -226,7 +226,7 @@ export PATH="$HOME/.local/bin:/opt/homebrew/bin:$HOME/.bun/bin:$PATH"
 7. M1：provider 接入 ✅ → 工具层（只读）✅ → VS Code 审批 UI + 渲染 ✅ → 写类工具 `write_file`
    ✅（VS Code 端到端可用）→ checkpoint / 回滚 ✅（两端）→
    ~~JetBrains 审批 UI + `fs/write`~~ ✅（回滚点已补）→ 代码索引 L1 ✅
-   （词法符号 + BM25；向量/语义检索仍无）→ ~~诊断回灌 1.6~~ ✅（两端壳都取了数，
+   （词法符号 + BM25；L2 可选 embedding 混合检索已补，真实服务未实测）→ ~~诊断回灌 1.6~~ ✅（两端壳都取了数，
    真机未点）→ ~~`terminal/run`~~ ✅（两端壳都起进程，**真机未跑**；无 TTY）
    → 上下文构建器 ✅（选区/当前文件/诊断 + @文件/@文件夹 预算化注入；VS Code 采集有单测，JetBrains 仅编译通过）→ 多轮历史压缩 ✅（确定性摘要、保最近完整轮次、不拆工具配对；真模型质量未验证）→ 黄金任务集 v1 ✅（**30/30 个任务**，含 2 个多文件；判分器含可见测试门禁；replay 跑分进 CI；**live 真模型无数据**）
    → 仍缺：真机/真模型下的验收演示、**跑出第一次 live 真模型基线**（30 个任务已补齐）

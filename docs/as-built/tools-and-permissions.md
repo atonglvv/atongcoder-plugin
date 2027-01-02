@@ -195,27 +195,43 @@ JetBrains `CheckpointStore.kt` + `IdeCheckpointHost.kt`）。Core 不碰文件�
 
 ## 4.5 代码索引与 `find_symbol` / `file_outline`
 
-索引是**词法的**，不是语义的：`capabilities.semanticIndex` 仍为 `false`，没有向量、没有嵌入、
-没有调用任何模型。之所以先做这一层，是因为"按名字找函数"是 Agent 最常用的动作，
-而纯全文检索（`search_files`）拿到的是几十条命中行，模型还得自己猜哪条是声明。
+索引分两层：**L1 始终可用（词法切块 + BM25）**；**L2 可选（embedding + 向量余弦）**，只有显式配置
+`embeddingModel` 才启用。`capabilities.semanticIndex=true` 只表示 Core 支持 L2，不代表已配置或已有向量；
+未配置时不会发起任何 embedding 请求，行为与 L1 相同。
 
-链路：`find_symbol` → 索引没建就先建（有 `storage` 能力时先读 `index_l1_v1` 并逐文件用 `fs/stat.version` 校准）
+L1 链路：`find_symbol` → 索引没建就先建（有 `storage` 能力时先读 `index_l1_v1` 并逐文件用 `fs/stat.version` 校准）
 → 需要重建时 `fs/glob` 用一次花括号枚举源码扩展名（`**/*.{ts,tsx,...,scala}`）
 → 并发 `fs/read`（8 路，单文件 >200KB 跳过，最多 400 个文件）→ `chunker` 切符号块
 → `tokenize` + BM25 建倒排 → 名称加权排序（全等 +6 / 前缀 +3 / 包含 +1.5 / 全部查询词都在名字里 +2）。
 `write_file` 成功后刷新该文件；两端壳在用户编辑文档后经 `editor/changed`（300ms 防抖）通知 Core 刷新，
 VS Code 的 `fs/read`/`fs/stat` 优先使用打开缓冲区（含未保存内容）。
 
-三条必须诚实说明的边界：
+L2 链路：在提供方设置里填 embedding 模型（VS Code `vibecoding.embeddingModel`，JetBrains「语义索引模型」；
+留空清除并关闭 L2）。Core 复用该提供方的 baseUrl/apiKey 调 OpenAI 兼容 `/embeddings`，不新增独立密钥；
+云提供方缺 key 会在配置状态里报错并降级，本地/自建端点允许无 key。首次检索/构建时按缺失符号补算向量
+（每批 32 个、单次最多 2000 个符号，单块输入最多 8000 字符），按文件版本存入独立存档 `index_l2_v1`
+（provider、端点指纹、模型、维度、文件版本；base64 小端 Float32）。检索时 BM25 与余弦相似度混合排序，
+`find_symbol` 返回 `mode: keyword|hybrid`、`semantic` 统计和两路原始分；向量可以召回词法零命中的候选。
+查询向量失败、无向量、未配置或配置错误都退回 L1（`mode: keyword`），错误只记 `semantic.error`，不抛给 Agent。
+provider/模型/端点变化、向量维度变化或文件刷新/删除会淘汰旧向量；损坏、旧版或元数据不符的向量存档整体丢弃重建。
+缓存读写失败只记 stderr，不阻断索引与对话；未声明 `storage` 的壳只把向量放内存。
+
+必须诚实说明的边界：
 
 1. **没有真解析器**：用正则认声明，花括号配对算块结尾。字符串/注释里的 `{` `}` 会把块切歪；
    一行写多个声明只会认出第一个；`export default () => {}` 这类匿名导出认不出名字。
 2. **可能不全**：`fs/glob` 被 `limit` 截断或文件数超 `maxFiles` 时，
    工具结果里 `index.truncated` 为 `true`（不假装搜过全仓）；单文件超 `maxFileBytes` 计入 `skippedLarge`。
-3. **缓存会落盘，但只是加速**：壳声明 `capabilities.storage: true` 时，索引存档为版本化 JSON `index_l1_v1`（v1）
+   语义向量也只覆盖已索引且未超过 `maxEmbeddingChunks` 的符号，未生成向量计入 `semantic.pending`。
+3. **缓存会落盘，但只是加速**：壳声明 `capabilities.storage: true` 时，L1 存档为版本化 JSON `index_l1_v1`（v1）
    经 `storage/write` 写入；启动/首次使用时恢复，用 `fs/stat.version` 逐文件校准（版本未变的文件不再由 Core `fs/read` 和重新切块，
-   变更的补读，消失的移除；壳计算版本时仍可能读取内容——VS Code 磁盘文件算 sha1，JetBrains 对可见文本算哈希）。缺失、损坏或版本不符的缓存被丢弃并重建；缓存读写失败只记 stderr，不阻断索引与对话。
-   没有声明 storage 的壳仍只在内存里建索引。
+   变更的补读，消失的移除；壳计算版本时仍可能读取内容——VS Code 磁盘文件算 sha1，JetBrains 对可见文本算哈希）。
+   缺失、损坏或版本不符的缓存被丢弃并重建；缓存读写失败只记 stderr，不阻断索引与对话。
+   没有声明 storage 的壳仍只在内存里建索引。向量存档 `index_l2_v1` 同样只经壳存储，单独落盘，
+   不会因更换 embedding 配置而连同 L1 缓存一起作废。
+4. **L2 尚未用真实 embedding 服务验证**：单测/e2e 只连本地假 `/embeddings` 端点，未测真实服务的语义质量、
+   延迟、限流与计费；Anthropic 原生端点不提供 `/embeddings`，配置后会失败并降级 L1；需要提供方或自建网关
+   真正兼容 OpenAI embeddings 接口。**API key 不会进入 L1/L2 存档，网络/HTTP 错误中的 key 会被擦除后再报告**。
 
 壳侧的 `fs/glob` / `fs/search` 都先在自己的遍历阶段应用 `.gitignore`，再应用 glob 上限（见 §5.1）：
 两端都读根与嵌套 `.gitignore`，支持 `!`、目录规则、锚定、`**`/`*`/`?` 与常见字符类，并跳过
@@ -338,15 +354,17 @@ Core 只发 `terminal/run`，进程起在壳那边（Core 不许 `child_process`
   没有在真项目里跑过一次真实的 `diagnostics/get`。轮询窗口（VS Code 3×150ms）、
   IDEA 的 daemon 时序是否够用**没有任何真实数据**；刚写完立刻查可能拿到旧高亮（见 §4.6）
 - ⚠️ 两端 `.gitignore` 只是工作区最小实现：不支持全局 gitignore、`.git/info/exclude`、IDE exclusion，也不支持在被忽略目录内用 `!` 捞回文件（见 §5.1）
-- ⚠️ **代码索引是词法层，不是语义检索**：没有向量/嵌入，同义词、自然语言问句（"哪里在扣款"）
-  命中率靠关键词，不靠理解；没有真解析器，注释/字符串里的花括号会切歪（见 §4.5）
+- ⚠️ **代码索引默认是词法层，L2 语义检索需要额外配置且未用真实服务验证**：未配置 embedding 模型时
+  同义词、自然语言问句（"哪里在扣款"）命中率靠关键词；配置后也要提供方端点真的兼容
+  OpenAI `/embeddings`，失败时降级 L1。L2 单测/e2e 只覆盖本地假端点，没有真实语义质量、延迟与计费数据；
+  没有真解析器，注释/字符串里的花括号会切歪（见 §4.5）
 - ⚠️ 索引缓存按工作区经壳存储隔离，但没有跨进程锁：多窗口同仓库会各建一份内存索引，
   缓存为整份存档、后写者覆盖先写者；编辑后的写入延后 1 秒合并，构建与 shutdown 会 flush。
   下次加载会按 `fs/stat.version` 校准，因此旧窗口的陈旧存档不会永久覆盖新内容；但窗口同时打开时
   没有跨窗口实时失效，仍靠各自壳的 `editor/changed` 刷新，没有文件系统 watcher。未声明 storage 的壳
   不落盘；JetBrains 的编辑监听目前只有编译验证，**未在真 IDEA 中人工验证编辑后的自动刷新**
   （VS Code 冒烟已覆盖未保存 buffer 场景）
-- ⚠️ `indexStatus` 只覆盖扫描阶段，没有分阶段百分比；`index/status` 方法仍未注册
+- ⚠️ `indexStatus` 覆盖扫描与向量生成阶段（scanning/embedding/ready/failed），没有百分比与剩余时间；`index/status` 方法仍未注册
 - ⚠️ 索引的真实工程压力（几十万行、几万文件）**没有实测**：`maxFiles=400` 是保守默认值
 
 ## 5.1 壳侧实现（`fs/list` / `fs/search` / `request/permission`）

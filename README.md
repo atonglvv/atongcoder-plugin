@@ -4,7 +4,7 @@
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-当前状态：**M1 可用 + M2 部分完成**（协议、Core、两个壳、Agent 工具循环、回滚点、L1 索引、多提供方接入均已落地；MCP server 已用官方 MCP SDK 客户端走通真实 stdio 调用，VS Code 原生 Chat Provider 与只读 `LanguageModelTool` 已在真实 VS Code 扩展宿主验证；真实 Cursor/Claude Code 配置与原生 Chat 界面的 Agent 编排仍未手测；真模型效果无数据）。
+当前状态：**M1 可用 + M2 部分完成**（协议、Core、两个壳、Agent 工具循环、回滚点、L1 索引、可配置的 L2 语义索引、多提供方接入均已落地；MCP server 已用官方 MCP SDK 客户端走通真实 stdio 调用，VS Code 原生 Chat Provider 与只读 `LanguageModelTool` 已在真实 VS Code 扩展宿主验证；真实 Cursor/Claude Code 配置与原生 Chat 界面的 Agent 编排仍未手测；L2 只用本地假 embedding 端点验证，真实模型效果无数据）。
 
 设计文档、路线图、风险清单、架构决策记录都在 [`docs/`](docs/README.md)，本文件只讲**怎么跑起来**。
 
@@ -192,8 +192,9 @@ pnpm run probe dist/core/vibecoding-core-darwin-arm64
 |---|---|---|
 | 帧格式（含逐字节半包、多字节字符、超长帧防护） | ✅ 14 项测试通过 | `packages/protocol/src/framing.test.ts` |
 | 协议契约 fixture | ✅ 27 项测试通过 | `packages/protocol/src/fixtures.test.ts` |
-| Core 端到端（握手 / 会话 / 反向调用 / 工具循环 / 错误路径 / 退出） | ✅ 40 项测试通过 | `packages/core/test/e2e.test.ts` |
+| Core 端到端（握手 / 会话 / 反向调用 / 工具循环 / 错误路径 / 退出） | ✅ 41 项测试通过 | `packages/core/test/e2e.test.ts` |
 | 代码索引 L1（切分 / BM25 / 符号表 / 增量 / 截断 / 缓存 / 编辑校准 / 多窗口收敛） | ✅ 32 项测试通过 | `packages/core/test/index.test.ts` |
+| L2 语义索引（embedding 客户端 / 向量缓存校验 / 混合检索 / 配置与失败降级） | ✅ Core 14 项单测 + 1 项假 embedding 端点 e2e + 17 项 JetBrains 配置校验；**没有真实 embedding 服务实测** | `packages/core/test/index-semantic.test.ts`、`packages/core/test/e2e.test.ts`、`extensions/jetbrains/tools/ProviderConfigCheck.kt` |
 | L1 索引落盘与编辑刷新 | ✅ Core 9 项缓存/校准单测 + 1 项跨进程 e2e + VS Code 冒烟；JetBrains 仅编译 | `packages/core/test/index.test.ts`、`packages/core/test/e2e.test.ts`、`extensions/vscode/test/smoke.mjs` |
 | 跑命令（`run_terminal` + `terminal/run`） | ✅ Core 9 例 + e2e 1 例 + 两端壳 16/19 例逻辑测试；**真 IDE 未验证，无 TTY** | `packages/core/test/{tools,terminal-output}.test.ts`、`extensions/vscode/test/terminal.test.mjs`、`extensions/jetbrains/tools/TerminalCheck.kt` |
 | 诊断回灌（`get_diagnostics` + 写完自动补查） | ✅ Core 7 例 + 两端壳 12/11 例逻辑测试；**真 IDE 未验证** | `packages/core/test/tools.test.ts`、`extensions/vscode/test/diagnostics.test.mjs`、`extensions/jetbrains/tools/DiagnosticsCheck.kt` |
@@ -236,19 +237,26 @@ pnpm run probe dist/core/vibecoding-core-darwin-arm64
    只证明链路与判分器不坏，**不代表 Agent 效果**；`pnpm golden:live` 需要 `GOLDEN_API_KEY` 等，
    2026-12-31 试跑到达真端点但账户余额为 0（HTTP 402），**没有任何真实成功率/成本数字**。任务都在一个故意带缺陷的小 JS 库上，
    评测壳自实现 fs/terminal、不走真 IDE 壳。详见 [`docs/as-built/golden-tasks.md`](docs/as-built/golden-tasks.md)。
-7. **代码索引只是词法层（L1），但有磁盘缓存与编辑刷新**：正则切符号 + BM25 排序，没有向量/嵌入，
-   `semanticIndex` 仍为 `false`；没有真解析器（注释/字符串里的花括号会切歪）。
+7. **代码索引默认是词法层（L1），配置 embedding 后才启用 L2 混合检索**：L1 用正则切符号 + BM25，
+   没有真解析器（注释/字符串里的花括号会切歪）。配置 `embeddingModel` 后，Core 复用该提供方的
+   baseUrl/apiKey 调 OpenAI 兼容的 `/embeddings`（VS Code 设置 `vibecoding.embeddingModel`、JetBrains
+   设置「语义索引模型」；留空清除）；**未配置时不会发起任何 embedding 请求**。`capabilities.semanticIndex=true`
+   只表示 Core 支持该能力，不代表已配置或已产生向量。当前提供方端点必须真的提供 `/embeddings`；
+   Anthropic 原生端点没有该接口，缺 key 或请求失败时如实记到 `semantic.error` 并退回 L1。
+   向量走独立的版本化存档 `index_l2_v1`（provider/端点指纹/模型/维度/文件版本），与 L1 缓存互不连坐；
+   缺失、损坏或配置变化会丢弃重建，缓存失败不阻断索引与对话。混合检索按 BM25 + 余弦相似度排序，
+   工具结果返回 `mode: keyword|hybrid` 与语义统计。**验证边界**：单测/e2e 只用本地假 embedding 端点，
+   没有真实 embedding 服务的效果、延迟或限流实测，JetBrains 的设置项只过编译与配置校验。
    源码枚举合并成一次花括号 `fs/glob`（不再按扩展名扫全树）；两端壳都在自己的遍历阶段读根/嵌套
-   `.gitignore`（支持 `!`、目录规则、锚定、`**`/`*`/`?` 与花括号）并跳过常见依赖/构建目录，再应用
-   glob 上限。明确不支持全局 gitignore、`.git/info/exclude` 与 IDE exclusion；VS Code 侧
-   `files.exclude` / `search.exclude` 不再参与索引/检索枚举，被忽略目录内的文件也不会再逐个捞回。
-   索引以版本化 JSON（`index_l1_v1`，v1）经壳 `storage/write` 落盘、重启先用 `fs/stat.version` 校准，
-   Core 不再对版本未变的文件发起 `fs/read` 与重新切块（壳计算版本时仍会读内容：VS Code 磁盘文件算 sha1、打开缓冲区用文档版本，JetBrains 对可见文本算哈希）；损坏/旧版本缓存自动丢弃并重建。
+   `.gitignore` 并跳过常见依赖/构建目录，再应用 glob 上限。明确不支持全局 gitignore、`.git/info/exclude`
+   与 IDE exclusion；VS Code 侧 `files.exclude` / `search.exclude` 不再参与索引/检索枚举。
+   L1 以版本化 JSON（`index_l1_v1`，v1）经壳 `storage/write` 落盘、重启先用 `fs/stat.version` 校准，
+   Core 不再对版本未变的文件发起 `fs/read` 与重新切块；损坏/旧版本缓存自动丢弃并重建。
    `write_file`、两端壳的 `editor/changed` 通知（300ms 防抖）会刷新索引；缓存写入合并为 1 秒延后写，
-   连续编辑只写一次，构建与 shutdown 会立即 flush。VS Code 冒烟覆盖未保存 buffer 编辑通知，JetBrains
-   的编辑监听目前只有编译验证，**真 IDEA 中的编辑刷新未人工验证**。多窗口同仓库仍各自维护内存索引、
-   没有跨进程锁；缓存是整份存档、后写者覆盖先写者，但下次加载会按文件版本校准，旧窗口的陈旧存档
-   不会把新内容永久盖回去。只在几百个文件的规模上验证过，`maxFiles` 默认 400。
+   构建与 shutdown 会立即 flush。VS Code 冒烟覆盖未保存 buffer 编辑通知，JetBrains 的编辑监听目前只有
+   编译验证，**真 IDEA 中的编辑刷新未人工验证**。多窗口同仓库仍各自维护内存索引、没有跨进程锁；
+   缓存是整份存档、后写者覆盖先写者，但下次加载会按文件版本校准。只在几百个文件的规模上验证过，
+   `maxFiles` 默认 400。
 
 8. **会话恢复仍有未验证边界**：Core 跨进程恢复（e2e）与 VS Code 壳重启恢复（无头冒烟）已通过；
    JetBrains 侧只有 `SessionFiles` 的 5 项纯逻辑断言与全量编译，**没有在真 IDEA 中验证重启后的历史渲染与续聊**；
@@ -258,10 +266,10 @@ pnpm run probe dist/core/vibecoding-core-darwin-arm64
 
 1. 在真实 IDE 里手点一遍 JetBrains 的审批弹窗、写入（含 Ctrl+Z 是否真能撤回）、终端、诊断与回滚菜单——
    这些底层已有断言或隔离 IDE 自动验证，但交互本身还没人工看过效果（见 §已知限制 1、3、4）。
-2. 代码索引（L1：纯 JS 切分 + BM25 + 符号表）✅：`find_symbol` / `file_outline`、`index/build`、进度事件、
-   `index_l1_v1` 磁盘缓存与 `editor/changed` 编辑刷新均已接入；L1 工程边界已加固（单次花括号枚举、
-   两壳 `.gitignore`、缓存延迟合并写与多窗口版本校准）。**仍是词法层，没有向量/语义检索**。
-   下一步是真实 IDEA 中的编辑刷新手验与 L2 语义检索。
+2. 代码索引：L1（纯 JS 切分 + BM25 + 符号表）✅，`find_symbol` / `file_outline`、`index/build`、进度事件、
+   `index_l1_v1` 磁盘缓存与 `editor/changed` 编辑刷新均已接入；L2 语义索引 ✅（可选 OpenAI 兼容 embedding、
+   `index_l2_v1` 向量缓存、BM25 + 余弦混合检索、能力门控与失败降级）。**L2 只有本地假端点验证**，
+   下一步用真实 embedding 服务做端到端与效果/延迟实测，并补真 IDEA 编辑刷新手验。
 3. ~~`terminal/run` 与诊断回灌~~ ✅ 两端都有实现与测试（**都还没在真 IDE 里手验**，见 §已知限制 1 与 4）。
 4. ~~JetBrains 侧回滚点~~ ✅ 双端已实现：影子 git 仓库在 IDE 系统目录，快照覆盖未保存缓冲区，
    回滚未打开文件走 VFS；回滚底层经隔离 IDEA 自动链路验证，回滚菜单仍缺真机人工点击（见 §已知限制 3）。

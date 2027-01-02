@@ -97,8 +97,9 @@ export const TOOL_CATALOG: readonly ToolSpec[] = [
     name: 'find_symbol',
     description:
       '按符号名或关键词定位代码位置（函数/类/方法/接口/类型/常量），返回文件、行号与声明行。' +
-      '这是词法索引（标识符切分 + BM25），不是语义搜索：命中正文注释也算命中，' +
-      '所以拿到候选后仍应 read_file 确认。首次调用会先建索引（新工程可能要几秒）。',
+      '默认是词法索引（标识符切分 + BM25）；配置了 embedding 模型时用 BM25 + 向量混合检索，' +
+      '并如实返回 mode（keyword/hybrid）与 semantic 统计。词法命中正文/注释也算，' +
+      '拿到候选后仍应 read_file 确认。首次调用会先建索引（新工程可能要几秒）。',
     risk: 'read',
     params: {
       type: 'object',
@@ -423,15 +424,18 @@ export class ToolLayer {
       case 'find_symbol': {
         const a = args as { query: string; kind?: SymbolKind; path?: string; limit: number }
         const index = this.requireIndex()
-        const stats = await index.ensureBuilt()
-        const hits = index.findSymbols(a.query, {
+        const result = await index.searchSymbols(a.query, {
           ...(a.kind === undefined ? {} : { kind: a.kind }),
           ...(a.path === undefined ? {} : { pathPrefix: a.path }),
           limit: a.limit,
         })
+        const stats = index.snapshot
+        const hits = result.hits
         return {
           query: a.query,
           hits,
+          mode: result.mode,
+          semantic: result.semantic,
           // 如实报索引覆盖情况：被截断时模型该知道"可能还有别处"，别把空结果当不存在
           index: {
             files: stats.files,

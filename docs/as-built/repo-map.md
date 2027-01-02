@@ -32,7 +32,7 @@ vibecoding/
 | `src/fixtures.test.ts` | 88 | 27 项契约测试：两端共用的 `fixtures/protocol/` 样例必须仍能解析 |
 | `package.json` | — | `@vibecoding/protocol`，build = `tsc`（产出 dist 供另两个包消费） |
 
-### packages/core（约 6200 行）
+### packages/core（约 7200 行）
 
 | 文件 | 行数 | 干什么 |
 |---|---|---|
@@ -41,8 +41,10 @@ vibecoding/
 | `src/tools.ts` | 774 | 八个工具的目录（risk 唯一来源）与参数解析、`ToolLayer`、审批循环、写前 `prepareWrite`、`describe()` 一行摘要 |
 | `src/terminal-output.ts` | 70 | 终端输出的**展示级**截断（头 25% + 尾 75%，按字节且不切多字节字符，标记计入预算） |
 | `src/permission.ts` + `permission-broker.ts` | 约 400 | 纯函数式判定 + `request/permission` 往返（超时/非法一律拒绝） |
-| `src/index/*.ts` | 1179 | L1 代码索引：`tokenize` / `bm25` / `chunker` / `code-index`（内存索引、刷新与落盘队列）/ `cache`（v1 存档校验，经 `IndexStore` 接壳 storage；无原生模块） |
+| `src/index/*.ts` | 1966 | L1/L2 代码索引：`tokenize` / `bm25` / `chunker` / `code-index`（索引、刷新、混合检索与缓存队列）/ `cache`（L1 存档校验）/ `embedding`（OpenAI 兼容 `/embeddings` 客户端、错误脱敏、端点指纹）/ `vector-cache`（`index_l2_v1` 向量存档编解码与校验）；均经 `IndexStore` 接壳 storage，无原生模块 |
 | `src/index/cache.ts` | 103 | L1 索引存档 `IndexArchive v1` 严格解析：版本/长度/符号类型/行号/路径唯一性校验，损坏或旧版返回 `null` 触发重建 |
+| `src/index/embedding.ts` | 146 | 可选 embedding provider 抽象与 HTTP 实现：OpenAI 兼容 `/embeddings`、可选 Bearer 鉴权、数量/维度/有限值校验、错误信息脱敏 |
+| `src/index/vector-cache.ts` | 122 | L2 向量存档 `VectorArchive v1` 校验：provider/端点指纹/模型/维度、文件版本、数量上限与唯一性、Float32 小端 base64 |
 | `src/provider/anthropic.ts` | — | Anthropic 原生 Messages API 流式客户端（tool_use/tool_result 翻译、SSE 事件、错误映射） |
 | `src/provider/openai.ts` | — | OpenAI 兼容 `/chat/completions` 流式客户端 |
 | `src/compaction.ts` | — | 多轮历史压缩：按模型窗口把最老完整轮次压成摘要、保留最近完整轮次、不拆散工具配对；小上下文模型更早压缩并截短历史工具结果 |

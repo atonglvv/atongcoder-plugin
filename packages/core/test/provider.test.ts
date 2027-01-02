@@ -381,6 +381,63 @@ describe('ProviderRegistry', () => {
     if ('error' in resolved) expect(resolved.error).toContain('API Key')
   })
 })
+describe('ProviderRegistry embedding 路由', () => {
+  it('未配置 embeddingModel 时不启用；配置后解析端点/密钥/模型，空白清除', () => {
+    const r = new ProviderRegistry()
+    expect(r.resolveEmbedding()).toBeNull()
+
+    r.configure({
+      provider: 'openai-compatible',
+      baseUrl: 'http://127.0.0.1:9999/v1',
+      apiKey: 'sk-embed',
+      model: 'main',
+      embeddingModel: '  embed-v1  ',
+    })
+    const resolved = r.resolveEmbedding()
+    expect(resolved).not.toBeNull()
+    expect(resolved && 'error' in resolved).toBe(false)
+    if (resolved && !('error' in resolved)) {
+      expect(resolved).toMatchObject({
+        provider: 'openai-compatible',
+        model: 'embed-v1',
+        baseUrl: 'http://127.0.0.1:9999/v1',
+        apiKey: 'sk-embed',
+        local: false,
+      })
+    }
+
+    r.configure({ provider: 'openai-compatible', embeddingModel: '   ' })
+    expect(r.resolveEmbedding()).toBeNull()
+  })
+
+  it('云端 embedding 缺 key 时报告原因与降级提示；本地端点无需 key', () => {
+    const cloud = new ProviderRegistry()
+    cloud.configure({ provider: 'deepseek', model: 'deepseek-chat', embeddingModel: 'embed-v1' })
+    const failed = cloud.resolveEmbedding()
+    expect(failed).not.toBeNull()
+    if (failed && 'error' in failed) {
+      expect(failed.error).toContain('API Key')
+      expect(failed.hint).toContain('L1')
+    } else {
+      throw new Error('缺 key 应当返回可解释错误')
+    }
+
+    const local = new ProviderRegistry()
+    local.configure({
+      provider: 'ollama',
+      baseUrl: 'http://127.0.0.1:11434',
+      model: 'qwen2.5-coder:7b',
+      embeddingModel: 'nomic-embed-text',
+    })
+    const resolved = local.resolveEmbedding()
+    expect(resolved && !('error' in resolved)).toBe(true)
+    if (resolved && !('error' in resolved)) {
+      expect(resolved.model).toBe('nomic-embed-text')
+      expect(resolved.local).toBe(true)
+    }
+  })
+})
+
 describe('ProviderRegistry 摘要路由', () => {
   it('summaryModel 可设置/清除，解析到已配置提供方的模型；未配置返回 null', () => {
     const r = new ProviderRegistry()

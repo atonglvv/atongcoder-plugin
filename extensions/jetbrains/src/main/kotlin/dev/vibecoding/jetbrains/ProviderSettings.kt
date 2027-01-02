@@ -32,6 +32,7 @@ class ProviderSettings : PersistentStateComponent<ProviderSettings.SettingsState
         var provider: String = ProviderConfig.DEFAULT_PROVIDER,
         var baseUrl: String = "",
         var model: String = "",
+        var embeddingModel: String = "",
     )
 
     private var state = SettingsState()
@@ -46,6 +47,7 @@ class ProviderSettings : PersistentStateComponent<ProviderSettings.SettingsState
         provider = ProviderConfig.normalizeProvider(state.provider),
         baseUrl = if (state.baseUrl.isNotBlank()) state.baseUrl.trim() else "",
         model = if (state.model.isNotBlank()) state.model.trim() else "",
+        embeddingModel = if (state.embeddingModel.isNotBlank()) state.embeddingModel.trim() else "",
     )
 
     fun save(config: ProviderConfig) {
@@ -53,6 +55,7 @@ class ProviderSettings : PersistentStateComponent<ProviderSettings.SettingsState
             provider = ProviderConfig.normalizeProvider(config.provider),
             baseUrl = config.baseUrl.trim(),
             model = config.model.trim(),
+            embeddingModel = config.embeddingModel.trim(),
         )
     }
 

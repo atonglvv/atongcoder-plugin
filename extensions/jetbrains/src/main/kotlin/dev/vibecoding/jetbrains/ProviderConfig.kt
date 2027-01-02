@@ -17,6 +17,8 @@ data class ProviderConfig(
     val provider: String = DEFAULT_PROVIDER,
     val baseUrl: String = "",
     val model: String = "",
+    /** L2 语义索引 embedding 模型；空串 = 关闭语义检索，只用 L1 词法 */
+    val embeddingModel: String = "",
 ) {
     /**
      * 端口/模型是否值得下发。
@@ -40,6 +42,8 @@ data class ProviderConfig(
             put("provider", provider)
             if (baseUrl.isNotBlank()) put("baseUrl", baseUrl.trim())
             if (model.isNotBlank()) put("model", model.trim())
+            // 始终下发（空串 = 清除 Core 侧旧值，关闭语义索引并丢弃内存向量）
+            put("embeddingModel", embeddingModel.trim())
             if (apiKey != null && apiKey.isNotBlank()) put("apiKey", apiKey)
         }
 
@@ -48,6 +52,7 @@ data class ProviderConfig(
         "provider=$provider" +
             (if (baseUrl.isNotBlank()) " baseUrl=$baseUrl" else "") +
             (if (model.isNotBlank()) " model=$model" else "") +
+            (if (embeddingModel.isNotBlank()) " embeddingModel=$embeddingModel" else "") +
             " hasApiKey=$hasApiKey"
 
     companion object {

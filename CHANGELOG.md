@@ -7,6 +7,30 @@
 
 ## [Unreleased]
 
+### 新增（L2 语义索引与混合检索）
+
+- 新增 `packages/core/src/index/embedding.ts`：可配置的 embedding provider 抽象与 OpenAI 兼容 HTTP 客户端
+  （`/embeddings`、可选 Bearer 鉴权、批量数量/索引/维度/有限值校验、默认 30 秒超时）；网络/HTTP 错误中的
+  API key 会先擦除再报告；provider id 含 baseUrl 指纹，避免换端点后误复用旧向量
+- 新增 `packages/core/src/index/vector-cache.ts`：独立向量存档 `index_l2_v1`（v1），严格校验 provider/端点指纹/
+  模型/维度、文件版本、文件/向量数量上限与 id 唯一性，Float32 小端 base64 编解码；非法存档整体拒绝
+- `CodeIndex` 在 L1 之上支持 L2：配置 embedding 后按文件版本增量补算符号向量（默认每批 32、单次最多 2000 个，
+  单块最多 8000 字符），刷新/删除淘汰对应向量，provider/模型/端点/维度变化丢弃旧向量；
+  向量缓存与 L1 缓存分开落盘，均只在壳声明 `capabilities.storage` 时启用，失败只记 stderr 不阻断索引与对话
+- `find_symbol` 配置后使用 BM25 + 余弦混合排序（`0.6*lexical/(1+lexical) + 0.4*max(0,cosine)`），可召回词法零命中的候选，
+  结果返回 `mode: keyword|hybrid`、`semantic` 统计与两路原始分；未配置、配置错误、无向量或查询向量失败时降级 L1，
+  运行错误只记到 `semantic.error`，不抛给 Agent。`find_symbol` 工具说明如实标注默认 L1
+- 协议 `provider/configure` 新增可选 `embeddingModel`（省略保持、空白清除）；复用同一提供方 baseUrl/apiKey。
+  两端壳新增设置：VS Code `vibecoding.embeddingModel`、JetBrains「语义索引模型」，均始终下发（留空清除旧值）
+- 能力位 `semanticIndex` 改为 `true`，表示 Core 支持该能力；**未配置 embeddingModel 时不会发起任何 embedding 请求**
+- 测试：新增 `packages/core/test/index-semantic.test.ts` 14 项；e2e 新增假 embedding 端点的混合检索全链路；
+  provider 注册表补 embedding 路由/清除/缺 key 降级；JetBrains `ProviderConfigCheck` 扩到 17 项
+- 文档同步：README、AGENTS、架构/协议/工具/测试/仓库地图与路线图说明 L1/L2 边界
+- **验证边界**：所有 embedding 用例只用本地假 `/embeddings` 端点；**没有真实 embedding 服务的效果、延迟、限流或计费数据**；
+  JetBrains 新设置只通过 Kotlin 编译与配置校验，未在真 IDEA 手测；Anthropic 原生端点没有 `/embeddings`，会失败并降级
+- 全量本地验证：`pnpm verify` 通过（Core 229 / protocol 41 / MCP 9 / VS Code 66 + 冒烟），
+  `pnpm check:jb` 通过（Kotlin 编译 + ProviderConfig 17 + 其余既有检查）
+
 ### 加固（L1 索引工程边界）
 
 - Core 源码枚举从“每个扩展名各扫一遍”合并为一次花括号 `fs/glob`，减少大仓库重复遍历；对应假壳与
