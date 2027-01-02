@@ -18,6 +18,7 @@
   新增多窗口单测验证旧窗口后写整份存档后，新窗口仍按文件版本校准收敛
 - 测试：Core 索引 32 项、e2e 40 项；JetBrains `FileOps` 23 项、VS Code `file-ops` 16 项（均覆盖
   glob 与检索的 `.gitignore`）；`pnpm verify`（protocol 41 + core 212 + MCP 9 + VS Code 66 + 冒烟）通过
+- VS Code 冒烟的缓存落盘断言改为轮询等待编辑后的合并写，不再只看旧缓存文件是否已存在
 - **验证边界**：没有跨进程锁；未在真双窗口/真 IDE 中做并发写压力测试，JetBrains 编辑刷新仍仅编译验证
 
 ### 新增（L1 索引落盘缓存与编辑后刷新）

@@ -654,15 +654,20 @@ const findCache = () => {
   }
   return null
 }
+// 编辑后的缓存写合并为 1 秒延后落盘；这里轮询到内容更新，不能只看旧文件是否已存在
 let wroteCache = findCache()
-for (let i = 0; i < 20 && wroteCache === null; i += 1) {
-  await new Promise((r) => setTimeout(r, 50))
+let cacheText = ''
+for (let i = 0; i < 100; i += 1) {
   wroteCache = findCache()
+  if (wroteCache !== null) {
+    cacheText = readFileSync(wroteCache, 'utf8')
+    if (cacheText.includes('smokeBufferSymbol')) break
+  }
+  await new Promise((r) => setTimeout(r, 50))
 }
 if (wroteCache === null) fail('索引缓存文件 index_l1_v1.json 没有经壳 storage 落盘')
-const cacheText = readFileSync(wroteCache, 'utf8')
 if (!cacheText.includes('smokeBufferSymbol')) fail('索引缓存没有包含编辑后的新符号')
-console.log('✓ VS Code 索引链路：未保存 buffer 编辑通知 → 300ms 防抖 → 刷新符号 → 壳 storage 落盘')
+console.log('✓ VS Code 索引链路：未保存 buffer 编辑通知 → 300ms 防抖 → 刷新符号 → 1 秒合并写落盘')
 
 // ── 第八轮：关面板 + 重启 Core + 重新打开 → 恢复同一会话与历史 ─────────────
 // 这是壳侧跨进程恢复的端到端证据：会话存档在壳的 globalStorage，Core 重启后经
