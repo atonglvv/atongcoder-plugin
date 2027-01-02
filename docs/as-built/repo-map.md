@@ -27,7 +27,7 @@ vibecoding/
 | 文件 | 行数 | 干什么 |
 |---|---|---|
 | `src/sensitive-paths.ts` | — | 敏感路径统一策略：目录段/精确文件名/后缀/模式，归一化分隔符与 `..`；`sensitivePathReason` / `isSensitivePath` 支持策略追加路径，导出 checkpoint glob |
-| `src/index.ts`（Policy 部分） | — | 企业策略严格 schema（版本/允许模式/允许工具/终端开关/追加敏感路径）与 `effectivePolicyModes` / `effectivePolicyTools` / `policyAllowsTool` / `summarizePolicy`；`initialize` 增加 `policy` / `policySource` / `policyPath` |
+| `src/index.ts`（Policy 部分） | — | 企业策略严格 schema（版本/允许模式/允许工具/终端开关/追加敏感路径）与 `effectivePolicyModes` / `effectivePolicyTools` / `policyAllowsTool` / `summarizePolicy`；`initialize` 增加 `policy` / `policySource` / `policyPath`；新增 `policy/update` 与 `safeFallbackPolicy` |
 | `src/sensitive-paths.test.ts` | — | 33 项规则测试（拒绝、不误杀、大小写/分隔符/`..`、checkpoint glob） |
 | `src/index.ts` | 761 | **协议唯一事实来源**：所有 zod schema、枚举（`Platform`/`Risk`/`Mode`/`ErrorCode`）、`Methods` 常量表、`ALWAYS_ASK`、`mustAlwaysAsk()` |
 | `src/framing.ts` | 124 | `encodeFrame()` / `FrameDecoder`：`Content-Length` 帧的增量编解码状态机 |

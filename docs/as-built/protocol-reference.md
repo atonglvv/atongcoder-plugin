@@ -38,7 +38,8 @@ Content-Length: <字节数>\r\n
 
 | 方法 | 方向 | M0 状态 |
 |---|---|---|
-| `initialize` | 壳 → Core | ✅ 已实现 |
+| `initialize` | 壳 → Core | ✅ 已实现（可携带壳读取/校验后的企业策略） |
+| `policy/update` | 壳 → Core | ✅ 已实现（热更新运行中策略；`PolicyUpdateParams` 可带 `policy` / `policySource` / `policyPath`，省略 `policy` 表示移除并恢复默认；结果回显 `policy` 摘要） |
 | `shutdown` | 壳 → Core | ✅ 已实现 |
 | `session/create` | 壳 → Core | ✅ 已实现 |
 | `session/prompt` | 壳 → Core | ✅ 已实现：真实调用 OpenAI 兼容 `/chat/completions`，流式推 `text`/`reasoning`/`tokenUsage`/`turnEnd`（含工具调用与 Agent 循环：模型 → 工具 → 回灌，最多 12 步）；`context` 项与 `@文件`/`@文件夹/` 由 Core 的上下文构建器按模型窗口统一裁剪，并推 `context` 事件 |
@@ -90,6 +91,21 @@ Policy {
   sensitivePaths?: string[]                    // 最多 200 项，每项 trim 后 1..512 字符
 }                                     // 严格 schema：未知字段拒绝
 ```
+
+### `policy/update`
+
+```ts
+PolicyUpdateParams {
+  policy?: Policy        // 省略表示移除当前策略；存在时按严格 schema 校验
+  policySource?: string  // 来源展示（workspace:... / env:... / fallback:invalid-policy）
+  policyPath?: string    // 仅用于保护策略文件不被 Agent 改写
+}
+PolicyUpdateResult {
+  policy?: { source, allowedModes, allowedTools, allowTerminal, sensitivePaths }
+}
+```
+
+策略热更新由壳侧轮询文件触发（VS Code/JetBrains/MCP 均 500ms）。Core 只接收已校验的策略对象，仍不读文件；活动会话的权限引擎立即替换，后续模型步骤按新策略重算工具定义。非法更新不会送到 Core——壳保留上一份有效策略并报错；此前无有效策略时壳下发 `safeFallbackPolicy()`（仅 `plan` + 读取类工具，禁终端）。
 
 响应：
 

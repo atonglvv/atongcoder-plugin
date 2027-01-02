@@ -8,7 +8,7 @@
 //   2. 否则尝试工作区默认文件 <root>/.vibecoding/policy.json。
 // 环境变量路径缺失/损坏直接报错，不回退到工作区文件，避免被仓库内文件覆盖企业策略。
 
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, statSync, unwatchFile, watchFile } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
 
 import { Policy, type Policy as PolicyType, type PolicySummary } from '@vibecoding/protocol'
@@ -67,32 +67,32 @@ export function loadPolicyFile(
   const location = locatePolicyFile(workspaceRoots, env)
   if (location === undefined) return {}
   if (!existsSync(location.path)) {
-    if (location.explicit) return { error: `策略文件不存在：${location.path}` }
+    if (location.explicit) return { error: `策略文件不存在：${location.path}`, path: location.path }
     return {}
   }
   let text: string
   try {
     const stat = statSync(location.path)
-    if (!stat.isFile()) return { error: `策略文件不是普通文件：${location.path}` }
+    if (!stat.isFile()) return { error: `策略文件不是普通文件：${location.path}`, path: location.path }
     if (stat.size > MAX_POLICY_BYTES) {
-      return { error: `策略文件超过 1 MiB 上限：${location.path}` }
+      return { error: `策略文件超过 1 MiB 上限：${location.path}`, path: location.path }
     }
     text = readFileSync(location.path, 'utf8')
   } catch (err) {
-    return { error: `无法读取策略文件 ${location.path}：${(err as Error).message}` }
+    return { error: `无法读取策略文件 ${location.path}：${(err as Error).message}`, path: location.path }
   }
   let json: unknown
   try {
     json = JSON.parse(text)
   } catch (err) {
-    return { error: `策略文件不是合法 JSON ${location.path}：${(err as Error).message}` }
+    return { error: `策略文件不是合法 JSON ${location.path}：${(err as Error).message}`, path: location.path }
   }
   const parsed = Policy.safeParse(json)
   if (!parsed.success) {
     const detail = parsed.error.issues
       .map((issue) => `${issue.path.join('.') || 'policy'}: ${issue.message}`)
       .join('; ')
-    return { error: `策略文件不合法 ${location.path}：${detail}` }
+    return { error: `策略文件不合法 ${location.path}：${detail}`, path: location.path }
   }
   return { policy: parsed.data, source: location.source, path: location.path }
 }
@@ -103,4 +103,21 @@ export function loadPolicyFile(
  */
 export function nativeChatAllowed(summary: PolicySummary | undefined): boolean {
   return summary === undefined
+}
+
+/**
+ * 轮询监听当前策略位置（环境变量指定或工作区默认文件）。文件被删除也会触发回调，
+ * 由调用方决定是取消策略还是保留上一份有效策略。返回停止函数。
+ */
+export function watchPolicyFile(
+  workspaceRoots: readonly string[],
+  env: Readonly<Record<string, string | undefined>> = process.env,
+  onChange: (loaded: LoadedPolicy) => void,
+  intervalMs = 500,
+): () => void {
+  const location = locatePolicyFile(workspaceRoots, env)
+  if (location === undefined) return () => {}
+  const listener = (): void => onChange(loadPolicyFile(workspaceRoots, env))
+  watchFile(location.path, { interval: intervalMs }, listener)
+  return () => unwatchFile(location.path, listener)
 }

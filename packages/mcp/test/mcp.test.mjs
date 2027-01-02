@@ -6,6 +6,7 @@ import test from 'node:test'
 
 import { McpServer } from '../dist/server.js'
 import { loadPolicyFile } from '../dist/policy.js'
+import { safeFallbackPolicy } from '@vibecoding/protocol'
 
 function tempWorkspace() {
   const root = mkdtempSync(join(tmpdir(), 'vibecoding-mcp-'))
@@ -187,6 +188,35 @@ test('企业策略：过滤工具、模式限制写入、追加敏感路径并�
     const planWrite = await call(planServer, 26, 'write_file', { path: 'src/a.ts', content: 'x' })
     assert.equal(planWrite.result.isError, true)
     assert.match(planWrite.result.content[0].text, /企业策略禁止使用工具：write_file/)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('McpServer.setPolicy：热替换后工具列表与调用立即受新策略约束', async () => {
+  const root = tempWorkspace()
+  try {
+    const server = new McpServer({ workspace: root, allowWrite: true })
+    await init(server)
+    const before = await server.handle({ jsonrpc: '2.0', id: 31, method: 'tools/list' })
+    assert.ok(before.result.tools.some((t) => t.name === 'write_file'))
+
+    server.setPolicy({ version: 1, allowedTools: ['read_file'] }, 'env:VIBECODING_POLICY_FILE')
+    const after = await server.handle({ jsonrpc: '2.0', id: 32, method: 'tools/list' })
+    assert.deepEqual(after.result.tools.map((t) => t.name), ['read_file'])
+    const denied = await call(server, 33, 'list_dir', { path: '.' })
+    assert.equal(denied.result.isError, true)
+    assert.match(denied.result.content[0].text, /企业策略禁止使用工具：list_dir/)
+
+    server.setPolicy(safeFallbackPolicy(), 'fallback:invalid-policy')
+    const fallback = await server.handle({ jsonrpc: '2.0', id: 34, method: 'tools/list' })
+    assert.deepEqual(fallback.result.tools.map((t) => t.name).sort(), ['list_dir', 'read_file', 'search_files'])
+    const deniedWrite = await call(server, 35, 'write_file', { path: 'src/a.ts', content: 'x' })
+    assert.equal(deniedWrite.result.isError, true)
+
+    server.setPolicy(undefined)
+    const cleared = await server.handle({ jsonrpc: '2.0', id: 36, method: 'tools/list' })
+    assert.ok(cleared.result.tools.some((t) => t.name === 'write_file'))
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

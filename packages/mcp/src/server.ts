@@ -75,23 +75,32 @@ function isWithin(root: string, target: string): boolean {
 export class McpServer {
   private readonly root: string
   private readonly allowWrite: boolean
-  private readonly policy: Policy | undefined
-  private readonly policySource: string | undefined
-  private readonly policyPath: string | undefined
-  private readonly policyRealPath: string | undefined
+  private policy: Policy | undefined
+  private policySource: string | undefined
+  private policyPath: string | undefined
+  private policyRealPath: string | undefined
   private initialized = false
 
   constructor(options: McpServerOptions) {
     this.root = realpathSync(resolve(options.workspace))
     this.allowWrite = options.allowWrite === true
-    this.policy = options.policy
-    this.policySource = options.policySource
-    this.policyPath = options.policyPath === undefined ? undefined : resolve(options.policyPath)
+    this.setPolicy(options.policy, options.policySource, options.policyPath)
+  }
+
+  /** 入口检测到策略文件变化后替换策略；后续工具列表与调用立即使用新策略 */
+  setPolicy(policy: Policy | undefined, source?: string, path?: string): void {
+    this.policy = policy
+    this.policySource = source
+    this.policyPath = path === undefined ? undefined : resolve(path)
     try {
       this.policyRealPath = this.policyPath === undefined ? undefined : realpathSync(this.policyPath)
     } catch {
       this.policyRealPath = this.policyPath
     }
+  }
+
+  hasPolicy(): boolean {
+    return this.policy !== undefined
   }
 
   private policyAllows(tool: ToolName): boolean {

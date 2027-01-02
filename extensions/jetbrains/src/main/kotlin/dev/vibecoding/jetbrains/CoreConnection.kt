@@ -7,6 +7,8 @@ import com.intellij.openapi.application.PathManager
 import java.io.File
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
@@ -54,6 +56,17 @@ class CoreConnection(
     /** 握手返回的策略允许模式；未配置策略时保持三档可用 */
     @Volatile
     private var allowedModes: List<String> = listOf("plan", "act", "yolo")
+
+    /** 当前是否已经有一份有效策略（含只读兜底），用于决定无效更新是保留还是降级 */
+    @Volatile
+    private var hasPolicy: Boolean = false
+
+    @Volatile
+    private var policyWatcher: ScheduledExecutorService? = null
+
+    /** 上一次已处理的策略观察指纹，避免轮询重复下发同一份策略 */
+    @Volatile
+    private var lastPolicyState: String? = null
 
     /** 按策略选择新建会话的默认模式：优先 act，被禁则取允许的第一档 */
     fun defaultSessionMode(): String =
@@ -136,6 +149,7 @@ class CoreConnection(
             val result = request("initialize", params)
             coreVersion = result.path("coreVersion").asText("unknown")
             val summary = result.path("policy")
+            hasPolicy = summary.isObject
             if (summary.isObject) {
                 val modes = summary.path("allowedModes")
                 if (modes.isArray && modes.size() > 0) {
@@ -145,10 +159,104 @@ class CoreConnection(
             if (!result.path("compatible").asBoolean(false)) {
                 result.path("message").asText("协议不兼容（Core 未给出原因）")
             } else {
+                lastPolicyState = policyFingerprint(policyRead, policySpec, null)
+                startPolicyWatcher()
                 null
             }
         } catch (e: Exception) {
             "握手失败: ${e.message}"
+        }
+    }
+
+    private fun startPolicyWatcher() {
+        policyWatcher?.shutdownNow()
+        val executor = Executors.newSingleThreadScheduledExecutor { r ->
+            Thread(r, "vibecoding-policy-watch").apply { isDaemon = true }
+        }
+        executor.scheduleWithFixedDelay({ checkPolicyFile() }, 500, 500, TimeUnit.MILLISECONDS)
+        policyWatcher = executor
+    }
+
+    private fun policyFingerprint(read: PolicyRead?, spec: PolicySpec?, error: String?): String =
+        when {
+            error != null -> "error:$error"
+            read == null -> "none"
+            spec == null -> "error:无法解析策略"
+            else -> "ok:${read.source}:${read.path}:${read.text}"
+        }
+
+    /** 轮询策略文件并在变化时通知 Core；无效更新保留上一份有效策略，无有效策略则只读兜底 */
+    private fun checkPolicyFile() {
+        if (closed || !isRunning()) return
+        var location: PolicyLocation? = null
+        val read: PolicyRead?
+        val spec: PolicySpec?
+        try {
+            location = PolicyFile.locate(workspaceRoots)
+            read = PolicyFile.read(location)
+            spec = if (read == null) null else {
+                val raw = mapper.readValue(read.text, Map::class.java)
+                PolicyParser.parse(raw)
+            }
+        } catch (e: Exception) {
+            val state = policyFingerprint(null, null, e.message ?: "策略文件不合法")
+            if (state == lastPolicyState) return
+            if (hasPolicy) {
+                lastPolicyState = state
+                onLog("策略文件热更新无效，继续使用上一份有效策略：${e.message}")
+                return
+            }
+            onLog("策略文件热更新无效且此前没有有效策略，已切换到只读安全兜底：${e.message}")
+            val fallback = PolicySpec(
+                version = 1,
+                allowedModes = listOf("plan"),
+                allowedTools = listOf(
+                    "read_file", "list_dir", "search_files",
+                    "find_symbol", "file_outline", "get_diagnostics",
+                ),
+                allowTerminal = false,
+            )
+            val params = mapper.createObjectNode().apply {
+                set<ObjectNode>("policy", mapper.valueToTree(PolicyParser.toMap(fallback)))
+                put("policySource", "fallback:invalid-policy")
+                location?.path?.let { put("policyPath", it) }
+            }
+            try {
+                request("policy/update", params)
+                allowedModes = listOf("plan")
+                hasPolicy = true
+                lastPolicyState = state
+            } catch (e2: Exception) {
+                lastPolicyState = "failed:${e2.message}"
+                onLog("企业策略热更新失败（只读兜底未能下发）：${e2.message}")
+            }
+            return
+        }
+
+        val state = policyFingerprint(read, spec, null)
+        if (state == lastPolicyState) return
+        val params = mapper.createObjectNode().apply {
+            if (spec != null && read != null) {
+                set<ObjectNode>("policy", mapper.valueToTree(PolicyParser.toMap(spec)))
+                put("policySource", read.source)
+                put("policyPath", read.path)
+            }
+        }
+        try {
+            request("policy/update", params)
+            if (spec == null || read == null) {
+                allowedModes = listOf("plan", "act", "yolo")
+                hasPolicy = false
+                onLog("策略文件已移除，已取消企业策略")
+            } else {
+                allowedModes = spec.allowedModes ?: listOf("plan", "act", "yolo")
+                hasPolicy = true
+                onLog("企业策略已热更新 source=${read.source}")
+            }
+            lastPolicyState = state
+        } catch (e: Exception) {
+            lastPolicyState = "failed:${e.message}"
+            onLog("企业策略热更新失败：${e.message}")
         }
     }
 
@@ -185,6 +293,8 @@ class CoreConnection(
 
     fun stop() {
         closed = true
+        policyWatcher?.shutdownNow()
+        policyWatcher = null
         // 先中断正在等待的终端命令；TerminalGateway 收到中断会强杀子进程
         terminalExecutor.shutdownNow()
         val proc = process ?: return

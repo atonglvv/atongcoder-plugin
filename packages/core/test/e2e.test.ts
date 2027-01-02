@@ -459,6 +459,64 @@ describe('Core 端到端', () => {
     expect((allowed['error'] as unknown)).toBeUndefined()
   })
 
+  it('企业策略可热更新：收紧限制立即生效，移除后恢复默认规则', async () => {
+    const c = makeClient()
+    await c.request(Methods.initialize, {
+      ...INIT_PARAMS,
+      policy: { version: 1 },
+      policySource: 'workspace:.vibecoding/policy.json',
+    })
+    const updated = await c.request(Methods.policyUpdate, {
+      policy: {
+        version: 1,
+        allowedModes: ['plan', 'act'],
+        allowedTools: ['read_file'],
+        allowTerminal: false,
+        sensitivePaths: ['private-zone'],
+      },
+      policySource: 'workspace:.vibecoding/policy.json',
+    })
+    expect((updated['result'] as Json)['policy']).toEqual({
+      source: 'workspace:.vibecoding/policy.json',
+      allowedModes: ['plan', 'act'],
+      allowedTools: ['read_file'],
+      allowTerminal: false,
+      sensitivePaths: ['private-zone'],
+    })
+
+    const allowed = await c.request(Methods.sessionCreate, { mode: 'act' })
+    expect((allowed['error'] as unknown)).toBeUndefined()
+    const deniedPath = await c.request(Methods.toolInvoke, {
+      name: 'read_file',
+      args: { path: 'src/private-zone/report.txt' },
+    })
+    expect(String((deniedPath['result'] as Json)['text'])).toContain('策略敏感路径')
+
+    const toolRemoved = await c.request(Methods.policyUpdate, {
+      policy: { version: 1, allowedModes: ['plan', 'act'], allowedTools: ['list_dir'] },
+      policySource: 'env:VIBECODING_POLICY_FILE',
+    })
+    expect((toolRemoved['error'] as unknown)).toBeUndefined()
+    const deniedTool = await c.request(Methods.toolInvoke, {
+      name: 'read_file',
+      args: { path: 'README.md' },
+    })
+    expect((deniedTool['result'] as Json)['status']).toBe('denied')
+    expect(String((deniedTool['result'] as Json)['text'])).toContain('企业策略禁止使用工具：read_file')
+
+    await c.request(Methods.policyUpdate, {
+      policy: { version: 1, allowedModes: ['plan'] },
+      policySource: 'env:VIBECODING_POLICY_FILE',
+    })
+    const deniedMode = await c.request(Methods.sessionCreate, { mode: 'act' })
+    expect(String((deniedMode['error'] as Json)['message'])).toContain('企业策略禁止执行模式')
+
+    const removed = await c.request(Methods.policyUpdate, {})
+    expect((removed['result'] as Json)['policy']).toBeUndefined()
+    const allowedAgain = await c.request(Methods.sessionCreate, { mode: 'act' })
+    expect((allowedAgain['error'] as unknown)).toBeUndefined()
+  })
+
   it('企业策略文件的实际路径不允许被 Agent 写入', async () => {
     const model = await startScriptedModel([
       toolCallDeltas(

@@ -61,7 +61,7 @@ Core 里**没有 fs、没有 child_process**（`plain:check` 强制）。它要�
 不是"给我一个 fs 模块"。这样壳才能用 IDE 自己的能力实现——VS Code 用 `workspace.fs`
 （含未保存的 buffer），JetBrains 将来用 PSI + `WriteCommandAction`（进 undo 栈）。
 
-企业集中策略（`Policy`，壳读取 `.vibecoding/policy.json` 或 `VIBECODING_POLICY_FILE` 后经 `initialize` 传入）在 Core 权限引擎最前面限制模式、工具和终端，并把策略 `sensitivePaths` 追加到下列敏感路径检查；策略只收紧，不能放宽硬规则。策略文件本身禁止 Agent 写入。独立 MCP server 也读取同一份策略（工具过滤、敏感路径、写保护，fail closed）；策略生效时 VS Code 原生 Chat 隐藏 Vibecoding 模型，避免其自有写入/终端绕过 Core。详见 [`tools-and-permissions.md`](tools-and-permissions.md) §3.2。
+企业集中策略（`Policy`，壳读取 `.vibecoding/policy.json` 或 `VIBECODING_POLICY_FILE` 后经 `initialize` 传入，并可经 `policy/update` 热更新）在 Core 权限引擎最前面限制模式、工具和终端，并把策略 `sensitivePaths` 追加到下列敏感路径检查；策略只收紧，不能放宽硬规则。策略文件本身禁止 Agent 写入。独立 MCP server 也读取同一份策略（工具过滤、敏感路径、写保护，fail closed）；策略生效时 VS Code 原生 Chat 隐藏 Vibecoding 模型，避免其自有写入/终端绕过 Core。详见 [`tools-and-permissions.md`](tools-and-permissions.md) §3.2。
 
 敏感路径策略（`packages/protocol/src/sensitive-paths.ts`）是这套语义操作之上的统一硬闸门：Core 权限预检、
 编辑器网关、上下文/索引、MCP server、双端壳的 `request/editor` 实现与回滚点都使用同一组规则；

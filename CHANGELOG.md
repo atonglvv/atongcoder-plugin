@@ -7,13 +7,24 @@
 
 ## [Unreleased]
 
+### 新增（企业策略热更新）
+
+- 协议：新增 `policy/update`（`PolicyUpdateParams` / `PolicyUpdateResult`，严格 schema，省略 `policy` 表示移除）与只读安全兜底 `safeFallbackPolicy()`；protocol 143 项测试（新增 2）
+- Core：`PermissionEngine.setPolicy()` 与活动权限引擎集合，`policy/update` 可替换/清除运行中策略并立即约束后续模式、工具调用与每轮重算的模型工具定义；Core 277 项测试（e2e 49，新增热更新 e2e 与权限引擎断言）
+- VS Code：`watchPolicyFile()` 每 500ms 轮询策略文件，变化后经 `policy/update` 热更新；非法更新保留上一份有效策略并提示，无有效策略时下发只读兜底，默认文件移除后清空策略；policy 测试 8 项（扩展 91）
+- JetBrains：`CoreConnection` 握手后每 500ms 轮询策略文件并请求 `policy/update`，同样保留上一份有效策略/只读兜底/移除清空；`pnpm check:jb` 编译通过
+- MCP server：策略加载器新增轮询监听，`McpServer.setPolicy()` 让工具列表与调用立即使用新策略；非法更新保留上一份有效策略，无有效策略时只读兜底，默认文件移除后取消策略；MCP 17 项测试（新增 3，含真实 stdio 子进程热更新与兜底）
+- 文档同步：README、CHANGELOG、协议参考、工具与权限、测试策略、仓库地图、路线图
+- **验证边界**：热更新通过命中/替换内存策略和每 500ms 文件轮询实现，不是文件系统事件实时推送；**未在真 IDE 界面手工验证**，JetBrains 仅编译与既有纯逻辑检查；VS Code 原生 Chat 隐藏逻辑的真界面验证仍未做
+- 全量本地验证：`pnpm verify`、`pnpm check:jb`、`pnpm golden:replay` 均已重新跑通
+
 ### 新增（企业策略边界补齐）
 
 - MCP server：新增 `packages/mcp/src/policy.ts` 加载与双端壳同规则的策略文件（环境变量优先、工作区默认、严格校验、1 MiB、失败退出）；`tools/list` 按 `allowedTools` 过滤，`allowedModes` 仅 `plan` 时不暴露 `write_file`，策略敏感路径进入读取/列目录/检索/写入与遍历过滤，Agent 写入策略文件被拒绝；`initialize` 说明企业策略已生效
 - VS Code：企业策略生效时原生 Chat 不再列出 Vibecoding 模型，`provideLanguageModelChatResponse` 直接拒绝，避免 VS Code 自己执行的写入/终端工具绕过 Core；`policy.ts` 新增 `nativeChatAllowed` 纯函数并测试
 - 测试：MCP 14（新增 4，含官方 MCP SDK 真实子进程策略验证与入口 fail closed）；VS Code policy 7（新增 1，扩展 90）
 - 文档同步：README、CHANGELOG、工具与权限、架构、测试策略、仓库地图、路线图
-- **验证边界**：MCP 无会话模式和终端，`allowedModes` 仅用于收紧 `write_file`；策略仍无热更新；VS Code 原生 Chat 隐藏逻辑只有纯函数断言与构建验证，未在真 IDE 界面确认；其余真机手测未做
+- **验证边界**：MCP 无会话模式和终端，`allowedModes` 仅用于收紧 `write_file`；当时策略尚未实现热更新（已由上方热更新条目补齐）；VS Code 原生 Chat 隐藏逻辑只有纯函数断言与构建验证，未在真 IDE 界面确认；其余真机手测未做
 - 全量本地验证：`pnpm verify`、`pnpm check:jb`、`pnpm golden:replay` 均已重新跑通
 
 ### 新增（企业集中策略文件）
@@ -23,7 +34,7 @@
 - VS Code：新增 `policy.ts` 加载器（`VIBECODING_POLICY_FILE` 优先、否则 `<首个工作区>/.vibecoding/policy.json`，显式缺失/非法/超 1MiB 与默认非法均 fail closed），握手前传策略与文件路径，默认会话模式按允许模式选择；新增 6 项加载器测试，扩展测试 89 项
 - JetBrains：新增 `Policy.kt`（与 TS 同规则定位/读取/解析/序列化）与 `PolicyCheck.kt` 5 项纯逻辑检查，`CoreConnection` 握手前加载策略并传 `policyPath`，默认会话模式按允许模式选择；`check:jb` 纳入策略检查
 - 文档同步：README、CHANGELOG、工具与权限、协议参考、测试策略、架构、仓库地图、路线图
-- **验证边界**：策略只约束经 Core 的会话工具循环与 `tool/invoke`；VS Code 原生 Chat 自己执行的写入/终端与独立 MCP server 不读取该策略文件；启动/握手时加载，未实现热更新；真 IDE 手工验证未做
+- **验证边界**：策略只约束经 Core 的会话工具循环与 `tool/invoke`；VS Code 原生 Chat 自己执行的写入/终端与独立 MCP server 不读取该策略文件；当时仅在启动/握手时加载，热更新由上方条目补齐；真 IDE 手工验证未做
 - 全量本地验证：`pnpm verify` 通过（protocol 141 / Core 275 / MCP 10 / VS Code 89 + 冒烟）；`pnpm check:jb` 通过（含策略 5 项）；`pnpm golden:replay` 30/30
 
 ### 新增（终端取消联动）

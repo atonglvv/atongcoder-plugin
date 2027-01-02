@@ -7,8 +7,9 @@ import { createRequire } from 'node:module'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 
-const { loadPolicyFile, locatePolicyFile, nativeChatAllowed } = createRequire(import.meta.url)('../out/policy.cjs')
+const { loadPolicyFile, locatePolicyFile, nativeChatAllowed, watchPolicyFile } = createRequire(import.meta.url)('../out/policy.cjs')
 
 function withWorkspace(fn) {
   const root = mkdtempSync(join(tmpdir(), 'vibecoding-policy-'))
@@ -94,4 +95,30 @@ test('企业策略生效时原生 Chat 通道 fail closed', () => {
     allowTerminal: true,
     sensitivePaths: [],
   }), false)
+})
+
+test('策略文件变化会热通知，删除后通知为空策略', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'vibecoding-policy-watch-'))
+  const seen = []
+  let stop = () => {}
+  try {
+    writePolicy(root, '.vibecoding/policy.json', { version: 1, allowedTools: ['read_file'] })
+    stop = watchPolicyFile([root], {}, (loaded) => seen.push(loaded), 40)
+    await sleep(80)
+    writePolicy(root, '.vibecoding/policy.json', { version: 1, allowedTools: ['list_dir'] })
+    for (let i = 0; i < 50; i++) {
+      if (seen.some((loaded) => loaded.policy?.allowedTools?.[0] === 'list_dir')) break
+      await sleep(40)
+    }
+    assert.ok(seen.some((loaded) => loaded.policy?.allowedTools?.[0] === 'list_dir'))
+    rmSync(join(root, '.vibecoding/policy.json'))
+    for (let i = 0; i < 50; i++) {
+      if (seen.some((loaded) => loaded.policy === undefined && loaded.error === undefined)) break
+      await sleep(40)
+    }
+    assert.ok(seen.some((loaded) => loaded.policy === undefined && loaded.error === undefined))
+  } finally {
+    stop()
+    rmSync(root, { recursive: true, force: true })
+  }
 })

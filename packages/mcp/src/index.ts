@@ -4,8 +4,10 @@
 import { createInterface } from 'node:readline'
 import { resolve } from 'node:path'
 
+import { safeFallbackPolicy } from '@vibecoding/protocol'
+
 import { MCP_SERVER_VERSION, McpServer } from './server.js'
-import { loadPolicyFile } from './policy.js'
+import { loadPolicyFile, watchPolicyFile } from './policy.js'
 
 interface Args {
   workspace: string
@@ -85,6 +87,28 @@ function main(): void {
       '\n',
   )
 
+  const stopPolicyWatch = watchPolicyFile(workspace, process.env, (loaded) => {
+    if (loaded.error !== undefined) {
+      if (server.hasPolicy()) {
+        process.stderr.write(
+          `[mcp] 企业策略热更新无效，继续使用上一份有效策略：${loaded.error}\n`,
+        )
+        return
+      }
+      process.stderr.write(
+        `[mcp] 企业策略热更新无效且此前没有有效策略，已切换到只读安全兜底：${loaded.error}\n`,
+      )
+      server.setPolicy(safeFallbackPolicy(), 'fallback:invalid-policy', loaded.path)
+      return
+    }
+    server.setPolicy(loaded.policy, loaded.source, loaded.path)
+    process.stderr.write(
+      loaded.policy === undefined
+        ? '[mcp] 策略文件已移除，已取消企业策略\n'
+        : `[mcp] 企业策略已热更新 source=${loaded.source ?? 'unknown'}\n`,
+    )
+  })
+
   const rl = createInterface({ input: process.stdin, crlfDelay: Infinity })
   const write = (obj: unknown): void => {
     process.stdout.write(`${JSON.stringify(obj)}\n`)
@@ -108,6 +132,7 @@ function main(): void {
       })
   })
   process.stdin.on('end', () => {
+    stopPolicyWatch()
     rl.close()
   })
 }

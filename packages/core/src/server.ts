@@ -18,6 +18,7 @@ import {
   Methods,
   ModelCancelParams,
   ModelCompleteParams,
+  PolicyUpdateParams,
   PromptParams,
   ProviderConfigureParams,
   ProviderProbeParams,
@@ -121,6 +122,8 @@ export class AgentServer {
   private readonly providers = new ProviderRegistry()
   /** turnId → 取消句柄。取消必须真能中断网络流，不能只是打个标记 */
   private readonly inflight = new Map<string, AbortController>()
+  /** 正在执行的会话权限引擎：策略热更新后立即替换其策略，避免本轮余下工具调用沿用旧策略 */
+  private readonly activePermissions = new Set<PermissionEngine>()
   /** completionId → 取消句柄（无会话的单次补全） */
   private readonly completions = new Map<string, AbortController>()
 
@@ -208,6 +211,8 @@ export class AgentServer {
     switch (method) {
       case Methods.initialize:
         return this.initialize(rawParams)
+      case Methods.policyUpdate:
+        return this.policyUpdate(rawParams)
       case Methods.sessionCreate:
         return this.sessionCreate(rawParams)
       case Methods.sessionPrompt:
@@ -241,6 +246,41 @@ export class AgentServer {
       default:
         throw new RpcError(RpcErrorCodes.methodNotFound, `未知方法: ${method}`)
     }
+  }
+
+  /** 壳检测到策略文件变化后替换当前策略；必须是完整、已由壳校验的策略对象 */
+  private async policyUpdate(rawParams: unknown): Promise<{ policy?: ReturnType<typeof summarizePolicy> }> {
+    this.requireInit()
+    const parsed = PolicyUpdateParams.safeParse(rawParams)
+    if (!parsed.success) {
+      throw new RpcError(RpcErrorCodes.invalidParams, 'policy/update 参数不合法', {
+        issues: parsed.error.issues,
+      })
+    }
+    const init = this.requireInit()
+    const p = parsed.data
+    if (p.policy === undefined) {
+      delete init.policy
+      delete init.policySource
+      delete init.policyPath
+    } else {
+      init.policy = p.policy
+      init.policySource = p.policySource ?? 'policy/update'
+      if (p.policyPath === undefined) delete init.policyPath
+      else init.policyPath = p.policyPath
+      process.stderr.write(
+        `[core] 企业策略已热更新 source=${init.policySource} tools=${effectivePolicyTools(init.policy).join(',')} modes=${effectivePolicyModes(init.policy).join(',')}\n`,
+      )
+    }
+    if (p.policy === undefined) {
+      process.stderr.write('[core] 企业策略已移除（壳确认策略文件不存在）\n')
+    }
+    for (const permission of this.activePermissions) {
+      permission.setPolicy(init.policy, init.policySource, init.policyPath)
+    }
+    return p.policy === undefined
+      ? {}
+      : { policy: summarizePolicy(p.policy, init.policySource ?? 'policy/update') }
   }
 
   // ── 单独调用只读工具（VS Code 原生 Chat 的 LanguageModelTool 用）──
@@ -813,6 +853,7 @@ export class AgentServer {
   ): Promise<void> {
     let partSeq = 0
     const nextPartId = (): string => `p${++partSeq}`
+    let permission: PermissionEngine | undefined
 
     try {
       const resolved = this.providers.resolve(session.model === 'none' ? undefined : session.model)
@@ -863,13 +904,14 @@ export class AgentServer {
       session.messages.push({ role: 'user', content: built.message })
       await this.persistSession(session)
 
-      const permission = new PermissionEngine({
+      permission = new PermissionEngine({
         workspaceRoots: this.requireInit().workspaceRoots,
         mode: session.mode,
         policy: this.requireInit().policy,
         policySource: this.requireInit().policySource,
         policyPath: this.requireInit().policyPath,
       })
+      this.activePermissions.add(permission)
       const tools = new ToolLayer(
         this.editor,
         permission,
@@ -893,12 +935,6 @@ export class AgentServer {
             removed: info.removed,
           }),
       )
-      const allowedTools = effectivePolicyTools(this.requireInit().policy)
-      const toolDefs: ToolDef[] = TOOL_CATALOG.filter((t) => allowedTools.includes(t.name)).map((t) => ({
-        type: 'function' as const,
-        function: { name: t.name, description: t.description, parameters: t.params },
-      }))
-
       let stopReason: 'endTurn' | 'cancelled' | 'error' | 'maxSteps' | 'loopDetected' = 'endTurn'
       const totals = { input: 0, output: 0, cacheRead: 0 }
       let sawUsage = false
@@ -968,6 +1004,11 @@ export class AgentServer {
         }
         historyForRequest = compacted.messages
 
+        const allowedTools = effectivePolicyTools(this.requireInit().policy)
+        const toolDefs: ToolDef[] = TOOL_CATALOG.filter((t) => allowedTools.includes(t.name)).map((t) => ({
+          type: 'function' as const,
+          function: { name: t.name, description: t.description, parameters: t.params },
+        }))
         let assistant = ''
         const calls = new Map<number, { id: string; name: string; args: string }>()
         const options = {
@@ -1238,6 +1279,7 @@ export class AgentServer {
       this.emit({ type: 'turnEnd', turnId, stopReason: 'error' })
     } finally {
       this.inflight.delete(turnId)
+      if (permission !== undefined) this.activePermissions.delete(permission)
     }
   }
 

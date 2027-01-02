@@ -12,7 +12,9 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import {
   FrameDecoder,
   Methods,
+  safeFallbackPolicy,
   sensitivePathReason,
+  summarizePolicy,
   RpcErrorCodes,
   encodeFrame,
   type DiagnosticItem,
@@ -54,7 +56,12 @@ import { CheckpointStore, type CheckpointHost } from './checkpoints.js'
 import { getDiagnostics, type DiagnosticsHost, type RawDiagnostic } from './diagnostics.js'
 import { globFiles, listDirectory, searchFiles, type FileOpsHost } from './fileOps.js'
 import { resolveTerminalCwd, runTerminal, type TerminalHost } from './terminal.js'
-import { loadPolicyFile, nativeChatAllowed as policyAllowsNativeChat } from './policy.js'
+import {
+  loadPolicyFile,
+  nativeChatAllowed as policyAllowsNativeChat,
+  watchPolicyFile,
+  type LoadedPolicy,
+} from './policy.js'
 
 export type Platform =
   | 'win32-x64'
@@ -121,6 +128,10 @@ export class CoreClient {
   private readonly eventListeners = new Set<(evt: Event) => void>()
   /** 握手返回的生效策略摘要；没有策略时默认三档都可用 */
   private policySummary: PolicySummary | undefined
+  /** 当前策略文件的轮询监听停止函数 */
+  private stopPolicyWatch: (() => void) | undefined
+  /** 同一条策略错误只提示一次，避免每次轮询都弹窗 */
+  private policyLastError = ''
 
   constructor(private readonly opts: CoreClientOptions) {}
 
@@ -243,6 +254,8 @@ export class CoreClient {
     this.initialized = result.compatible
     this.opts.onStatus(result.compatible ? 'ready' : 'failed', result.message)
 
+    if (result.compatible) this.startPolicyWatch(workspaceRoots)
+
     if (result.compatible && this.opts.onReady) {
       // 配置失败不能拖垮启动：面板会以"未配置"的错误码提示用户，链路仍然可用
       try {
@@ -252,6 +265,63 @@ export class CoreClient {
       }
     }
     return result
+  }
+
+  /** 监听策略文件变化；无效更新保留上一份有效策略，无有效策略时落到只读兜底 */
+  private startPolicyWatch(workspaceRoots: string[]): void {
+    this.stopPolicyWatch?.()
+    this.stopPolicyWatch = watchPolicyFile(workspaceRoots, process.env, (loaded) => {
+      void this.onPolicyFileChanged(loaded)
+    })
+  }
+
+  private reportPolicyError(message: string): void {
+    this.opts.output.appendLine(`[policy] ${message}`)
+    if (message === this.policyLastError) return
+    this.policyLastError = message
+    void vscode.window.showWarningMessage(message)
+  }
+
+  private async onPolicyFileChanged(loaded: LoadedPolicy): Promise<void> {
+    if (!this.isRunning()) return
+    try {
+      if (loaded.error !== undefined) {
+        if (this.policySummary !== undefined) {
+          this.reportPolicyError(`策略文件更新无效，继续使用上一份有效策略：${loaded.error}`)
+          return
+        }
+        const fallback = safeFallbackPolicy()
+        const source = 'fallback:invalid-policy'
+        this.reportPolicyError(`策略文件更新无效且此前没有有效策略，已切换到只读安全兜底：${loaded.error}`)
+        await this.request(Methods.policyUpdate, {
+          policy: fallback,
+          policySource: source,
+          ...(loaded.path === undefined ? {} : { policyPath: loaded.path }),
+        })
+        this.policySummary = summarizePolicy(fallback, source)
+        return
+      }
+
+      this.policyLastError = ''
+      const params = loaded.policy === undefined
+        ? {}
+        : {
+            policy: loaded.policy,
+            policySource: loaded.source ?? 'policy/update',
+            ...(loaded.path === undefined ? {} : { policyPath: loaded.path }),
+          }
+      await this.request(Methods.policyUpdate, params)
+      this.policySummary = loaded.policy === undefined
+        ? undefined
+        : summarizePolicy(loaded.policy, loaded.source ?? 'policy/update')
+      this.opts.output.appendLine(
+        loaded.policy === undefined
+          ? '[policy] 策略文件已移除，已取消企业策略'
+          : `[policy] 企业策略已热更新 source=${loaded.source ?? 'unknown'}`,
+      )
+    } catch (err) {
+      this.reportPolicyError(`企业策略热更新失败：${(err as Error).message}`)
+    }
   }
 
   // ── 出站请求 ──────────────────────────────────────────
@@ -379,6 +449,8 @@ export class CoreClient {
 
   async stop(): Promise<void> {
     this.disposed = true
+    this.stopPolicyWatch?.()
+    this.stopPolicyWatch = undefined
     try {
       await this.request(Methods.shutdown)
     } catch {

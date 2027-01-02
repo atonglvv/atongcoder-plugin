@@ -154,9 +154,16 @@ export class PermissionEngine {
     this.policyPath = options.policyPath
   }
 
-  private readonly policy: Policy | undefined
-  private readonly policySource: string | undefined
-  private readonly policyPath: string | undefined
+  private policy: Policy | undefined
+  private policySource: string | undefined
+  private policyPath: string | undefined
+
+  /** 热更新：同一轮里正在执行的工具调用也要立即使用最新策略 */
+  setPolicy(policy: Policy | undefined, policySource?: string, policyPath?: string): void {
+    this.policy = policy
+    this.policySource = policySource
+    this.policyPath = policyPath
+  }
 
   setMode(mode: PermissionMode): void {
     this.mode = mode

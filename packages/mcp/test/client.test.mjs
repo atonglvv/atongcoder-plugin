@@ -6,6 +6,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { setTimeout as sleep } from 'node:timers/promises'
 
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
@@ -182,6 +183,75 @@ test('官方 MCP SDK Client：企业策略文件限制工具、敏感路径并�
     })
     assert.equal(policyWrite.isError, true)
     assert.match(policyWrite.content[0].text, /策略文件不允许由 Agent 改写/)
+  } finally {
+    await client.close()
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+async function waitFor(check, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    try {
+      const value = await check()
+      if (value) return value
+    } catch {
+      // 文件写入的瞬间可能读到半截内容，继续等到超时
+    }
+    if (Date.now() > deadline) throw new Error('等待条件超时')
+    await sleep(60)
+  }
+}
+
+function toolNames(tools) {
+  return tools.tools.map((t) => t.name).sort()
+}
+
+test('官方 MCP SDK Client：策略文件热更新立即生效，非法更新保留上一份有效策略', async () => {
+  const root = workspace()
+  const client = await connect(root, true)
+  const policyPath = join(root, '.vibecoding/policy.json')
+  try {
+    mkdirSync(join(root, '.vibecoding'))
+    assert.ok(toolNames(await client.listTools()).includes('write_file'))
+
+    writeFileSync(policyPath, JSON.stringify({ version: 1, allowedTools: ['read_file', 'write_file'] }))
+    await waitFor(async () => {
+      const names = toolNames(await client.listTools())
+      return names.length === 2 && names[0] === 'read_file' && names[1] === 'write_file'
+    })
+
+    writeFileSync(policyPath, '{not json')
+    await sleep(900)
+    assert.deepEqual(toolNames(await client.listTools()), ['read_file', 'write_file'])
+
+    writeFileSync(policyPath, JSON.stringify({ version: 1, allowedTools: ['list_dir'] }))
+    await waitFor(async () => {
+      const names = toolNames(await client.listTools())
+      return names.length === 1 && names[0] === 'list_dir'
+    })
+
+    rmSync(policyPath)
+    await waitFor(async () => toolNames(await client.listTools()).includes('write_file'))
+  } finally {
+    await client.close()
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('官方 MCP SDK Client：没有有效策略时非法更新落到只读安全兜底', async () => {
+  const root = workspace()
+  const client = await connect(root, true)
+  try {
+    mkdirSync(join(root, '.vibecoding'))
+    writeFileSync(join(root, '.vibecoding/policy.json'), '{not json')
+    await waitFor(async () => {
+      const names = toolNames(await client.listTools())
+      return names.length === 3 && names.includes('read_file') && !names.includes('write_file')
+    })
+    const denied = await client.callTool({ name: 'write_file', arguments: { path: 'src/a.ts', content: 'x' } })
+    assert.equal(denied.isError, true)
+    assert.match(denied.content[0].text, /企业策略禁止使用工具/)
   } finally {
     await client.close()
     rmSync(root, { recursive: true, force: true })

@@ -4,7 +4,7 @@
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-当前状态：**M1 可用 + M2 部分完成 + M3 内联指令与企业集中策略已接入**（协议、Core、两个壳、Agent 工具循环、回滚点、L1 索引、可配置的 L2 语义索引、多提供方接入均已落地；M3 内联改写已接入 VS Code 与 JetBrains 壳，Core 用假模型测试，真 IDE 手测仍待补；MCP server 已用官方 MCP SDK 客户端走通真实 stdio 调用，VS Code 原生 Chat Provider 与只读 `LanguageModelTool` 已在真实 VS Code 扩展宿主验证；真实 Cursor/Claude Code 配置与原生 Chat 界面的 Agent 编排仍未手测；L2 已用本地真实 embedding 模型走通 Core 端到端（真实 HTTP `/embeddings`、1250 向量落盘/重启复用、断连降级 L1），中文语义查询质量有限（10 条 top1 2、top5 3）；黄金任务集已有首次真模型基线 30/30（deepseek-chat，小库评测壳）；`.env`、私钥、云凭据目录与 VCS 元数据等敏感路径已在 Core / MCP / 双端壳统一硬拒绝，yolo 与审批都不能放行；企业可通过 `.vibecoding/policy.json` 或 `VIBECODING_POLICY_FILE` 集中限制模式、工具、终端与追加敏感目录，Core、双端壳与 MCP server 都已接通；策略生效时 VS Code 原生 Chat 的 Vibecoding 模型通道会 fail closed 隐藏，避免其自有写入/终端工具绕过策略）。
+当前状态：**M1 可用 + M2 部分完成 + M3 内联指令与企业集中策略已接入**（协议、Core、两个壳、Agent 工具循环、回滚点、L1 索引、可配置的 L2 语义索引、多提供方接入均已落地；M3 内联改写已接入 VS Code 与 JetBrains 壳，Core 用假模型测试，真 IDE 手测仍待补；MCP server 已用官方 MCP SDK 客户端走通真实 stdio 调用，VS Code 原生 Chat Provider 与只读 `LanguageModelTool` 已在真实 VS Code 扩展宿主验证；真实 Cursor/Claude Code 配置与原生 Chat 界面的 Agent 编排仍未手测；L2 已用本地真实 embedding 模型走通 Core 端到端（真实 HTTP `/embeddings`、1250 向量落盘/重启复用、断连降级 L1），中文语义查询质量有限（10 条 top1 2、top5 3）；黄金任务集已有首次真模型基线 30/30（deepseek-chat，小库评测壳）；`.env`、私钥、云凭据目录与 VCS 元数据等敏感路径已在 Core / MCP / 双端壳统一硬拒绝，yolo 与审批都不能放行；企业可通过 `.vibecoding/policy.json` 或 `VIBECODING_POLICY_FILE` 集中限制模式、工具、终端与追加敏感目录，Core、双端壳与 MCP server 都已接通并支持策略热更新；策略生效时 VS Code 原生 Chat 的 Vibecoding 模型通道会 fail closed 隐藏，避免其自有写入/终端工具绕过策略）。
 
 设计文档、路线图、风险清单、架构决策记录都在 [`docs/`](docs/README.md)，本文件只讲**怎么跑起来**。
 
@@ -105,7 +105,8 @@ MCP 客户端配置里用 `command: "node"`、`args: ["<仓库绝对路径>/pack
 - **读取位置**：优先 `VIBECODING_POLICY_FILE`（绝对路径，或相对第一个工作区根）；未设置时读第一个工作区的 `.vibecoding/policy.json`。只应用一份文件，不合并。环境变量指向的文件缺失/损坏时直接报错、不回退；默认文件损坏也 fail closed。
 - **生效范围**：`allowedModes` 限制新建/恢复会话与工具调用的模式；`allowedTools` 过滤发给模型的工具定义，Core 权限引擎再独立拒绝（`allowTerminal=false` 总是不允许 `run_terminal`）；`sensitivePaths` 与内置敏感路径叠加，命中即拒绝，yolo 与审批都不能豁免。读取/写入/列目录/检索/索引/上下文都过滤策略敏感路径。
 - **策略文件保护**：Agent 的 `write_file` 不能改写工作区默认 `.vibecoding/policy.json` 或壳传入的实际策略文件路径；用户/管理员仍可编辑。
-- **验证边界**：策略约束经 Core 的会话工具循环、`tool/invoke` 与独立 MCP server（MCP 只应用工具/敏感路径/写保护，`allowedModes` 对 `write_file` 按 plan-only 收紧）。策略生效时，VS Code 原生 Chat 不再列出 Vibecoding 模型（其写入/终端由 VS Code 自己执行，无法由 Core 裁决，因此 fail closed）；其他 Chat 模型仍可调用经 Core 做策略裁决的 `vibecoding_*` 只读工具。策略没有热更新，修改策略需重启会话/扩展宿主/MCP server；真 IDE 手工验证未做。详见 [`docs/as-built/tools-and-permissions.md`](docs/as-built/tools-and-permissions.md) §3.2。
+- **热更新**：VS Code、JetBrains 与 MCP server 每 500ms 轮询当前策略文件，检测到变化后立即应用，无需重启会话/扩展宿主/MCP 进程（Core 通过 `policy/update` 替换内存中的策略，仍不读文件）。合法更新替换生效；非法更新保留上一份有效策略并输出明确错误；此前没有有效策略时降级为只读安全兜底（仅 `plan` + 读取类工具，禁终端）；默认策略文件被删除时取消策略，显式 `VIBECODING_POLICY_FILE` 文件缺失属于错误，同样保留上一份有效策略或兜底。
+- **验证边界**：策略约束经 Core 的会话工具循环、`tool/invoke` 与独立 MCP server（MCP 只应用工具/敏感路径/写保护，`allowedModes` 对 `write_file` 按 plan-only 收紧）。策略生效时，VS Code 原生 Chat 不再列出 Vibecoding 模型（其写入/终端由 VS Code 自己执行，无法由 Core 裁决，因此 fail closed）；其他 Chat 模型仍可调用经 Core 做策略裁决的 `vibecoding_*` 只读工具。热更新已有 Core/MCP/VS Code 纯逻辑与真实子进程测试、JetBrains 编译验证，但**未在真 IDE 界面手工验证**。详见 [`docs/as-built/tools-and-permissions.md`](docs/as-built/tools-and-permissions.md) §3.2。
 
 ### VS Code 原生 Chat 模型接入
 
@@ -222,9 +223,9 @@ pnpm run probe dist/core/vibecoding-core-darwin-arm64
 |---|---|---|
 | 帧格式（含逐字节半包、多字节字符、超长帧防护） | ✅ 14 项测试通过 | `packages/protocol/src/framing.test.ts` |
 | 协议契约 fixture | ✅ 27 项测试通过 | `packages/protocol/src/fixtures.test.ts` |
-| 企业集中策略 | ✅ protocol 5 项 + Core 权限/上下文/索引/e2e + VS Code 7 项 + JetBrains 5 项 + MCP 4 项；**真 IDE 手工验证未做** | `packages/protocol/src/policy.test.ts`、`packages/core/test/{permission,context,index,e2e}.test.ts`、`extensions/vscode/test/policy.test.mjs`、`extensions/jetbrains/tools/PolicyCheck.kt` |
+| 企业集中策略 + 热更新 | ✅ protocol 7 项 + Core 权限/上下文/索引/e2e + VS Code 8 项 + JetBrains 5 项 + MCP 7 项（含真实子进程热更新）；**真 IDE 手工验证未做** | `packages/protocol/src/policy.test.ts`、`packages/core/test/{permission,context,index,e2e}.test.ts`、`extensions/vscode/test/policy.test.mjs`、`extensions/jetbrains/tools/PolicyCheck.kt` |
 | 敏感路径规则 | ✅ protocol 33 项规则单测 + Core/MCP/双端壳拒绝用例（含真实路径解析与符号链接） | `packages/protocol/src/sensitive-paths.test.ts`、`packages/core/test/{permission,tools,context,index}.test.ts`、`packages/mcp/test/client.test.mjs`、双端壳测试 |
-| Core 端到端（握手 / 会话 / 反向调用 / 工具循环 / 错误路径 / 退出） | ✅ 48 项测试通过 | `packages/core/test/e2e.test.ts` |
+| Core 端到端（握手 / 会话 / 反向调用 / 工具循环 / 错误路径 / 退出） | ✅ 49 项测试通过 | `packages/core/test/e2e.test.ts` |
 | 代码索引 L1（切分 / BM25 / 符号表 / 增量 / 截断 / 缓存 / 编辑校准 / 多窗口收敛） | ✅ 34 项测试通过 | `packages/core/test/index.test.ts` |
 | L2 语义索引（embedding 客户端 / 向量缓存校验 / 混合检索 / 配置与失败降级） | ✅ Core 15 项单测 + 1 项假 embedding 端点 e2e + 17 项 JetBrains 配置校验；**已用本地真实 embedding 模型完成端到端实测**（10 条中文查询 top1 2、top5 3；详见 `docs/as-built/testing.md` §5.2.1） | `packages/core/test/index-semantic.test.ts`、`packages/core/test/e2e.test.ts`、`extensions/jetbrains/tools/ProviderConfigCheck.kt` |
 | L1 索引落盘与编辑刷新 | ✅ Core 9 项缓存/校准单测 + 1 项跨进程 e2e + VS Code 冒烟；JetBrains 仅编译 | `packages/core/test/index.test.ts`、`packages/core/test/e2e.test.ts`、`extensions/vscode/test/smoke.mjs` |
@@ -235,7 +236,7 @@ pnpm run probe dist/core/vibecoding-core-darwin-arm64
 | 跨进程会话恢复 | ✅ Core e2e 跨进程 + VS Code 壳冒烟重启恢复；JetBrains 仅纯逻辑/编译 | `packages/core/test/e2e.test.ts`、`extensions/vscode/test/smoke.mjs`、`extensions/jetbrains/tools/SessionStorageCheck.kt` |
 | VS Code 壳全链路 | ✅ 无头冒烟 22 项断言全部通过，退出码 0，无孤儿进程 | `extensions/vscode/test/smoke.mjs` |
 | Core 零原生模块护栏 | ✅ 通过 | `pnpm plain:check` |
-| 协议/核心单测总数 | ✅ protocol 141 / Core 275 / VS Code 89 / JetBrains 策略检查 5 | `pnpm verify`、`pnpm check:jb` |
+| 协议/核心单测总数 | ✅ protocol 143 / Core 277 / MCP 17 / VS Code 91 / JetBrains 策略检查 5 | `pnpm verify`、`pnpm check:jb` |
 | 五平台交叉编译 | ✅ 产物均能生成（含 linux-arm64，133–155MB/个） | `pnpm core:pack` |
 | JetBrains 壳 | ✅ CI 打包通过（`kotlinc` 对真实 IDEA jar 全量编译 + `buildPlugin`），产物 `jetbrains-plugin` 可下载；本地 `pnpm check:jb` 通过 | CI `jetbrains` job + `scripts/check-kotlin.sh`、`check-file-ops.sh`（27 项，含敏感路径与符号链接）、`check-checkpoints.sh`（15 项，含敏感文件不进快照/旧快照不回滚）、`check-write-plan.sh` |
 | Windows / Linux 运行 | ✅ 真机跑通 `--version` + 握手 | CI `smoke-binary` job（三平台矩阵） |

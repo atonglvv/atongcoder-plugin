@@ -395,6 +395,19 @@ describe('PermissionEngine：企业策略', () => {
     expect(read.action).toBe('allow')
   })
 
+  it('setPolicy 立即替换正在执行的权限引擎策略', () => {
+    const e = new PermissionEngine({
+      workspaceRoots: [ROOT],
+      mode: 'act',
+      policy: { version: 1, allowedTools: ['read_file'] },
+    })
+    expect(e.evaluate({ tool: 'list_dir', risk: 'read', args: { path: '.' }, turnId: 't1' }).action).toBe('deny')
+    e.setPolicy({ version: 1, allowedTools: ['list_dir'], sensitivePaths: ['private-zone'] })
+    expect(e.evaluate({ tool: 'list_dir', risk: 'read', args: { path: '.' }, turnId: 't1' }).action).toBe('allow')
+    expect(e.evaluate({ tool: 'read_file', risk: 'read', args: { path: 'src/a.ts' }, turnId: 't1' }).action).toBe('deny')
+    expect(e.evaluate({ tool: 'list_dir', risk: 'read', args: { path: 'private-zone' }, turnId: 't1' }).action).toBe('deny')
+  })
+
   it('策略源路径的绝对写入也被保护', () => {
     const protectedEngine = new PermissionEngine({
       workspaceRoots: [ROOT],

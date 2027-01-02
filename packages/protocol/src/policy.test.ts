@@ -2,11 +2,13 @@ import { describe, expect, it } from 'vitest'
 
 import {
   Policy,
+  PolicyUpdateParams,
   effectivePolicyModes,
   effectivePolicyTools,
   isSensitivePath,
   isTerminalCommandSensitive,
   policyAllowsTool,
+  safeFallbackPolicy,
   summarizePolicy,
 } from './index.js'
 
@@ -37,6 +39,27 @@ describe('企业策略 schema', () => {
     expect(Policy.safeParse({ version: 1, allowedModes: ['admin'] }).success).toBe(false)
     expect(Policy.safeParse({ version: 1, sensitivePaths: ['   '] }).success).toBe(false)
     expect(Policy.safeParse({ version: 1, sensitivePaths: Array(201).fill('x') }).success).toBe(false)
+  })
+
+  it('策略热更新参数可省略 policy 表示移除，且拒绝未知字段', () => {
+    expect(PolicyUpdateParams.parse({})).toEqual({})
+    const parsed = PolicyUpdateParams.parse({
+      policy: { version: 1, allowedModes: ['plan'], allowedTools: ['read_file'] },
+      policySource: 'workspace:.vibecoding/policy.json',
+      policyPath: '/repo/.vibecoding/policy.json',
+    })
+    expect(parsed.policy?.allowedModes).toEqual(['plan'])
+    expect(PolicyUpdateParams.safeParse({ extra: true }).success).toBe(false)
+    expect(PolicyUpdateParams.safeParse({ policy: { version: 2 } }).success).toBe(false)
+  })
+
+  it('策略文件损坏且无有效策略时的只读兜底只允许读取，不放开写入/终端', () => {
+    const fallback = safeFallbackPolicy()
+    expect(fallback.allowedModes).toEqual(['plan'])
+    expect(fallback.allowTerminal).toBe(false)
+    expect(effectivePolicyTools(fallback)).not.toContain('write_file')
+    expect(effectivePolicyTools(fallback)).not.toContain('run_terminal')
+    expect(effectivePolicyTools(fallback)).toContain('read_file')
   })
 
   it('摘要合并 allowTerminal=false，且 source 如实回传', () => {

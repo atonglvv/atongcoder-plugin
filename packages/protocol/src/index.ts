@@ -167,6 +167,26 @@ export function summarizePolicy(policy: Policy, source: string): PolicySummary {
   }
 }
 
+/**
+ * 策略文件损坏且此前没有有效策略时的只读兜底。
+ * 它不表示“没有策略”，而是明确收窄到只读，避免热更新失败意外放开写入/终端。
+ */
+export function safeFallbackPolicy(): Policy {
+  return {
+    version: 1,
+    allowedModes: ['plan'],
+    allowedTools: [
+      'read_file',
+      'list_dir',
+      'search_files',
+      'find_symbol',
+      'file_outline',
+      'get_diagnostics',
+    ],
+    allowTerminal: false,
+  }
+}
+
 export const InitializeParams = z.object({
   protocolVersion: z.string(),
   client: z.object({
@@ -198,6 +218,22 @@ export const InitializeResult = z.object({
   policy: PolicySummary.optional(),
 })
 export type InitializeResult = z.infer<typeof InitializeResult>
+
+/** 壳通知 Core 替换当前企业策略；省略 policy 表示取消策略（只能由壳在文件被移除时发送）。 */
+export const PolicyUpdateParams = z
+  .object({
+    policy: Policy.optional(),
+    policySource: z.string().min(1).max(4096).optional(),
+    policyPath: z.string().min(1).max(4096).optional(),
+  })
+  .strict()
+export type PolicyUpdateParams = z.infer<typeof PolicyUpdateParams>
+
+export const PolicyUpdateResult = z.object({
+  /** 更新后生效的策略摘要；无策略时不返回 */
+  policy: PolicySummary.optional(),
+})
+export type PolicyUpdateResult = z.infer<typeof PolicyUpdateResult>
 
 // ─────────────────────────────────────────────────────────────
 // 2. 上下文（由壳采集后传入，Core 不自行猜测编辑器状态）
@@ -1117,6 +1153,8 @@ export type InlineEditResult = z.infer<typeof InlineEditResult>
 export const Methods = {
   // 壳 → Core
   initialize: 'initialize',
+  /** 壳 → Core：企业策略文件已变化，替换当前生效策略 */
+  policyUpdate: 'policy/update',
   shutdown: 'shutdown',
   sessionCreate: 'session/create',
   sessionPrompt: 'session/prompt',
