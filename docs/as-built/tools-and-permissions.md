@@ -33,6 +33,8 @@ JetBrains 侧现在也有写能力了：`request/permission` 弹原生审批框�
 | `packages/core/src/permission.ts` | `PermissionEngine`（纯函数式判定）、`normalizePath`、`resolveWorkspacePath` |
 | `packages/core/src/tools.ts` | `TOOL_CATALOG`（8 个工具，risk 唯一来源）、`ToolLayer`、`gateToolCall`（审批循环）、`prepareWrite`（读现状算 diff + 乐观锁）、`diffStats`、`severityRank`（诊断排序/过滤）、`describe()`（一行摘要） |
 | `packages/core/src/editor-gateway.ts` | `fsList()` / `fsSearch()` / `fsGlob()` / `diagnostics()` / `runTerminal()` 反向调用封装 |
+| `packages/protocol/src/terminal-safety.ts` | 凭据类环境变量名策略、环境变量清洗、`sensitiveEnvironmentValues()`、终端命令静态敏感路径扫描 |
+| `packages/protocol/src/terminal-redaction.ts` | `redactTerminalOutput()`：对终端输出做常见凭据形态脱敏，并替换调用方提供的已知凭据值（长度 ≥ 8）；`[REDACTED]` / `[REDACTED PRIVATE KEY]` |
 | `packages/core/src/terminal-output.ts` | `truncateOutput()` / `sliceHeadBytes()` / `sliceTailBytes()`：终端输出的**展示级**截断（头 25% + 尾 75%，按 UTF-8 字节，永远不超上限） |
 | `packages/core/src/index/tokenize.ts` | 标识符切分（camelCase/缩写/snake/点号/路径）、停用词、中文整段保留 |
 | `packages/core/src/index/bm25.ts` | BM25 倒排表（k1=1.2, b=0.75）、按 id 替换、`removeByPrefix` 摘文件 |
@@ -113,7 +115,8 @@ JetBrains 侧现在也有写能力了：`request/permission` 弹原生审批框�
 
 **终端加固边界必须说清**：终端仍不是沙箱。静态扫描能拦住直接引用与常见字面变体，但不支持变量拼接、
 base64/编码、别名、shell 函数、脚本或外部程序间接读取；子进程环境会按变量名去掉 token/secret/password
-等凭据变量（不检查值，也不能阻止命令读取磁盘上的凭据文件）；输出只做有界/展示截断，不做内容脱敏；
+等凭据变量（不检查值，也不能阻止命令读取磁盘上的凭据文件）；输出先做常见凭据模式与已知敏感值脱敏，再做有界/展示截断；
+脱敏不是 DLP，不覆盖任意编码、自定义格式或分片输出，也不保证识别磁盘文件里的所有秘密；
 `cwd` 在词法检查后解析 realpath/规范路径，拒绝软链接逃逸和不存在目录，但检查与启动之间仍有 TOCTOU 窗口。
 路径规则是保守黑名单，不是内容扫描器，也不覆盖任意自定义凭据目录；`.env.example` 也会被一并拒绝。
 用户在 IDE 里手动打开/编辑这些文件不受限制——限制的是 Agent/MCP 的访问面。
@@ -351,6 +354,13 @@ Core 只发 `terminal/run`，进程起在壳那边（Core 不许 `child_process`
 | 退出码 | 正常退出原样传；信号退出 `null` | 正常退出 `exitValue()`；超时路径 `null` |
 | `interactiveDetected` | **启发式**：超时且输出末尾像提示符，或命令是裸交互程序 | 同左（各自实现，断言各自钉住） |
 
+**输出脱敏先于截断**：壳侧在返回 `terminal/run` 前，用原始环境里敏感变量（按变量名识别）的非空值作为已知秘密，对
+stdout/stderr 做字面替换；Core 收到后再按常见凭据形态脱敏（Private Key 块、URL 密码、`Authorization`/`Proxy-Authorization`、
+`Bearer`、`password=`/`api_key=`/`token=` 等键值、JWT、`sk-`/`ghp_`/`xoxb-` 等常见 token 前缀），并把当前配置的模型服务商
+API key 加入已知秘密；壳侧只有在能拿到原始环境值时才做值替换，Core 侧负责模式与模型密钥兜底。先脱敏再截断，
+避免截断边界把凭据模式切成半截；命中时结果带 `redacted: true` 与说明，不命中不误标。脱敏**不是 DLP**：只覆盖列出的常见形态，
+不解析/解码任意格式，不检测编码、分片或磁盘文件内容；已知值长度不足 8 的不参与替换，避免误伤普通短文本。
+
 **展示级截断在 Core 做**（`terminal-output.ts`）：头 25% + 尾 75%，中间插一行
 `… [输出被截断，中间省略 N 字节] …`。理由是两个壳各写一份截断迟早会截出不同内容；
 而只留头会丢掉报错（都在尾部），只留尾会丢掉"我在跑什么"。
@@ -359,9 +369,10 @@ Core 只发 `terminal/run`，进程起在壳那边（Core 不许 `child_process`
 
 **结果里的诚实字段**（会写进回灌给模型的结果）：
 `exitCode`（`null` 就是拿不到，不是 0）、`ok`（仅当 `exitCode === 0`）、
-`timedOut`、`interactiveDetected`、`truncated`、`stdoutBytes/stderrBytes`、`notes[]`——
+`timedOut`、`interactiveDetected`、`truncated`、`redacted`、`stdoutBytes/stderrBytes`、`notes[]`——
 超时会写"输出可能不完整"，信号终止会写"不要当成成功"，
-看起来在等输入会写"改用非交互参数（-y/--yes/--no-pager）"。
+看起来在等输入会写"改用非交互参数（-y/--yes/--no-pager）"，
+发生脱敏会写"输出中的常见凭据/已知敏感值已脱敏；无法保证覆盖任意编码或自定义格式"。
 
 已知边界（别当成已解决）：
 - **没在真 IDE / 真项目里跑过**：只有纯逻辑单测 + 编译/打包证据
@@ -373,7 +384,7 @@ Core 只发 `terminal/run`，进程起在壳那边（Core 不许 `child_process`
 - Windows 的 `cmd` 转义只在单测里覆盖了形态，没在 Windows 真跑
 - `cwd` 边界检查后到进程启动之间仍有 TOCTOU 窗口（软链接可在期间被替换），不是内核级隔离
 - 静态命令扫描不支持变量拼接、编码、别名、shell 函数或外部程序间接读取；环境变量清洗只看名字；
-  输出只截断不脱敏；终端仍不是沙箱
+  输出脱敏只覆盖常见凭据形态与已知敏感值，不是 DLP，无法保证覆盖任意编码/自定义格式；终端仍不是沙箱
 
 ## 4.4 审批往返的超时
 

@@ -16,6 +16,7 @@ import {
   RunTerminalArgs,
   SearchFilesArgs,
   WriteFileArgs,
+  redactTerminalOutput,
   type DiagnosticSeverity,
   type Diff,
   type PermissionDecision,
@@ -287,7 +288,11 @@ export class ToolLayer {
      * 写完之后自动回灌 IDE 诊断。壳没声明 `capabilities.diagnostics` 时关闭——
      * 那时发 `diagnostics/get` 只会换回一个 unsupportedOp 错误，纯属浪费往返。
      */
-    private readonly options: { autoDiagnostics?: boolean } = {},
+    private readonly options: {
+      autoDiagnostics?: boolean
+      /** Core 已知的凭据值（模型 API Key 等）；执行终端时用于额外脱敏 */
+      terminalSecrets?: () => readonly string[]
+    } = {},
   ) {}
 
   list(): readonly ToolSpec[] {
@@ -531,10 +536,16 @@ export class ToolLayer {
           timeoutMs: a.timeoutMs,
           maxOutputBytes: a.maxOutputBytes,
         })
+        // 脱敏必须在展示级截断之前：先截断会把凭据模式切成半截，反而漏掉。
+        // 壳已经用自身的敏感环境值脱敏过；Core 再用模型 API Key 与模式做一遍兜底。
+        const knownSecrets = this.options.terminalSecrets?.() ?? []
+        const outRedacted = redactTerminalOutput(result.stdout, { knownSecrets })
+        const errRedacted = redactTerminalOutput(result.stderr, { knownSecrets })
         // 展示级截断统一在 Core 做（两端壳只做有界累积），头尾都留：
         // 报错在尾部，而"我在跑什么、从哪开始"在头部
-        const out = truncateOutput(result.stdout, a.maxOutputBytes)
-        const err = truncateOutput(result.stderr, a.maxOutputBytes)
+        const out = truncateOutput(outRedacted.text, a.maxOutputBytes)
+        const err = truncateOutput(errRedacted.text, a.maxOutputBytes)
+        const redacted = result.redacted || outRedacted.redacted || errRedacted.redacted
         const notes: string[] = []
         if (result.timedOut) {
           notes.push(`命令超时（${a.timeoutMs}ms）已被终止，输出可能不完整`)
@@ -548,6 +559,9 @@ export class ToolLayer {
         if (result.truncated || out.truncated || err.truncated) {
           notes.push('输出已被截断，中间丢了内容')
         }
+        if (redacted) {
+          notes.push('输出中的常见凭据/已知敏感值已脱敏；无法保证覆盖任意编码或自定义格式')
+        }
         return {
           command: a.command,
           cwd: resolved.path,
@@ -556,6 +570,7 @@ export class ToolLayer {
           timedOut: result.timedOut,
           interactiveDetected: result.interactiveDetected,
           truncated: result.truncated || out.truncated || err.truncated,
+          redacted,
           stdout: out.text,
           stderr: err.text,
           stdoutBytes: out.bytes,

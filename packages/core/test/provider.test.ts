@@ -326,6 +326,16 @@ describe('ProviderRegistry', () => {
     }
   })
 
+  it('secretValues 只返回已配置的非空密钥，供终端输出脱敏使用', () => {
+    const r = new ProviderRegistry()
+    expect(r.secretValues()).toEqual([])
+    r.configure({ provider: 'deepseek', apiKey: 'sk-deepseek-secret' })
+    r.configure({ provider: 'openai', apiKey: 'sk-openai-secret' })
+    expect(r.secretValues().sort()).toEqual(['sk-deepseek-secret', 'sk-openai-secret'])
+    r.configure({ provider: 'deepseek', apiKey: '' })
+    expect(r.secretValues()).toEqual(['sk-openai-secret'])
+  })
+
   it("apiKey 传空串 = 清除；不传 = 保持不变", () => {
     const r = new ProviderRegistry()
     r.configure({ provider: 'deepseek', apiKey: 'sk-1' })

@@ -55,7 +55,8 @@ class TerminalGateway(
             .redirectInput(ProcessBuilder.Redirect.PIPE)
 
         // 清空继承环境再放清洗后的变量：`env`/`printenv` 不能把 IDE 里的 API key 原样打出。
-        val safeEnv = TerminalSafety.sanitizeEnvironment(System.getenv())
+        val originalEnv = System.getenv()
+        val safeEnv = TerminalSafety.sanitizeEnvironment(originalEnv)
         builder.environment().clear()
         builder.environment().putAll(safeEnv)
 
@@ -102,8 +103,14 @@ class TerminalGateway(
             errThread.interrupt()
         }
 
-        val stdout = outSink.text()
-        val stderr = errSink.text()
+        // 壳侧先脱敏：已知环境凭据值只有壳知道，不能为了脱敏把它们发给 Core。
+        // Core 还会再做一次模式/模型密钥脱敏；这里不保证覆盖任意编码或自定义格式。
+        val knownSecrets = TerminalSafety.sensitiveEnvironmentValues(originalEnv)
+        val stdoutRedacted = TerminalSafety.redactOutput(outSink.text(), knownSecrets)
+        val stderrRedacted = TerminalSafety.redactOutput(errSink.text(), knownSecrets)
+        val stdout = stdoutRedacted.text
+        val stderr = stderrRedacted.text
+        val redacted = stdoutRedacted.redacted || stderrRedacted.redacted
         val truncated = outSink.overflowed || errSink.overflowed || readersAlive
         // 被超时杀掉时如实给 null：JSON 里写 0 会让 Core 以为命令正常退出
         val exitCode: Int? = if (timedOut) null else runCatching { proc.exitValue() }.getOrNull()
@@ -121,6 +128,7 @@ class TerminalGateway(
             truncated = truncated,
             timedOut = timedOut,
             interactiveDetected = interactive,
+            redacted = redacted,
         )
     }
 

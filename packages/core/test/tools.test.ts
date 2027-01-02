@@ -297,6 +297,7 @@ interface WriteShell {
     truncated?: boolean
     timedOut?: boolean
     interactiveDetected?: boolean
+    redacted?: boolean
   }
 }
 
@@ -335,6 +336,7 @@ function writeShell(opts: WriteShell = {}) {
             truncated: t.truncated ?? false,
             timedOut: t.timedOut ?? false,
             interactiveDetected: t.interactiveDetected ?? false,
+            redacted: t.redacted ?? false,
           }
         }
         case 'diagnostics/get': {
@@ -354,7 +356,7 @@ function writeLayer(
   opts: WriteShell,
   mode: 'plan' | 'act' | 'yolo',
   decision: (req: PermissionRequest) => PermissionDecision,
-  options: { autoDiagnostics?: boolean } = {},
+  options: { autoDiagnostics?: boolean; terminalSecrets?: () => readonly string[] } = {},
 ) {
   const shell = writeShell(opts)
   const requests: PermissionRequest[] = []
@@ -801,6 +803,95 @@ describe('run_terminal：跑命令必须过审批，结果如实转述', () => {
     expect(r.stdout.startsWith('HEAD')).toBe(true)
     expect(r.stdout.endsWith('TAIL')).toBe(true)
     expect(r.notes?.join(' ')).toContain('截断')
+  })
+
+  it('输出脱敏：常见凭据形态与已知模型密钥都不进结果，并如实带 redacted/note', async () => {
+    const secret = 'sk-provider-secret-123456'
+    const { tools } = writeLayer(
+      {
+        terminal: {
+          stdout: `Authorization: Bearer abcdef123456\nDEEPSEEK_API_KEY=${secret}\nnormal output`,
+          stderr: `https://alice:hunter2@example.com/repo.git\ntoken=opaque-token-123`,
+        },
+      },
+      'yolo',
+      approve,
+      { terminalSecrets: () => [secret] },
+    )
+    const out = await tools.invoke({
+      tool: 'run_terminal',
+      args: { command: 'print-config' },
+      turnId: 't1',
+      callId: 'c1',
+    })
+    const r = out.result as {
+      stdout: string
+      stderr: string
+      redacted: boolean
+      notes?: string[]
+    }
+    expect(out.status).toBe('done')
+    expect(r.redacted).toBe(true)
+    expect(r.stdout).toContain('normal output')
+    expect(r.stdout).not.toContain('abcdef123456')
+    expect(r.stdout).not.toContain(secret)
+    expect(r.stderr).not.toContain('hunter2')
+    expect(r.stderr).not.toContain('opaque-token-123')
+    expect(r.notes?.join(' ')).toContain('脱敏')
+  })
+
+  it('脱敏在截断之前做：超长凭据值不会在截断边界留下半截', async () => {
+    const value = `sk-${'z'.repeat(4000)}`
+    const { tools } = writeLayer(
+      { terminal: { stdout: `password=${value}\n${'x'.repeat(5_000)}\nEND` } },
+      'yolo',
+      approve,
+    )
+    const out = await tools.invoke({
+      tool: 'run_terminal',
+      args: { command: 'print-config', maxOutputBytes: 2_048 },
+      turnId: 't1',
+      callId: 'c1',
+    })
+    const r = out.result as { stdout: string; truncated: boolean; redacted: boolean }
+    expect(r.redacted).toBe(true)
+    expect(r.truncated).toBe(true)
+    expect(r.stdout).not.toContain('zzzzzzzzzzzzzzzz')
+    expect(r.stdout).toContain('[REDACTED]')
+  })
+
+  it('壳已脱敏但 Core 没再命中模式时，仍保留 redacted 标记与说明', async () => {
+    const { tools } = writeLayer(
+      { terminal: { stdout: 'already cleaned', redacted: true } },
+      'yolo',
+      approve,
+    )
+    const out = await tools.invoke({
+      tool: 'run_terminal',
+      args: { command: 'echo cleaned' },
+      turnId: 't1',
+      callId: 'c1',
+    })
+    const r = out.result as { redacted: boolean; notes?: string[] }
+    expect(r.redacted).toBe(true)
+    expect(r.notes?.join(' ')).toContain('脱敏')
+  })
+
+  it('普通输出不误标 redacted，也不追加噪音说明', async () => {
+    const { tools } = writeLayer(
+      { terminal: { stdout: 'PASS 3 tests\nToken count: 42' } },
+      'yolo',
+      approve,
+    )
+    const out = await tools.invoke({
+      tool: 'run_terminal',
+      args: { command: 'pnpm test' },
+      turnId: 't1',
+      callId: 'c1',
+    })
+    const r = out.result as { redacted: boolean; notes?: string[] }
+    expect(r.redacted).toBe(false)
+    expect(r.notes?.join(' ') ?? '').not.toContain('脱敏')
   })
 
   it('看起来在等输入时给出可执行的建议（加 -y/--yes），而不是只说失败', async () => {

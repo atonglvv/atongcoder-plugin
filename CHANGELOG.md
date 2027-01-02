@@ -7,6 +7,15 @@
 
 ## [Unreleased]
 
+### 新增（终端输出脱敏）
+
+- 新增 `packages/protocol/src/terminal-redaction.ts`：`redactTerminalOutput()` 覆盖私钥块、URL 密码、`Authorization`/`Proxy-Authorization`、`Bearer`、常见键值凭据（`password=`/`api_key=`/`token=`/`client_secret` 等，支持 JSON 引号）、JWT 与常见 token 前缀（`sk-`/`ghp_`/`glpat-`/`xoxb-`/`AKIA` 等），并支持调用方传入的已知凭据值（去重、长度 ≥ 8、长值优先）；输出替换为 `[REDACTED]` / `[REDACTED PRIVATE KEY]`，结果幂等；`terminal-safety.ts` 新增 `sensitiveEnvironmentValues()`
+- 双端壳在返回 `terminal/run` 前用原始环境中的敏感变量值做脱敏（仅值替换，不把秘密发给 Core），VS Code `runTerminal` 与 JetBrains `TerminalGateway` 均返回 `redacted` 标记
+- Core `run_terminal` 在截断之前再做一次模式脱敏，并把当前配置的模型服务商 API key 加入已知秘密；`TerminalResult` 新增 `redacted`，命中时追加说明，不命中不误标
+- 测试：protocol 新增 10 项脱敏单测（总计 132）；Core 新增 4 项 `run_terminal` 脱敏断言 + 1 项 provider 密钥访问断言（总计 256）；VS Code 终端断言新增 2 项（总计 21，扩展 79）；JetBrains Terminal 新增 3 项（总计 26）
+- 文档同步：README、CHANGELOG、工具与权限、架构、测试策略、仓库地图、路线图
+- **验证边界**：脱敏不是 DLP；只覆盖常见凭据形态与已知敏感值，不保证覆盖任意编码、自定义格式、分片输出或磁盘文件中的秘密；已知值长度小于 8 不参与替换；脱敏先于截断，避免模式被截断边界切开
+
 ### 新增（终端安全加固）
 
 - 新增 `packages/protocol/src/terminal-safety.ts`：统一敏感环境变量名策略、终端环境变量清洗、以及终端命令的静态敏感路径扫描（支持引号/转义/相邻引号拼接、`=` 赋值右侧、简单大括号展开、隐藏文件 glob、`id_*` 模式）；48 项 protocol 单测

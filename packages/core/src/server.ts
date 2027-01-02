@@ -823,7 +823,10 @@ export class AgentServer {
         permission,
         new PermissionBroker(this.peer),
         this.index,
-        { autoDiagnostics: this.requireInit().capabilities.diagnostics === true },
+        {
+          autoDiagnostics: this.requireInit().capabilities.diagnostics === true,
+          terminalSecrets: () => this.providers.secretValues(),
+        },
       )
       const checkpoint = new TurnCheckpoint(
         this.editor,

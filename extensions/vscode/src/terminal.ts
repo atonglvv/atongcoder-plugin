@@ -15,7 +15,9 @@ import { isAbsolute, relative, resolve, sep } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 
 import {
+  redactTerminalOutput,
   sanitizeTerminalEnvironment,
+  sensitiveEnvironmentValues,
   terminalCommandSensitiveReason,
   type TerminalResult,
 } from '@vibecoding/protocol'
@@ -290,7 +292,9 @@ export async function runTerminal(
 
   // 凭据类环境变量不交给子进程：`env` / `printenv` 也不能把 IDE 进程里的 key 打出来。
   // 注意这只清理环境变量，不能阻止命令读取磁盘上的凭据文件（终端不是沙箱）。
-  const env = sanitizeTerminalEnvironment(host.env ?? {})
+  const originalEnv = host.env ?? {}
+  const env = sanitizeTerminalEnvironment(originalEnv)
+  const knownSecrets = sensitiveEnvironmentValues(originalEnv)
   const spec = buildSpawn(command, host.platform, env)
 
   return await new Promise<TerminalResult>((resolve) => {
@@ -307,19 +311,24 @@ export async function runTerminal(
       if (settled) return
       settled = true
       clearAll()
-      const out = stdout.end()
-      const err = stderr.end()
+      const rawOut = stdout.end()
+      const rawErr = stderr.end()
+      // 壳侧先脱敏再交给 Core：已知环境凭据值只有壳知道，不能为了脱敏把它们发给 Core。
+      // Core 还会再做一次模式/模型密钥脱敏；这里不保证覆盖任意编码或自定义格式。
+      const out = redactTerminalOutput(rawOut, { knownSecrets })
+      const err = redactTerminalOutput(rawErr, { knownSecrets })
       // 交互式判定：① 超时被杀且末尾像提示符 ② 命令本身就是裸交互式程序。
       // 两者都是启发式——不是 TTY 检测，真 TTY 检测需要 pty，本实现没有
       const interactiveDetected =
-        looksInteractiveCommand(command) || (timedOut && looksLikePrompt(out + err))
+        looksInteractiveCommand(command) || (timedOut && looksLikePrompt(out.text + err.text))
       resolve({
         exitCode: code,
-        stdout: out,
-        stderr: err,
+        stdout: out.text,
+        stderr: err.text,
         truncated: stdout.overflowed || stderr.overflowed,
         timedOut,
         interactiveDetected,
+        redacted: out.redacted || err.redacted,
       })
     }
 

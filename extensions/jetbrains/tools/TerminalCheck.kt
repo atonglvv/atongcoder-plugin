@@ -269,6 +269,65 @@ fun main() {
         assertEquals(linkedMapOf("PATH" to "/usr/bin", "HOME" to "/home/u"), TerminalSafety.sanitizeEnvironment(env), "清洗后的环境")
     }
 
+    check("终端输出脱敏：普通文本不误报，常见凭据形态被抹掉") {
+        val normal = "PASS 3 tests\nToken count: 42\npassword policy: required\n"
+        val normalOut = TerminalSafety.redactOutput(normal)
+        assertEquals(normal, normalOut.text, "普通文本应原样保留")
+        assertTrue(!normalOut.redacted, "普通文本不应标记 redacted")
+
+        val secret = "known-env-secret-123"
+        val text = listOf(
+            "Authorization: Bearer abcdef123456",
+            "DEEPSEEK_API_KEY=$secret",
+            "https://alice:hunter2@example.com/repo.git",
+            "{\"apiKey\": \"plain-secret-value\"}",
+            "jwt=eyJaaaaaaaaaaaa.bbbbbbbbbbbb.cccccccccccc",
+            "ghp_cccccccccccccccccccccccc",
+            "-----BEGIN RSA PRIVATE KEY-----",
+            "MIIEow",
+            "-----END RSA PRIVATE KEY-----",
+            "tail",
+        ).joinToString("\n")
+        val out = TerminalSafety.redactOutput(text, listOf(secret, "short"))
+        assertTrue(out.redacted, "应标记 redacted")
+        assertTrue(out.text.contains("https://alice:[REDACTED]@example.com/repo.git"), "URL 密码应脱敏")
+        assertTrue(out.text.contains("Authorization: Bearer [REDACTED]"), "认证头应脱敏")
+        assertTrue(out.text.contains("DEEPSEEK_API_KEY=[REDACTED]"), "敏感环境值应脱敏")
+        assertTrue(out.text.contains("\"apiKey\": \"[REDACTED]\""), "JSON 凭据应脱敏")
+        assertTrue(out.text.contains("[REDACTED PRIVATE KEY]"), "私钥块应脱敏")
+        assertTrue(out.text.endsWith("tail"), "私钥块后的普通文本应保留")
+        for (leak in listOf(secret, "abcdef123456", "hunter2", "plain-secret-value", "ghp_cccc", "eyJaaaaaaaaaaaa", "MIIEow")) {
+            assertTrue(!out.text.contains(leak), "不应残留：$leak")
+        }
+        assertTrue(!TerminalSafety.redactOutput("x=short", listOf("short")).redacted, "过短已知值不应参与替换")
+    }
+
+    check("终端输出脱敏：幂等且空文本不变") {
+        val first = TerminalSafety.redactOutput("password=top-secret\napi_key=abc123456789")
+        val second = TerminalSafety.redactOutput(first.text)
+        assertTrue(first.redacted, "第一次应命中")
+        assertEquals(first.text, second.text, "第二次应保持不变")
+        assertTrue(!second.redacted, "第二次不应再标记 redacted")
+        val empty = TerminalSafety.redactOutput("")
+        assertEquals("", empty.text, "空文本")
+        assertTrue(!empty.redacted, "空文本不应标记")
+    }
+
+    check("终端安全：只收集敏感变量名对应的非空值") {
+        val env = linkedMapOf<String, String?>(
+            "PATH" to "/usr/bin",
+            "DEEPSEEK_API_KEY" to "sk-real-value-123",
+            "GITHUB_TOKEN" to "ghp_realvalue123456",
+            "EMPTY_TOKEN" to "",
+            "UNSET_SECRET" to null,
+        )
+        assertEquals(
+            listOf("sk-real-value-123", "ghp_realvalue123456").sorted(),
+            TerminalSafety.sensitiveEnvironmentValues(env).sorted(),
+            "敏感环境值",
+        )
+    }
+
     check("Outcome：exitCode 为 null 时线上形态是 null，不是 0") {
         val killed = Terminal.Outcome(
             exitCode = null,
@@ -287,7 +346,7 @@ fun main() {
         val failed = Terminal.Outcome(2, "", "boom", false, false, false).toWire()
         assertEquals(2, failed["exitCode"], "非零退出码原样透传")
         assertEquals(
-            listOf("exitCode", "stdout", "stderr", "truncated", "timedOut", "interactiveDetected"),
+            listOf("exitCode", "stdout", "stderr", "truncated", "timedOut", "interactiveDetected", "redacted"),
             ok.keys.toList(),
             "字段集合与协议 TerminalResult 一致",
         )

@@ -181,4 +181,72 @@ object TerminalSafety {
         }
         return null
     }
+
+    // ── 终端输出脱敏（镜像 packages/protocol/src/terminal-redaction.ts） ──
+    //
+    // 不是 DLP：只覆盖常见凭据形态与调用方已知的凭据值，无法识别任意编码、自定义格式
+    // 或分片输出。必须先脱敏再截断，否则截断可能把模式切成半截。
+
+    const val REDACTED = "[REDACTED]"
+    const val REDACTED_PRIVATE_KEY = "[REDACTED PRIVATE KEY]"
+    const val MIN_KNOWN_SECRET_LENGTH = 8
+
+    data class RedactionResult(val text: String, val redacted: Boolean)
+
+    private val PRIVATE_KEY = Regex(
+        "-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\\s\\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)",
+    )
+    private val URL_CREDENTIALS = Regex(
+        "\\b([a-z][a-z0-9+.-]*://)([^/\\s:@]+):([^/\\s@]+)@",
+        RegexOption.IGNORE_CASE,
+    )
+    private val AUTH_HEADER = Regex(
+        "\\b((?:Proxy-)?Authorization\\s*:\\s*(?:Bearer|Basic|Token)\\s+)[^\\s\"',;]+",
+        RegexOption.IGNORE_CASE,
+    )
+    private val BEARER = Regex(
+        "\\bBearer\\s+[A-Za-z0-9._~+/=-]{8,}",
+        RegexOption.IGNORE_CASE,
+    )
+    private val KEY_VALUE = Regex(
+        "((?:api[_-]?key|access[_-]?key|private[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|client[_-]?secret|session[_-]?token|secret|token|password|passwd|pwd|passphrase|credentials?)\\b[\"']?\\s*[:=]\\s*[\"']?)(?!\\[REDACTED(?:\\s+PRIVATE KEY)?\\])([^\"'\\s,;}\\]]+)",
+        RegexOption.IGNORE_CASE,
+    )
+    private val JWT = Regex(
+        "\\beyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}",
+    )
+    private val TOKEN_PREFIX = Regex(
+        "(?:sk-ant-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|npm_[A-Za-z0-9]{20,}|pypi-Ag[A-Za-z0-9_-]{20,})",
+    )
+
+    /** 收集凭据类环境变量的非空值；调用方不要写入日志。 */
+    fun sensitiveEnvironmentValues(env: Map<String, String?>): List<String> =
+        env.entries
+            .filter { (name, value) -> !value.isNullOrEmpty() && isSensitiveEnvironmentVariable(name) }
+            .map { it.value!! }
+            .distinct()
+
+    /**
+     * 对终端输出做模式脱敏，并抹掉调用方提供的已知凭据值（长度不足 8 的忽略）。
+     * 规则与 TS 侧 `redactTerminalOutput` 保持一致。
+     */
+    fun redactOutput(text: String, knownSecrets: List<String> = emptyList()): RedactionResult {
+        var out = text
+        knownSecrets
+            .filter { it.length >= MIN_KNOWN_SECRET_LENGTH }
+            .distinct()
+            .sortedByDescending { it.length }
+            .forEach { secret -> out = out.replace(secret, REDACTED) }
+
+        out = PRIVATE_KEY.replace(out, REDACTED_PRIVATE_KEY)
+        out = URL_CREDENTIALS.replace(out) { m ->
+            m.groupValues[1] + m.groupValues[2] + ":[REDACTED]@"
+        }
+        out = AUTH_HEADER.replace(out) { m -> m.groupValues[1] + REDACTED }
+        out = BEARER.replace(out) { "Bearer " + REDACTED }
+        out = KEY_VALUE.replace(out) { m -> m.groupValues[1] + REDACTED }
+        out = JWT.replace(out, REDACTED)
+        out = TOKEN_PREFIX.replace(out, REDACTED)
+        return RedactionResult(out, out != text)
+    }
 }

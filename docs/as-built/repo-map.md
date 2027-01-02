@@ -41,8 +41,8 @@ vibecoding/
 | `src/main.ts` | 87 | 入口：`--stdio` / `--version` 参数、stdout 纪律、进程生命周期 |
 | `src/server.ts` | — | 方法分发（switch）、`initialize` 校验与能力声明、会话记账、turn 循环、`model/*`、只读 `tool/invoke`、`index/build`、`editor/changed` 通知处理、索引缓存存取、`shutdown` |
 | `src/tools.ts` | 774 | 八个工具的目录（risk 唯一来源）与参数解析、`ToolLayer`、审批循环、写前 `prepareWrite`、`describe()` 一行摘要 |
-| `src/terminal-output.ts` | 70 | 终端输出的**展示级**截断（头 25% + 尾 75%，按字节且不切多字节字符，标记计入预算） |
-| `src/permission.ts` + `permission-broker.ts` | 约 400 | 纯函数式判定（路径逃逸、敏感路径硬拒绝、终端静态扫描、终端逐条必问）+ `request/permission` 往返（超时/非法一律拒绝） |
+| `src/terminal-output.ts` | 70 | 终端输出的**展示级**截断（头 25% + 尾 75%，按字节且不切多字节字符，标记计入预算）；输出脱敏在截断前由 `terminal-redaction.ts` 完成 |
+| `src/permission.ts` + `permission-broker.ts` | 约 400 | 纯函数式判定（路径逃逸、敏感路径硬拒绝、终端静态扫描、终端逐条必问）+ `request/permission` 往返（超时/非法一律拒绝）；终端输出脱敏策略在 protocol |
 | `src/index/*.ts` | 1966 | L1/L2 代码索引：`tokenize` / `bm25` / `chunker` / `code-index`（索引、刷新、混合检索与缓存队列）/ `cache`（L1 存档校验）/ `embedding`（OpenAI 兼容 `/embeddings` 客户端、错误脱敏、端点指纹）/ `vector-cache`（`index_l2_v1` 向量存档编解码与校验）；均经 `IndexStore` 接壳 storage，无原生模块 |
 | `src/index/cache.ts` | 103 | L1 索引存档 `IndexArchive v1` 严格解析：版本/长度/符号类型/行号/可选注释/路径唯一性校验，损坏或旧版返回 `null` 触发重建 |
 | `src/index/embedding.ts` | 146 | 可选 embedding provider 抽象与 HTTP 实现：OpenAI 兼容 `/embeddings`、可选 Bearer 鉴权、数量/维度/有限值校验、错误信息脱敏 |
@@ -94,7 +94,7 @@ vibecoding/
 | `src/main/kotlin/.../Framing.kt` | 85 | Kotlin 侧帧编解码（与 TS 版本对等实现，**这就是需要 fixture 校验的地方**） |
 | `.../CoreConnection.kt` | 起进程、握手、请求配对、`fs/*` / `diagnostics/get` / `terminal/run` / `request/permission` / `checkpoint/*` / `storage/*` 实现、其余 op 返回 `-32001` |
 | `.../Terminal.kt` | 213 | 终端纯逻辑：`buildCommand`（posix / win32）、`truncate`（按码点字节）、`detectInteractive`（启发式）、`resolveCwd`（canonical，拒越界/不存在）、`Outcome.toWire` |
-| `.../TerminalSafety.kt` | 约 180 | 终端安全的 Kotlin 镜像：凭据环境变量识别与清洗、敏感路径命令静态扫描（引号/转义/大括号/隐藏 glob/`id_*`） |
+| `.../TerminalSafety.kt` | 约 280 | 终端安全的 Kotlin 镜像：凭据环境变量识别与清洗、敏感路径命令静态扫描（引号/转义/大括号/隐藏 glob/`id_*`）、输出脱敏（常见形态与已知敏感环境值） |
 | `.../TerminalGateway.kt` | 173 | `ProcessBuilder` + 两个 daemon 读线程 + `BoundedSink`、`destroy()`→2s→`destroyForcibly()`、stdin 立即 close |
 | `.../ChatPanel.kt` | — | `VibecodingToolWindowFactory` + JCEF 面板 + 输入输出 + 回滚点选择/确认；首次发消息尝试恢复 `PropertiesComponent` 会话 id 并回显历史 |
 | `.../SensitivePaths.kt` | — | 与 TS 策略逐条镜像的 Kotlin 敏感路径判定；导出 checkpoint glob |

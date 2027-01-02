@@ -143,6 +143,7 @@ test('正常退出：exitCode 透传，stdout/stderr 分流、不串流', async 
   assert.equal(result.truncated, false)
   assert.equal(result.timedOut, false)
   assert.equal(result.interactiveDetected, false)
+  assert.equal(result.redacted, false)
   assert.equal(state.spawned[0].spawnOptions.cwd, '/w')
 })
 
@@ -356,6 +357,34 @@ test('runTerminal：子进程环境去掉凭据变量，普通变量保留', asy
     PATH: '/usr/bin',
     HOME: '/home/u',
   })
+})
+
+test('runTerminal：输出按常见模式和已知敏感环境值脱敏，并如实标记 redacted', async () => {
+  const secret = 'env-secret-value-123456'
+  const { host, state } = fakeHost({
+    env: { PATH: '/usr/bin', DEEPSEEK_API_KEY: secret },
+  })
+  const pending = runTerminal(host, { command: 'env', cwd: '/w' })
+  state.proc.emitOut(`Authorization: Bearer abcdef123456\nDEEPSEEK_API_KEY=${secret}\nok\n`)
+  state.proc.emitErr(`https://alice:hunter2@example.com/repo.git\n`)
+  state.proc.exit(0)
+  const result = await pending
+  assert.equal(result.redacted, true)
+  assert.ok(result.stdout.includes('ok'))
+  assert.equal(result.stdout.includes(secret), false)
+  assert.equal(result.stdout.includes('abcdef123456'), false)
+  assert.equal(result.stderr.includes('hunter2'), false)
+  assert.ok(result.stderr.includes('https://alice:[REDACTED]@example.com/repo.git'))
+})
+
+test('runTerminal：普通输出不脱敏，不误报 redacted', async () => {
+  const { host, state } = fakeHost()
+  const pending = runTerminal(host, { command: 'echo ok', cwd: '/w' })
+  state.proc.emitOut('PASS 3 tests\nToken count: 42\n')
+  state.proc.exit(0)
+  const result = await pending
+  assert.equal(result.redacted, false)
+  assert.equal(result.stdout, 'PASS 3 tests\nToken count: 42\n')
 })
 
 test('resolveTerminalCwd：词法越界、软链越界、不存在目录都拒绝', () => {

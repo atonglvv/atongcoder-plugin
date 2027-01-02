@@ -200,6 +200,7 @@ object Terminal {
         val truncated: Boolean,
         val timedOut: Boolean,
         val interactiveDetected: Boolean,
+        val redacted: Boolean = false,
     ) {
         fun toWire(): Map<String, Any?> = linkedMapOf(
             "exitCode" to exitCode,
@@ -208,6 +209,7 @@ object Terminal {
             "truncated" to truncated,
             "timedOut" to timedOut,
             "interactiveDetected" to interactiveDetected,
+            "redacted" to redacted,
         )
     }
 }

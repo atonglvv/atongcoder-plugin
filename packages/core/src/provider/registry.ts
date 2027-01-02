@@ -142,6 +142,11 @@ export class ProviderRegistry {
     return 'error' in resolved ? null : resolved
   }
 
+  /** 当前所有提供方已配置的非空 API Key，仅供 Core 做终端输出脱敏，不进入日志。 */
+  secretValues(): string[] {
+    return [...this.states.values()].map((state) => state.apiKey).filter((key) => key !== '')
+  }
+
   /** 有 key 或本地端点 = 可以直接用 */
   isReady(provider: ProviderId): boolean {
     const s = this.states.get(provider)

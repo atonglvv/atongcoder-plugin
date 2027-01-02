@@ -29,6 +29,20 @@ export function isSensitiveEnvironmentVariable(name: string): boolean {
 }
 
 /**
+ * 收集凭据类环境变量的值，供终端输出脱敏使用（长度过滤在 redactTerminalOutput 内做）。
+ * 只返回非空字符串，不修改传入对象；调用方不要把结果写入日志或持久化。
+ */
+export function sensitiveEnvironmentValues(
+  env: Readonly<Record<string, string | undefined>>,
+): string[] {
+  const values = new Set<string>()
+  for (const [name, value] of Object.entries(env)) {
+    if (value !== undefined && value !== '' && isSensitiveEnvironmentVariable(name)) values.add(value)
+  }
+  return [...values]
+}
+
+/**
  * 复制一份可以交给终端子进程的环境：去掉凭据类变量与 undefined。
  * 不修改传入对象；只清理名字，不读取或解析值。
  */

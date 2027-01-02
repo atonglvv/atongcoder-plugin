@@ -7,6 +7,7 @@ import { z } from 'zod'
 
 export * from './sensitive-paths.js'
 export * from './terminal-safety.js'
+export * from './terminal-redaction.js'
 
 // 帧格式属于契约的一部分（Kotlin 侧要按同一套规则实现），因此一并导出
 export * from './framing.js'
@@ -525,6 +526,8 @@ export const TerminalResult = z.object({
   timedOut: z.boolean(),
   /** 启发式判断"这命令像是卡在等输入"——不是真的检测 TTY，会漏报也会误报 */
   interactiveDetected: z.boolean().default(false),
+  /** 壳侧是否已经对输出做过脱敏（Core 仍会再做一次模式/已知模型密钥脱敏） */
+  redacted: z.boolean().default(false),
 })
 export type TerminalResult = z.infer<typeof TerminalResult>
 
