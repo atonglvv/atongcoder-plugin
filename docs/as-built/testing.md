@@ -221,7 +221,7 @@ HTTP `/embeddings` 服务接入；由临时壳脚本拉起编译后的真实 Cor
 
 **企业网络真机验收清单（自动化边界之外）**
 
-自动化已覆盖 Core transport、真实子进程 `initialize.network`、VS Code 壳设置下发与无头冒烟；以下只用于补真 IDE 设置页与平台证书链证据：
+自动化已覆盖 Core transport、真实子进程 `initialize.network`、VS Code 壳设置下发与无头冒烟；本地代理/自签证书网络测试在三平台 CI verify 矩阵运行。以下只用于补真 IDE 设置页与真实企业 CA/代理证据：
 
 1. 在仓库根运行 `pnpm network:lab`，保持终端运行。
 2. VS Code：填入打印的 `Proxy`、`Base URL`、`Extra CA File`，`Model` 填 `lab-model`，`Strict SSL` 勾选；保存后重载窗口。JetBrains：在设置页填同样四项并勾选「校验 TLS 证书」，保存后重新打开面板。

@@ -119,7 +119,7 @@ MCP 客户端配置里用 `command: "node"`、`args: ["<仓库绝对路径>/pack
 - **安全边界**：代理 URL 中的账号密码不会出现在日志或错误文案里；日志只输出是否配置、协议与主机摘要。
 - **真机验收**：运行 `pnpm network:lab` 会启动本地自签 HTTPS 假模型和 CONNECT 代理，并打印要填的 Base URL、Proxy、Extra CA File 等值；在 IDE 设置页填入后重启 Core，发一条消息，终端出现 `[proxy] CONNECT` 与 `[model] POST` 即说明整条链路通。它不是生产代理，只用于验收设置页与证书配置。
 
-**已验证**：本地真实 HTTPS 端点 + 自签证书 + 真实 CONNECT 代理，覆盖严格校验、显式关闭校验、`NO_PROXY` 绕过、代理鉴权与错误脱敏、OpenAI/Anthropic 流式请求、embedding 请求，以及 `initialize.network` → 配置 provider → probe 的真实子进程 e2e；VS Code 无头冒烟也已走「壳设置 → `initialize.network` → CONNECT 代理 → 自签 HTTPS 模型」。**未验证**：真实企业代理设备、Windows/Linux 证书链差异、真 IDE 设置界面手工操作。
+**已验证**：本地真实 HTTPS 端点 + 自签证书 + 真实 CONNECT 代理，覆盖严格校验、显式关闭校验、`NO_PROXY` 绕过、代理鉴权与错误脱敏、OpenAI/Anthropic 流式请求、embedding 请求，以及 `initialize.network` → 配置 provider → probe 的真实子进程 e2e；VS Code 无头冒烟也已走「壳设置 → `initialize.network` → CONNECT 代理 → 自签 HTTPS 模型」。**未验证**：真实企业代理设备、真实企业 CA 在 Windows/Linux 上的证书链差异、真 IDE 设置界面手工操作；本地代理/自签证书网络测试已进入三平台 CI verify 矩阵。
 
 ### VS Code 原生 Chat 模型接入
 
