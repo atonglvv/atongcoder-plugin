@@ -1,10 +1,12 @@
 // embedding.ts — L2 语义索引的 embedding 提供方抽象。
 //
 // 边界：
-//   • Core 只发 HTTP 请求，不碰 fs，也不把密钥放到磁盘/日志里
+//   • Core 只发 HTTP 请求，不碰 fs，也不把密钥放到磁盘/日志里；请求走同一个 NetworkTransport
 //   • 默认只支持 OpenAI 兼容的 `/embeddings` 协议；真实端点失败时由
 //     CodeIndex 降级回 L1（词法）检索，不能把索引失败升级成对话失败
 //   • 返回向量要逐项校验：数量、维度、有限数值。坏响应不进入索引
+
+import { defaultNetworkTransport, type NetworkTransport } from '../network.js'
 
 export interface EmbeddingProvider {
   /** 进缓存时用于识别“同一家提供方/同一模型”，变了就必须重建向量 */
@@ -19,6 +21,7 @@ export interface HttpEmbeddingOptions {
   apiKey: string
   model: string
   timeoutMs?: number
+  network?: NetworkTransport
 }
 
 const DEFAULT_TIMEOUT_MS = 30_000
@@ -91,6 +94,7 @@ export class HttpEmbeddingProvider implements EmbeddingProvider {
   private readonly url: string
   private readonly apiKey: string
   private readonly timeoutMs: number
+  private readonly network: NetworkTransport
 
   constructor(options: HttpEmbeddingOptions) {
     this.url = embeddingsUrl(options.baseUrl)
@@ -99,6 +103,7 @@ export class HttpEmbeddingProvider implements EmbeddingProvider {
     this.model = options.model
     this.apiKey = options.apiKey
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
+    this.network = options.network ?? defaultNetworkTransport()
   }
 
   async embed(texts: string[]): Promise<number[][]> {
@@ -108,7 +113,7 @@ export class HttpEmbeddingProvider implements EmbeddingProvider {
     if (typeof timer === 'object' && 'unref' in timer) timer.unref()
     let res: Response
     try {
-      res = await fetch(this.url, {
+      res = await this.network.request(this.url, {
         method: 'POST',
         headers: {
           'content-type': 'application/json',

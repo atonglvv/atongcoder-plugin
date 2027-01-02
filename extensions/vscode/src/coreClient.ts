@@ -5,7 +5,7 @@
 
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, realpathSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { mkdir, readFile, realpath, rename, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 
@@ -49,6 +49,7 @@ import {
   type ToolName,
   type Mode,
   type PolicySummary,
+  type NetworkConfig,
 } from '@vibecoding/protocol'
 import * as vscode from 'vscode'
 
@@ -179,6 +180,37 @@ export class CoreClient {
     if (!result.compatible) throw new Error(result.message ?? '协议不兼容')
   }
 
+  /** 读取工作区的网络设置；未配置的项交给 Core 的环境变量兜底。 */
+  private readNetworkConfig(): NetworkConfig | undefined {
+    const cfg = vscode.workspace.getConfiguration('vibecoding')
+    const network: NetworkConfig = {}
+    const proxyUrl = cfg.get<string>('proxy', '').trim()
+    if (proxyUrl !== '') network.proxyUrl = proxyUrl
+    const noProxy = cfg
+      .get<string[]>('noProxy', [])
+      .map((item) => item.trim())
+      .filter((item) => item !== '')
+    if (noProxy.length > 0) network.noProxy = noProxy
+    const caFile = cfg.get<string>('extraCaFile', '').trim()
+    if (caFile !== '') {
+      if (!isAbsolute(caFile)) throw new Error('vibecoding.extraCaFile 需要填写绝对路径')
+      let pem: string
+      try {
+        pem = readFileSync(caFile, 'utf8')
+      } catch (err) {
+        throw new Error(`读取额外 CA 证书失败（${caFile}）：${err instanceof Error ? err.message : String(err)}`)
+      }
+      if (pem.trim() === '') throw new Error(`额外 CA 证书文件为空：${caFile}`)
+      if (pem.length > 1_000_000) throw new Error(`额外 CA 证书文件过大（上限 1MB）：${caFile}`)
+      network.caCertificates = [pem]
+    }
+    const inspected = typeof cfg.inspect === 'function' ? cfg.inspect<boolean>('strictSSL') : undefined
+    const strictSSL =
+      inspected?.workspaceFolderValue ?? inspected?.workspaceValue ?? inspected?.globalValue
+    if (strictSSL !== undefined) network.strictSSL = strictSSL
+    return Object.keys(network).length === 0 ? undefined : network
+  }
+
   async start(workspaceRoots: string[]): Promise<InitializeResult> {
     if (this.child) throw new Error('Core 已在运行')
 
@@ -203,6 +235,12 @@ export class CoreClient {
     this.opts.onStatus('starting')
 
     const args = vscode.workspace.getConfiguration('vibecoding').get<string[]>('coreArgs', ['--stdio'])
+    const network = this.readNetworkConfig()
+    if (network !== undefined) {
+      this.opts.output.appendLine(
+        `[network] proxy=${network.proxyUrl ?? '未显式配置'} extraCA=${network.caCertificates?.length ?? 0} strictSSL=${network.strictSSL ?? '跟随环境变量'}`,
+      )
+    }
 
     this.child = spawn(binary, args, { stdio: ['pipe', 'pipe', 'pipe'] })
 
@@ -240,6 +278,7 @@ export class CoreClient {
         workspaceRoots,
       },
       capabilities: { diffPreview: true, terminal: true, diagnostics: true, checkpoint: true, storage: true },
+      ...(network === undefined ? {} : { network }),
       ...(loadedPolicy.policy === undefined
         ? {}
         : {

@@ -33,6 +33,7 @@ trap 'rm -rf "$OUT"' EXIT
   -d "$OUT" \
   -Xskip-metadata-version-check \
   "$ROOT"/extensions/jetbrains/src/main/kotlin/dev/vibecoding/jetbrains/ProviderConfig.kt \
+  "$ROOT"/extensions/jetbrains/src/main/kotlin/dev/vibecoding/jetbrains/NetworkConfig.kt \
   "$ROOT"/extensions/jetbrains/tools/ProviderConfigCheck.kt
 
 # 运行时必须带 Kotlin 标准库：kotlinc 编译时自带，独立 java 起进程时得手动加

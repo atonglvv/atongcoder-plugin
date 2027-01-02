@@ -187,6 +187,28 @@ export function safeFallbackPolicy(): Policy {
   }
 }
 
+/**
+ * Core 访问模型端点（含 embedding）时使用的网络配置。
+ *
+ * 代理/CA 属于进程级基础设施，不属于某个 provider：同一个进程里换 provider 不应换代理。
+ * 证书内容是 PEM 文本，由壳读取文件后传入；Core 不碰文件系统，也不落盘。
+ * 未提供时 Core 仍会读取 VIBECODING_PROXY / HTTPS_PROXY / HTTP_PROXY、NO_PROXY 与
+ * VIBECODING_PROXY_STRICT_SSL 环境变量作为兜底（证书可继续用 NODE_EXTRA_CA_CERTS）。
+ */
+export const NetworkConfig = z
+  .object({
+    /** HTTP/HTTPS 代理地址；支持 http:// 与 https://，可带 user:password */
+    proxyUrl: z.string().min(8).max(4096).optional(),
+    /** 直连绕过的目标主机列表（host、host:port、.example.com、*.example.com） */
+    noProxy: z.array(z.string().min(1).max(512)).max(200).optional(),
+    /** 额外信任的 CA 证书 PEM（可多条）；会与运行时默认根证书合并，不替换系统信任库 */
+    caCertificates: z.array(z.string().min(1).max(1_000_000)).max(32).optional(),
+    /** 是否校验证书链与主机名，默认 true；只有显式 false 才关闭校验 */
+    strictSSL: z.boolean().optional(),
+  })
+  .strict()
+export type NetworkConfig = z.infer<typeof NetworkConfig>
+
 export const InitializeParams = z.object({
   protocolVersion: z.string(),
   client: z.object({
@@ -204,6 +226,8 @@ export const InitializeParams = z.object({
   policySource: z.string().max(2000).optional(),
   /** 策略文件的实际路径；Core 用它保护该文件不被 Agent 改写 */
   policyPath: z.string().min(1).max(4096).optional(),
+  /** 可选：企业代理、自签 CA 与 TLS 严格校验；进程级配置，仅在 initialize 时生效 */
+  network: NetworkConfig.optional(),
 })
 export type InitializeParams = z.infer<typeof InitializeParams>
 

@@ -33,6 +33,11 @@ class ProviderSettings : PersistentStateComponent<ProviderSettings.SettingsState
         var baseUrl: String = "",
         var model: String = "",
         var embeddingModel: String = "",
+        var proxy: String = "",
+        var noProxy: String = "",
+        var extraCaFile: String = "",
+        /** "" = 跟随环境变量/默认严格校验；"true"/"false" = 用户在设置里显式选择 */
+        var strictSSL: String = "",
     )
 
     private var state = SettingsState()
@@ -50,8 +55,26 @@ class ProviderSettings : PersistentStateComponent<ProviderSettings.SettingsState
         embeddingModel = if (state.embeddingModel.isNotBlank()) state.embeddingModel.trim() else "",
     )
 
+    fun networkConfig(): NetworkConfig = NetworkConfig(
+        proxyUrl = state.proxy.trim(),
+        noProxy = NetworkConfig.parseHostList(state.noProxy),
+        extraCaFile = state.extraCaFile.trim(),
+        strictSSL = when (state.strictSSL) {
+            "true" -> true
+            "false" -> false
+            else -> null
+        },
+    )
+
+    fun saveNetwork(config: NetworkConfig) {
+        state.proxy = config.proxyUrl.trim()
+        state.noProxy = config.noProxy.joinToString(",")
+        state.extraCaFile = config.extraCaFile.trim()
+        state.strictSSL = config.strictSSL?.toString() ?: ""
+    }
+
     fun save(config: ProviderConfig) {
-        state = SettingsState(
+        state = state.copy(
             provider = ProviderConfig.normalizeProvider(config.provider),
             baseUrl = config.baseUrl.trim(),
             model = config.model.trim(),

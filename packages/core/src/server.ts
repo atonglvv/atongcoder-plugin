@@ -52,6 +52,7 @@ import { CodeIndex, type IndexStats } from './index/code-index.js'
 import { INDEX_CACHE_KEY } from './index/cache.js'
 import { HttpEmbeddingProvider } from './index/embedding.js'
 import { INDEX_VECTOR_CACHE_KEY } from './index/vector-cache.js'
+import { NetworkTransport } from './network.js'
 import { PermissionBroker } from './permission-broker.js'
 import { PermissionEngine } from './permission.js'
 import { ProviderRegistry, type ResolvedProvider } from './provider/registry.js'
@@ -124,6 +125,8 @@ export class AgentServer {
   private readonly inflight = new Map<string, AbortController>()
   /** 正在执行的会话权限引擎：策略热更新后立即替换其策略，避免本轮余下工具调用沿用旧策略 */
   private readonly activePermissions = new Set<PermissionEngine>()
+  /** 进程级网络出口；initialize 时按壳传入的配置创建，之后所有模型/embedding 请求共用 */
+  private network: NetworkTransport | undefined
   /** completionId → 取消句柄（无会话的单次补全） */
   private readonly completions = new Map<string, AbortController>()
 
@@ -422,6 +425,7 @@ export class AgentServer {
         model: resolved.model,
         messages,
         signal: controller.signal,
+        network: this.getNetwork(),
         maxTokens: params.maxTokens ?? resolved.caps.maxOutput,
         ...(tools && tools.length > 0 ? { tools } : {}),
         ...(params.toolChoice ? { toolChoice: params.toolChoice } : {}),
@@ -518,6 +522,7 @@ export class AgentServer {
         model: resolved.model,
         messages: buildInlineEditMessages(params),
         signal: controller.signal,
+        network: this.getNetwork(),
         maxTokens: Math.min(resolved.caps.maxOutput, 16_000),
       }
       const stream =
@@ -615,6 +620,21 @@ export class AgentServer {
       p.protocolVersion,
     )
 
+    let network: NetworkTransport
+    try {
+      network = new NetworkTransport(p.network ?? {})
+    } catch (err) {
+      throw new RpcError(
+        RpcErrorCodes.invalidParams,
+        `网络配置不合法：${err instanceof Error ? err.message : String(err)}`,
+      )
+    }
+    const networkSummary = network.summary()
+    process.stderr.write(
+      `[core] 网络配置 proxy=${networkSummary.proxyHost ?? 'direct'} strictSSL=${networkSummary.strictSSL} extraCA=${networkSummary.extraCaCount} noProxy=${networkSummary.noProxyCount}\n`,
+    )
+    this.network = network
+
     const policySource = p.policy === undefined ? undefined : (p.policySource ?? 'initialize')
     this.init = {
       clientName: p.client.name,
@@ -696,6 +716,11 @@ export class AgentServer {
       throw new RpcError(RpcErrorCodes.invalidRequest, '尚未 initialize，拒绝其它调用')
     }
     return this.init
+  }
+
+  private getNetwork(): NetworkTransport {
+    if (this.network === undefined) this.network = new NetworkTransport({})
+    return this.network
   }
 
   private assertPolicyMode(mode: 'plan' | 'act' | 'yolo'): void {
@@ -1021,6 +1046,7 @@ export class AgentServer {
             ...historyForRequest,
           ],
           signal,
+          network: this.getNetwork(),
           maxTokens: resolved.caps.maxOutput,
           ...(useTools ? { tools: toolDefs } : {}),
         }
@@ -1309,6 +1335,7 @@ export class AgentServer {
         { role: 'user' as const, content: clipped },
       ],
       signal,
+      network: this.getNetwork(),
       maxTokens: Math.min(1024, target.caps.maxOutput > 0 ? target.caps.maxOutput : 1024),
     }
     let out = ''
@@ -1410,6 +1437,7 @@ export class AgentServer {
         baseUrl: resolved.baseUrl,
         apiKey: resolved.apiKey,
         model: resolved.model,
+        network: this.getNetwork(),
       }),
     )
     process.stderr.write(
@@ -1438,6 +1466,7 @@ export class AgentServer {
         apiKey: resolved.apiKey,
         model: resolved.model,
         messages: [{ role: 'user' as const, content: 'ping' }],
+        network: this.getNetwork(),
         maxTokens: 1,
       }
       const probeStream =

@@ -108,6 +108,18 @@ MCP 客户端配置里用 `command: "node"`、`args: ["<仓库绝对路径>/pack
 - **热更新**：VS Code、JetBrains 与 MCP server 每 500ms 轮询当前策略文件，检测到变化后立即应用，无需重启会话/扩展宿主/MCP 进程（Core 通过 `policy/update` 替换内存中的策略，仍不读文件）。合法更新替换生效；非法更新保留上一份有效策略并输出明确错误；此前没有有效策略时降级为只读安全兜底（仅 `plan` + 读取类工具，禁终端）；默认策略文件被删除时取消策略，显式 `VIBECODING_POLICY_FILE` 文件缺失属于错误，同样保留上一份有效策略或兜底。
 - **验证边界**：策略约束经 Core 的会话工具循环、`tool/invoke` 与独立 MCP server（MCP 只应用工具/敏感路径/写保护，`allowedModes` 对 `write_file` 按 plan-only 收紧）。策略生效时，VS Code 原生 Chat 不再列出 Vibecoding 模型（其写入/终端由 VS Code 自己执行，无法由 Core 裁决，因此 fail closed）；其他 Chat 模型仍可调用经 Core 做策略裁决的 `vibecoding_*` 只读工具。热更新已有 Core/MCP/VS Code 纯逻辑与真实子进程测试、JetBrains 编译验证，但**未在真 IDE 界面手工验证**。详见 [`docs/as-built/tools-and-permissions.md`](docs/as-built/tools-and-permissions.md) §3.2。
 
+### 企业代理与自签 CA
+
+模型与 embedding 请求可以在企业网络里走 HTTP/HTTPS 代理，并信任额外的自签 CA：
+
+- **VS Code**：设置 `vibecoding.proxy`、`vibecoding.noProxy`（字符串数组）、`vibecoding.extraCaFile`（PEM 绝对路径）、`vibecoding.strictSSL`。
+- **JetBrains**：设置页新增「代理」「不走代理」「额外 CA 文件」「校验 TLS 证书」。
+- **环境变量兜底**：未在壳里显式配置时，Core 读取 `VIBECODING_PROXY` / `HTTPS_PROXY` / `HTTP_PROXY`、`NO_PROXY`，以及 `VIBECODING_PROXY_STRICT_SSL`。不会为了自签环境自动忽略 `NODE_TLS_REJECT_UNAUTHORIZED=0`；需要关闭严格校验时必须显式配置。
+- **生效方式**：网络配置属于 Core 进程级 `initialize.network`，修改后需重启 Core（VS Code 重载窗口 / JetBrains 重新打开面板）。只支持 `http://` / `https://` 代理，**不支持 SOCKS**；额外 CA 只接收 PEM 内容（由壳读文件，Core 不访问 fs）。
+- **安全边界**：代理 URL 中的账号密码不会出现在日志或错误文案里；日志只输出是否配置、协议与主机摘要。
+
+**已验证**：本地真实 HTTPS 端点 + 自签证书 + 真实 CONNECT 代理，覆盖严格校验、显式关闭校验、`NO_PROXY` 绕过、代理鉴权与错误脱敏、OpenAI/Anthropic 流式请求、embedding 请求，以及 `initialize.network` → 配置 provider → probe 的真实子进程 e2e。**未验证**：真实企业代理设备、Windows/Linux 证书链差异、真 IDE 设置界面手工操作。
+
 ### VS Code 原生 Chat 模型接入
 
 在面板里配置好 provider 后，VS Code Chat 的模型选择器会出现 `Vibecoding` 下的模型（`contributes.languageModelChatProviders`，

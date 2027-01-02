@@ -10,6 +10,7 @@
 
 import type { ErrorCode } from '@vibecoding/protocol'
 
+import { defaultNetworkTransport } from '../network.js'
 import { ProviderError, isAbort, type StreamChunk, type StreamOptions, type ToolCallDelta } from './openai.js'
 import { SseParser } from './sse.js'
 
@@ -119,7 +120,7 @@ export async function* streamAnthropicChat(opts: StreamOptions): AsyncGenerator<
 
   let res: Response
   try {
-    res = await fetch(messagesUrl(opts.baseUrl), {
+    res = await (opts.network ?? defaultNetworkTransport()).request(messagesUrl(opts.baseUrl), {
       method: 'POST',
       headers: {
         'content-type': 'application/json',

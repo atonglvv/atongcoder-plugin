@@ -2,12 +2,12 @@
 //
 // 只做一件事：把 SSE 流翻译成我们的增量块。业务策略（重试、降级、成本）不在这里。
 //
-// 用全局 fetch 而不是 http 库：Core 禁止 node:net，而 fetch 在 Bun 与 Node 21 都是内建，
-// 编译进单二进制后也不需要额外依赖。跨平台差异（代理、TLS、证书链）由运行时负责——
-// 这是 M1 押的注，必须用真机验证来兑现，不能只在 macOS 上跑过就宣布"支持"。
+// 网络请求统一走 Core 的 NetworkTransport（见 network.ts）：企业代理、自签 CA 与
+// strictSSL 必须显式可测，不能依赖全局 fetch 在各运行时里不同的代理实现。
 
 import type { ErrorCode } from '@vibecoding/protocol'
 
+import { defaultNetworkTransport, type NetworkTransport } from '../network.js'
 import { chatCompletionsUrl } from './catalog.js'
 import { SseParser } from './sse.js'
 
@@ -89,6 +89,8 @@ export interface StreamOptions {
   toolChoice?: 'auto' | 'none' | 'required'
   /** 让服务端在最后一个块里带 usage；DeepSeek/OpenAI 都支持，不支持的端点会忽略 */
   includeUsage?: boolean
+  /** 进程级网络配置；省略时使用环境变量兜底（CLI/单测） */
+  network?: NetworkTransport
 }
 
 /** 发起一次流式对话，逐个产出增量。异常一律转成 ProviderError（带错误码）。 */
@@ -108,7 +110,7 @@ export async function* streamChat(opts: StreamOptions): AsyncGenerator<StreamChu
 
   let res: Response
   try {
-    res = await fetch(chatCompletionsUrl(opts.baseUrl), {
+    res = await (opts.network ?? defaultNetworkTransport()).request(chatCompletionsUrl(opts.baseUrl), {
       method: 'POST',
       headers: {
         'content-type': 'application/json',

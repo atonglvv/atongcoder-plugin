@@ -107,6 +107,29 @@
           "type": "string",
           "default": "",
           "description": "可选的 L2 语义索引 embedding 模型 id（复用当前提供方的端点与 API Key，调用 OpenAI 兼容的 /embeddings）。留空则关闭语义检索，仅使用 L1 词法索引；不会发起任何 embedding 请求。"
+        },
+        "vibecoding.proxy": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "模型请求的 HTTP/HTTPS 代理地址（如 `http://proxy.example.com:8080`）。支持 URL 内嵌用户名/密码；留空时回退 `VIBECODING_PROXY` / `HTTPS_PROXY` / `HTTP_PROXY` 环境变量。修改后需重启 Core（重载窗口或重新打开面板）。"
+        },
+        "vibecoding.noProxy": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "markdownDescription": "不走代理的主机列表，如 `localhost`、`.corp.example.com`、`*.internal`、`host:port`。留空时回退 `NO_PROXY` 环境变量。"
+        },
+        "vibecoding.extraCaFile": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "额外信任的 CA 证书文件绝对路径（PEM 格式，可包含多张证书）。用于企业代理/模型网关自签 CA。证书内容由壳读取后传给 Core，不会写入日志。"
+        },
+        "vibecoding.strictSSL": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "是否校验模型端点 TLS 证书。默认 `true`；仅在企业自签环境且已确认风险时才关闭。显式设置后覆盖 `VIBECODING_PROXY_STRICT_SSL` 环境变量。"
         }
       }
     },

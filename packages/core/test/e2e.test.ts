@@ -7,6 +7,8 @@
 // 前提：protocol 与 core 已 tsc 编译到 dist/（由根 package.json 的 test 脚本保证）。
 
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { readFileSync } from 'node:fs'
+import type { Socket } from 'node:net'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -426,6 +428,102 @@ describe('Core 端到端', () => {
     // 只有配置 embeddingModel 才会走向量，未配置时仍是 L1 词法检索
     expect(caps['semanticIndex']).toBe(true)
     expect(caps['inlineEdit']).toBe(true)
+  })
+
+  it('initialize.network 经本地代理访问自签 HTTPS 端点并完成 probe', async () => {
+    const { createServer: createHttpsServer } = await import('node:https')
+    const { createServer: createHttpServer } = await import('node:http')
+    const { connect: netConnect } = await import('node:net')
+    const cert = readFileSync(join(HERE, 'fixtures', 'localhost-cert.pem'), 'utf8')
+    const key = readFileSync(join(HERE, 'fixtures', 'localhost-key.pem'), 'utf8')
+    const sockets = new Set<Socket>()
+    const track = (socket: Socket): void => {
+      sockets.add(socket)
+      socket.on('close', () => sockets.delete(socket))
+    }
+    const requests: string[] = []
+    const httpsServer = createHttpsServer({ key, cert }, (req, res) => {
+      let body = ''
+      req.on('data', (chunk: Buffer) => {
+        body += chunk.toString('utf8')
+      })
+      req.on('end', () => {
+        requests.push(`${req.method ?? ''} ${req.url ?? ''} ${body.length > 0 ? 'body' : 'empty'}`)
+        res.writeHead(200, { 'content-type': 'text/event-stream' })
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: '隧道通了' } }] })}\n\n`)
+        res.write('data: [DONE]\n\n')
+        res.end()
+      })
+    })
+    httpsServer.on('connection', track)
+    await new Promise<void>((resolve) => httpsServer.listen(0, '127.0.0.1', resolve))
+    const targetPort = (httpsServer.address() as { port: number }).port
+
+    let connects = 0
+    const proxy = createHttpServer()
+    proxy.on('connection', track)
+    proxy.on('connect', (req, socket, head) => {
+      connects++
+      const [host, port] = (req.url ?? '').split(':')
+      if (!host || !port) {
+        socket.destroy()
+        return
+      }
+      const upstream = netConnect(Number(port), host, () => {
+        socket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+        if (head.length > 0) upstream.write(head)
+        upstream.pipe(socket)
+        socket.pipe(upstream)
+      })
+      track(upstream)
+      upstream.on('error', () => socket.destroy())
+      socket.on('error', () => upstream.destroy())
+    })
+    await new Promise<void>((resolve) => proxy.listen(0, '127.0.0.1', resolve))
+    const proxyPort = (proxy.address() as { port: number }).port
+
+    const c = makeClient()
+    try {
+      const initialized = await c.request(Methods.initialize, {
+        ...INIT_PARAMS,
+        network: {
+          proxyUrl: `http://127.0.0.1:${proxyPort}`,
+          caCertificates: [cert],
+          strictSSL: true,
+        },
+      })
+      expect(initialized['error']).toBeUndefined()
+      expect((initialized['result'] as Json)['compatible']).toBe(true)
+
+      await c.request(Methods.providerConfigure, {
+        provider: 'openai-compatible',
+        baseUrl: `https://localhost:${targetPort}`,
+        apiKey: 'sk-network-test',
+        model: 'tunnel-model',
+      })
+      const probed = await c.request(Methods.providerProbe, {})
+      expect((probed['error'] as Json | undefined)?.message).toBeUndefined()
+      expect((probed['result'] as Json)['ok']).toBe(true)
+      expect(String((probed['result'] as Json)['reply'])).toContain('隧道通了')
+      expect(connects).toBe(1)
+      expect(requests[0]).toContain('POST /chat/completions')
+    } finally {
+      c.kill()
+      for (const socket of sockets) socket.destroy()
+      sockets.clear()
+      await new Promise<void>((resolve) => proxy.close(() => resolve()))
+      await new Promise<void>((resolve) => httpsServer.close(() => resolve()))
+    }
+  })
+
+  it('initialize.network 非法代理协议返回 invalidParams，而不是静默直连', async () => {
+    const c = makeClient()
+    const res = await c.request(Methods.initialize, {
+      ...INIT_PARAMS,
+      network: { proxyUrl: 'socks5://127.0.0.1:1080' },
+    })
+    expect((res['error'] as Json)['code']).toBe(RpcErrorCodes.invalidParams)
+    expect(String((res['error'] as Json)['message'])).toContain('网络配置不合法')
   })
 
   it('企业策略握手回显摘要，并禁止未授权执行模式', async () => {

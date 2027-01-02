@@ -136,10 +136,11 @@ JetBrains 的写入与回滚都走 IDE API：写入和回滚已打开文件用 `
 | `context.ts` | 上下文构建器：`@文件`/`@文件夹` 展开、优先级排序、按模型窗口预算裁剪、统计 | 预算与优先级必须两端一致，且只有 Core 知道模型上下文窗口 |
 | `compaction.ts` | 多轮历史压缩：按模型窗口预算把最老完整轮次压成摘要、保留最近单元；小上下文模型更早压缩并截短历史工具结果；返回被压消息供可选 `summaryModel` 路由 | 必须成组处理 assistant(tool_calls)+tool，不能拆散；小窗口阈值 ≤32k token；摘要模型失败回退确定性摘要；纯函数可测试 |
 
-刻意押注：用**运行时内建 `fetch`** 而不是引入 HTTP 库（Core 禁止 `node:net`，也避免依赖体积）。
-代价是代理/TLS 行为由 Bun 决定——这条已用 `scripts/probe-binary.mjs` 在 darwin-arm64/x64
-两枚**编译后二进制**上实测（真发 HTTP、真解 SSE、真拿 usage），但 Windows/Linux 与
-企业代理环境仍未验证。别把它当成"已经跨平台可用"。
+网络层不再依赖运行时 `fetch` 的隐式代理行为：Core 用允许的 `node:http` / `node:https` / `node:tls`
+实现 `NetworkTransport`，统一处理 HTTP 代理、HTTPS CONNECT 隧道、额外 CA、严格 TLS 开关与取消传播；
+壳只读取 CA 文件并把 PEM 内容随 `initialize.network` 下发。编译后二进制的普通 HTTP/SSE 已在
+darwin-arm64/x64 上实测，本地真实 HTTPS + CONNECT 代理 + 自签证书链路已有单测与子进程 e2e；
+但 Windows/Linux、真实企业代理设备和真 IDE 设置界面仍未验证。别把它当成"已经跨平台可用"。
 
 ## 8. 当前不存在的部分（避免误以为有）
 

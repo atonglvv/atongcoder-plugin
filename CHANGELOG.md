@@ -7,6 +7,14 @@
 
 ## [Unreleased]
 
+### 新增（企业代理与自签 CA）
+
+- 协议：`initialize.network` 新增严格网络配置 `proxyUrl` / `noProxy` / `caCertificates` / `strictSSL`，并校验代理协议、PEM 形态与长度
+- Core：新增纯 Node 内置模块实现的 `NetworkTransport`，支持直连 HTTPS、HTTP 代理绝对 URI 请求、HTTPS CONNECT 隧道、代理 Basic 鉴权、`NO_PROXY` 精确/后缀/通配匹配、额外 CA 合并、严格 TLS 开关和真实 abort 传播；环境变量作为壳未显式配置时的兜底；OpenAI/Anthropic provider、embedding 客户端与 probe 全部接入
+- 壳：VS Code 新增 `vibecoding.proxy` / `noProxy` / `extraCaFile` / `strictSSL` 设置并在 `initialize` 下发；JetBrains 新增对应设置项与 `NetworkConfig.kt`，由壳读取 CA 文件后发送 PEM 内容
+- 测试：Core 新增 8 项真实本地 HTTPS 端点 + CONNECT 代理测试（含 provider 流式、embedding、环境变量与错误脱敏）与 2 项 `initialize.network` e2e；JetBrains 新增 7 项网络配置纯逻辑检查
+- 文档同步：README、CHANGELOG、架构、测试策略、风险清单、路线图
+- **验证边界**：只支持 HTTP/HTTPS 代理，不支持 SOCKS；不自动采用 `NODE_TLS_REJECT_UNAUTHORIZED=0`；网络配置为进程级，修改后需重启 Core/重新打开面板；**未在真 IDE 设置界面手工验证**，真实企业代理、Windows/Linux 证书链差异未验证
 ### 新增（企业策略热更新）
 
 - 协议：新增 `policy/update`（`PolicyUpdateParams` / `PolicyUpdateResult`，严格 schema，省略 `policy` 表示移除）与只读安全兜底 `safeFallbackPolicy()`；protocol 143 项测试（新增 2）

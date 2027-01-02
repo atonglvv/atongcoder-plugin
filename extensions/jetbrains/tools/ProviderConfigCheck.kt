@@ -75,6 +75,30 @@ fun main() {
     )
 
     println()
+    println("NetworkConfig:")
+    val emptyNetwork = NetworkConfig()
+    check("未配置任何网络项时不下发", emptyNetwork.toParams(mapper) == null)
+    val network = NetworkConfig(
+        proxyUrl = " http://proxy.example:8080 ",
+        noProxy = NetworkConfig.parseHostList("localhost, .corp.example.com  *.internal"),
+        strictSSL = false,
+    )
+    val networkNode = network.toParams(mapper)
+    check("代理地址去空格后下发", networkNode?.path("proxyUrl")?.asText() == "http://proxy.example:8080")
+    check("NO_PROXY 按逗号/空格拆分", networkNode?.path("noProxy")?.size() == 3)
+    check("strictSSL=false 显式下发", networkNode?.path("strictSSL")?.asBoolean() == false)
+    check("describe 不含代理凭据", !NetworkConfig(proxyUrl = "http://user:secret@proxy:8080").describe().contains("secret"))
+    val caFile = java.io.File.createTempFile("vibecoding-ca", ".pem")
+    try {
+        caFile.writeText("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n")
+        val caNode = NetworkConfig(extraCaFile = caFile.absolutePath).toParams(mapper)
+        check("CA 文件内容作为 PEM 数组下发（不是路径）", caNode?.path("caCertificates")?.size() == 1 && caNode.path("caCertificates").path(0).asText().contains("BEGIN CERTIFICATE"))
+    } finally {
+        caFile.delete()
+    }
+    check("相对 CA 路径被拒绝", runCatching { NetworkConfig.readCaCertificate("relative.pem") }.isFailure)
+
+    println()
     if (failures == 0) {
         println("✅ ProviderConfig 校验通过（$total 项）")
     } else {

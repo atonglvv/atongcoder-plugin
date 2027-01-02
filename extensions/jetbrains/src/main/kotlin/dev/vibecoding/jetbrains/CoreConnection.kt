@@ -118,6 +118,18 @@ class CoreConnection(
             }
         }, "vibecoding-core-stderr").apply { isDaemon = true; start() }
 
+        val network = try {
+            ProviderSettings.getInstance().networkConfig()
+        } catch (e: Exception) {
+            return "读取网络配置失败：${e.message}"
+        }
+        val networkNode = try {
+            network.toParams(mapper)
+        } catch (e: Exception) {
+            return "读取额外 CA 证书失败：${e.message}"
+        }
+        if (networkNode != null) onLog("[network] ${network.describe()}")
+
         val params = mapper.createObjectNode().apply {
             put("protocolVersion", PROTOCOL_VERSION)
             putObject("client").apply {
@@ -139,6 +151,7 @@ class CoreConnection(
                 put("storage", true)
             }
         }
+        if (networkNode != null) params.set<ObjectNode>("network", networkNode)
         if (policySpec != null && policyRead != null) {
             params.set<ObjectNode>("policy", mapper.valueToTree(PolicyParser.toMap(policySpec)))
             params.put("policySource", policyRead.source)
