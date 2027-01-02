@@ -40,5 +40,16 @@
             <add-to-group group-id="ToolsMenu" anchor="last"/>
             <add-to-group group-id="ProjectViewPopupMenu" anchor="last"/>
         </action>
+
+        <!-- 内联指令：选中代码 → 输入指令 → diff 预览 → 确认后应用 -->
+        <action id="Vibecoding.InlineEdit"
+                class="dev.vibecoding.jetbrains.InlineEditAction"
+                text="Vibecoding: 内联改写所选代码…"
+                description="选中代码后用一句话描述如何改写；先看 diff，确认后应用，可撤销">
+            <keyboard-shortcut keymap="$default" first-keystroke="ctrl I"/>
+            <keyboard-shortcut keymap="Mac OS X" first-keystroke="meta I"/>
+            <add-to-group group-id="EditorPopupMenu" anchor="first"/>
+            <add-to-group group-id="ToolsMenu" anchor="last"/>
+        </action>
     </actions>
 </idea-plugin>

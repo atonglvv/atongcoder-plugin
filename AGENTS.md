@@ -11,11 +11,12 @@ JetBrains IDEA 与 VS Code 的**自主改代码**插件（类 Cline / Devin 的�
 共享 TypeScript Core（独立子进程、编译成单二进制）+ 两个薄壳，中间是一条自己定义的
 stdio JSON-RPC 协议。团队项目，目标是从骨架长成正式产品。
 
-**当前状态：M2 进行中（代码索引 L1/L2、黄金任务集 v1、上下文构建器、历史压缩已落地）。** 模型接入 + Agent 循环 + 只读工具层 + **上下文构建器（选区/当前文件/诊断 + `@文件`/`@文件夹` 预算化注入）** + **多轮历史压缩（compaction，确定性摘要 + 可选小模型摘要路由）** +
+**当前状态：M2 部分完成 + M3 内联指令已接入（代码索引 L1/L2、黄金任务集 v1、上下文构建器、历史压缩已落地；M3 内联改写已有 Core 与两端壳实现，真 IDE 手测待补）。** 模型接入 + Agent 循环 + 只读工具层 + **上下文构建器（选区/当前文件/诊断 + `@文件`/`@文件夹` 预算化注入）** + **多轮历史压缩（compaction，确定性摘要 + 可选小模型摘要路由）** +
 `write_file` + checkpoint/回滚 + **代码索引（L1 词法 BM25；可选 L2 embedding 混合检索，未配置时纯 L1）** +
 **诊断回灌（`get_diagnostics` + 写完自动查一次，两端壳都实现了取数）** +
 **`run_terminal` / `terminal/run`（两边壳都起进程，截断在 Core 做）** +
-**黄金任务集 v1（30 个任务，`pnpm golden:replay` 进 CI；真模型 live 分数尚无）**已接通；
+**黄金任务集 v1（30 个任务，`pnpm golden:replay` 进 CI；真模型 live 分数尚无）** +
+**内联指令 Cmd/Ctrl+I（`inline/edit`：单次模型改写 → 壳侧 diff 预览 → 确认后应用）两端壳已接入**已接通；
 **VS Code 侧**"读 → 提议改 → 人批准 → 落盘 → 不满意就回滚"这条链端到端跑通（冒烟测试五轮真跑）。
 仍缺：真实 embedding 服务的 L2 端到端实测；JetBrains 侧写入与审批弹窗**没在真实 IDE 里人手点击过**（详见 §已知缺口）。
 所以准确说法是"**VS Code 里能改代码（每次改动都要你点同意，改错能一键回滚），IDEA 里目前只能读**"。
@@ -54,6 +55,8 @@ pnpm probe dist/core/vibecoding-core-darwin-arm64   # 真实握手探测
 pnpm golden:replay      # 黄金任务集：假模型 + 真 Core + 隐藏测试判分（链路/判分器自检，不衡量模型）
 pnpm golden:live        # 黄金任务集真模型跑分（要 GOLDEN_API_KEY/GOLDEN_MODEL，不在 CI；尚无基线数据）
 pnpm fixtures:check    # Kotlin 侧帧契约（需 kotlinc；TS 侧已在 pnpm test 里）
+pnpm check:jb          # Kotlin 壳全量编译 + Provider/FileOps/WritePlan/Diagnostics/Checkpoint/Session/Terminal/InlineEdit 纯逻辑检查
+pnpm check:inline-edit # 只跑内联改写的 Kotlin 纯逻辑检查
 pnpm release:manifest && pnpm release:verify   # 发布前：产物清单 + 校验和自验
 ```
 
@@ -71,6 +74,7 @@ Gradle 跑不动时（沙箱/网络受限）：`scripts/check-kotlin.sh` 用 IDE
 | RPC 内核（id 配对、超时、反向调用） | `packages/core/src/rpc.ts`（`Peer` 类） |
 | Core 请求壳做编辑器操作 | `packages/core/src/editor-gateway.ts` |
 | 代码索引（切分/BM25/符号表/L2 向量） | `packages/core/src/index/`（`tokenize.ts` `bm25.ts` `chunker.ts` `code-index.ts` `embedding.ts` `vector-cache.ts` `cache.ts`） |
+| 内联改写（M3） | Core：`packages/core/src/inline-edit.ts`（提示词/上下文裁剪/输出清洗）；VS Code：`src/inlineEdit.ts` + `extension.ts` 的 `vibecoding.inlineEdit`；JetBrains：`InlineEdit.kt` + `InlineEditAction.kt` + `InlineEditPreviewDialog` |
 | 进程入口、stdout 纪律 | `packages/core/src/main.ts`（87 行） |
 | 五平台交叉编译 | `packages/core/scripts/pack.ts` 的 `TARGETS` |
 | 零原生模块护栏 | `packages/core/scripts/check-plain.ts` |
@@ -118,6 +122,7 @@ Gradle 跑不动时（沙箱/网络受限）：`scripts/check-kotlin.sh` 用 IDE
 | checkpoint / 回滚 | ✅ 两端：每轮第一次改文件前自动建快照（影子 git 仓库，不碰用户 `.git`），本轮结束补记"写完之后"；命令/菜单「回滚到某个版本」按文件回滚，用户手改过的只报冲突不覆盖；JetBrains 快照包含未保存缓冲区，回滚已打开文件走 `Document.setText`（进 undo 栈）。VS Code 11 例真 git 单测 + 冒烟真回滚；JetBrains 14 例真 git 断言 + 隔离 IDEA 自动链路 14 项通过；**没有真机人手点击验证**，二进制文件两端都不直接恢复 |
 | 上下文构建器（M2） | ✅ `packages/core/src/context.ts` + 两端壳采集（VS Code `src/context.ts`、JetBrains `PromptContext.kt`）：选区/当前文件/诊断由壳送来，`@文件`/`@文件夹/`（含 `"带空格路径"`、忽略代码块与邮箱）经壳的 `fs/read`/`fs/glob` 展开；优先级 选区 → 诊断 → 当前文件 → @文件 → @文件夹 → 终端 → 备注；预算取模型窗口 25%（4k–48k 字符），超限保留头尾并标注省略字符数，重复/预算不足/失败记入 `context` 事件的 `skipped`。**VS Code 单测覆盖采集逻辑；JetBrains 只过 `pnpm check:jb` 编译，未在真机跑过；真模型效果无数据** |
 | 多轮历史压缩（M2） | ✅ `packages/core/src/compaction.ts`：普通模型历史超窗口 65%（夹 8k–160k 字符）、小上下文模型（≤32k）按 35%（夹 4k–16k 字符）时，从最老完整轮次压成确定性摘要，最近 2 个完整轮次原样保留；绝不拆散 `assistant(tool_calls)` 与 `tool` 结果；小上下文还会把历史工具结果截到 500 字符并标注；摘要上限 6000 字符；摘要以 system 消息插在系统提示后；推 `compaction` 事件。可选 `summaryModel` 在压缩时用配置模型重写摘要，失败/未配置回退确定性摘要（路由用量暂不计入本轮汇总）。core 测试 210 条。**未在真模型上验证摘要质量，未做 planning 强模型路由** |
+| 内联指令（M3） | ✅ `inline/edit` 单次模型调用，不建会话、不调工具、不落盘；Core 只返回 LF 替换文本并清洗围栏，超 60k 选区/空输出/截断明确拒绝，支持 `model/cancel`。VS Code 用 `vscode.diff` 确认后 `WorkspaceEdit` 替换，JetBrains 用模态预览框确认后 `WriteCommandAction` 替换；应用前校验文档版本，换行风格沿用原文件。**Core 用假模型验证，两端壳只有纯逻辑断言与编译，真 IDE 与真模型未手测** |
 | 黄金任务集（M2 评测） | 🟡 v1：**30 个任务**（含 2 个多文件），夹具为零依赖 JS 小库；`pnpm golden:replay` 在 CI 里守 harness 与隐藏测试（30/30，负向对照全红，可见测试 24/24 门禁，判分器做过变异验证）。**live 真模型无分数**（2026-12-31 试跑：真端点鉴权通过但余额 0，HTTP 402）；评测壳自实现 fs/terminal，不走真 IDE 壳，`diagnostics/get` 恒 `analyzed:0`。详见 [`docs/as-built/golden-tasks.md`](docs/as-built/golden-tasks.md) |
 | 代码索引（L1/L2） | L1 ✅：`fs/glob` 枚举 → `fs/read` 读文本 → 正则切符号块 + BM25 排序 + 符号表；`index/build` 可显式重建，进度经 `indexStatus` 事件（scanning/embedding/ready/failed）推到两端壳；`find_symbol` 始终可用（L1），配置后对查询做 L2 混合检索，`file_outline` 只列符号；`write_file` 成功后自动刷新该文件。L1 经壳 `storage/write` 落盘为 `index_l1_v1`（仅声明 `storage: true`），启动用 `fs/stat.version` 校准，损坏/旧版回退重建，300ms 防抖的 `editor/changed` 刷新；多窗口无跨进程锁。L2 ✅（可选）：`provider/configure.embeddingModel` 配置后复用提供方 baseUrl/apiKey 调 OpenAI 兼容 `/embeddings`，默认 `maxEmbeddingChunks=2000`、`batch=32`；向量按文件版本存 `index_l2_v1`，严格校验 provider/端点指纹/模型/维度/数量，按 provider/模型/端点变化与文件刷新淘汰；`find_symbol` 用 BM25 + 余弦混合排序并返回 `mode`/`semantic` 统计；缺 key、端点失败、无向量均退回 L1 且错误只记 `semantic.error`；**未配置时不发任何 embedding 请求**。`capabilities.semanticIndex=true` 表示支持能力，不代表已配置。**只用假 embedding 端点验证，未测真实服务** |
 

@@ -2,14 +2,24 @@
 // 职责刻意很薄：建输出通道、建 Core 客户端、开面板、转发事件。
 // 任何业务逻辑都不写在这里——壳要能被替换，Core 才是唯一的大脑。
 
+import { randomUUID } from 'node:crypto'
 import { isAbsolute, relative, sep } from 'node:path'
 import * as vscode from 'vscode'
+
+import type { InlineEditParams, InlineEditResult } from '@vibecoding/protocol'
 
 import { ChatPanel } from './chatPanel'
 import { CoreClient } from './coreClient'
 import { LM_VENDOR, VibecodingLanguageModelProvider } from './lmChatProvider'
 import { registerReadOnlyTools } from './lmTools'
 import { API_KEY_SECRET, applyProviderSettings } from './providerSettings'
+import {
+  buildInlineEditRequest,
+  canApplyInlineEdit,
+  normalizeInlineInstruction,
+  normalizeReplacementForDocument,
+  replaceSelection,
+} from './inlineEdit'
 
 let client: CoreClient | undefined
 let output: vscode.OutputChannel | undefined
@@ -98,6 +108,156 @@ export function activate(context: vscode.ExtensionContext): void {
         void vscode.window.showInformationMessage(parts.join('；'))
       } catch (err) {
         void vscode.window.showErrorMessage(`回滚失败：${(err as Error).message}`)
+      }
+    }),
+    // 内联指令 Cmd/Ctrl+I：选中代码 → 输入指令 → 生成改写 → diff 预览 → 确认后应用
+    vscode.commands.registerCommand('vibecoding.inlineEdit', async () => {
+      const editor = vscode.window.activeTextEditor
+      if (!editor || editor.document.uri.scheme !== 'file') {
+        void vscode.window.showWarningMessage('请先打开一个文件，并选中要改写的代码')
+        return
+      }
+      const doc = editor.document
+      if (editor.selection.isEmpty) {
+        void vscode.window.showWarningMessage('请先选中要改写的代码，再使用内联改写')
+        return
+      }
+      if (!coreClient.isRunning()) {
+        void vscode.window.showWarningMessage('Vibecoding 尚未连接 Core，请先打开面板')
+        return
+      }
+      const folder = vscode.workspace.workspaceFolders?.[0]
+      if (!folder) {
+        void vscode.window.showWarningMessage('内联改写需要先打开工作区文件夹')
+        return
+      }
+      const rel = relative(folder.uri.fsPath, doc.uri.fsPath)
+      if (rel === '' || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+        void vscode.window.showWarningMessage('当前文件不在工作区内，内联改写不会处理它')
+        return
+      }
+      const path = rel.split(sep).join('/')
+      const snapshot = {
+        path,
+        documentText: doc.getText(),
+        selectionStart: doc.offsetAt(editor.selection.start),
+        selectionEnd: doc.offsetAt(editor.selection.end),
+        eol: doc.eol === vscode.EndOfLine.CRLF ? ('\r\n' as const) : ('\n' as const),
+        version: String(doc.version),
+        languageId: doc.languageId,
+      }
+      const rawInstruction = await vscode.window.showInputBox({
+        title: 'Vibecoding: 内联改写',
+        prompt: `描述要如何修改所选代码（${path}）`,
+        placeHolder: '例如：加上空值检查，保持现有风格',
+        ignoreFocusOut: true,
+        validateInput: (value) => {
+          try {
+            normalizeInlineInstruction(value)
+            return undefined
+          } catch (err) {
+            return (err as Error).message
+          }
+        },
+      })
+      if (rawInstruction === undefined) return
+      const requestId = `inline-${randomUUID()}`
+      let params: InlineEditParams
+      try {
+        params = buildInlineEditRequest(snapshot, rawInstruction, requestId)
+      } catch (err) {
+        void vscode.window.showErrorMessage(`内联改写无法开始：${(err as Error).message}`)
+        return
+      }
+      let result: InlineEditResult
+      try {
+        result = await vscode.window.withProgress(
+          {
+            location: vscode.ProgressLocation.Notification,
+            title: 'Vibecoding: 正在生成内联改写…',
+            cancellable: true,
+          },
+          async (_progress, token) => {
+            token.onCancellationRequested(() => {
+              void coreClient.cancelModel(requestId)
+            })
+            return coreClient.inlineEdit(params)
+          },
+        )
+      } catch (err) {
+        const message = (err as Error).message
+        if (message.includes('取消')) {
+          void vscode.window.showInformationMessage('已取消内联改写')
+        } else {
+          void vscode.window.showErrorMessage(`内联改写失败：${message}`)
+        }
+        return
+      }
+      if (!canApplyInlineEdit(snapshot.version, String(doc.version), doc.isClosed)) {
+        void vscode.window.showWarningMessage('生成期间代码已变化，已放弃应用；请重新选择后再试')
+        return
+      }
+      let proposedText: string
+      let replacementText: string
+      try {
+        replacementText = normalizeReplacementForDocument(result.replacement, snapshot.eol)
+        proposedText = replaceSelection(
+          snapshot.documentText,
+          snapshot.selectionStart,
+          snapshot.selectionEnd,
+          replacementText,
+          snapshot.eol,
+        )
+      } catch (err) {
+        void vscode.window.showErrorMessage(`内联改写无法预览：${(err as Error).message}`)
+        return
+      }
+      // 用 VS Code 原生 diff 视图先看再确认；不把模型输出直接写回文档
+      try {
+        const before = await vscode.workspace.openTextDocument({
+          content: snapshot.documentText,
+          language: doc.languageId,
+        })
+        const after = await vscode.workspace.openTextDocument({
+          content: proposedText,
+          language: doc.languageId,
+        })
+        await vscode.commands.executeCommand(
+          'vscode.diff',
+          before.uri,
+          after.uri,
+          `Vibecoding: ${path}（内联改写预览）`,
+        )
+      } catch (err) {
+        void vscode.window.showErrorMessage(`打开 diff 预览失败：${(err as Error).message}`)
+        return
+      }
+      const choice = await vscode.window.showInformationMessage(
+        `将内联改写应用到 ${path}？`,
+        { modal: true, detail: '只替换所选范围，应用后可用撤销（Ctrl/Cmd+Z）恢复。' },
+        '应用',
+        '取消',
+      )
+      if (choice !== '应用') return
+      if (!canApplyInlineEdit(snapshot.version, String(doc.version), doc.isClosed)) {
+        void vscode.window.showWarningMessage('预览期间代码已变化，已放弃应用；请重新选择后再试')
+        return
+      }
+      try {
+        const edit = new vscode.WorkspaceEdit()
+        edit.replace(
+          doc.uri,
+          new vscode.Range(doc.positionAt(snapshot.selectionStart), doc.positionAt(snapshot.selectionEnd)),
+          replacementText,
+        )
+        const applied = await vscode.workspace.applyEdit(edit)
+        if (!applied) {
+          void vscode.window.showErrorMessage('内联改写应用失败：编辑器拒绝了这次修改')
+          return
+        }
+        void vscode.window.showInformationMessage(`已应用内联改写：${path}（可撤销）`)
+      } catch (err) {
+        void vscode.window.showErrorMessage(`内联改写应用失败：${(err as Error).message}`)
       }
     }),
     // 密钥只进钥匙串，不进设置文件（设置会被同步/截图）

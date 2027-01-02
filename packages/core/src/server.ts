@@ -14,6 +14,7 @@ import {
   EditorChangedParams,
   InitializeParams,
   InitializeResult,
+  InlineEditParams,
   Methods,
   ModelCancelParams,
   ModelCompleteParams,
@@ -32,6 +33,7 @@ import {
   type CheckpointRestoreResult,
   type ContextItem,
   type Event,
+  type InlineEditResult,
   type ModelCompleteResult,
   type ProviderConfigureResult,
   type SessionLoadResult,
@@ -70,6 +72,11 @@ import {
   summarySystemMessage,
 } from './compaction.js'
 import { estimateCost, systemPrompt } from './prompt.js'
+import {
+  INLINE_MAX_SELECTION_CHARS,
+  buildInlineEditMessages,
+  cleanInlineReplacement,
+} from './inline-edit.js'
 import { RpcError, type Peer } from './rpc.js'
 import { TOOL_CATALOG, ToolLayer, type ToolOutcome } from './tools.js'
 import { archiveSession, restoreSession, sessionToLoadResult, type SessionRecord } from './session-archive.js'
@@ -216,6 +223,8 @@ export class AgentServer {
         return this.modelComplete(rawParams)
       case Methods.modelCancel:
         return this.modelCancel(rawParams)
+      case Methods.inlineEdit:
+        return this.inlineEdit(rawParams)
       case Methods.toolInvoke:
         return this.toolInvokeTool(rawParams)
       case Methods.shutdown:
@@ -415,6 +424,99 @@ export class AgentServer {
     }
   }
 
+  // ── 内联改写（Cmd/Ctrl+I）────────────────────────────────
+  //
+  // 与 model/complete 一样不建会话、不跑工具循环、不触发权限；但输出再收窄一层：
+  // 只返回「选区替换文本」，不把模型输出直接写回任何地方。预览、确认和 baseVersion
+  // 冲突检查都由壳在应用前完成。
+
+  private async inlineEdit(rawParams: unknown): Promise<InlineEditResult> {
+    this.requireInit()
+    const parsed = InlineEditParams.safeParse(rawParams)
+    if (!parsed.success) {
+      throw new RpcError(RpcErrorCodes.invalidParams, 'inline/edit 参数不合法', {
+        issues: parsed.error.issues,
+      })
+    }
+    const params = parsed.data
+    const selectedChars = params.selectionEnd - params.selectionStart
+    if (selectedChars > INLINE_MAX_SELECTION_CHARS) {
+      throw new RpcError(
+        RpcErrorCodes.invalidParams,
+        `选区过大（${selectedChars} 字符），单次内联改写最多 ${INLINE_MAX_SELECTION_CHARS} 字符`,
+      )
+    }
+    const resolved = this.providers.resolve(params.model)
+    if ('error' in resolved) {
+      throw new RpcError(RpcErrorCodes.invalidParams, resolved.error, { hint: resolved.hint })
+    }
+    if (params.requestId && this.completions.has(params.requestId)) {
+      throw new RpcError(RpcErrorCodes.invalidParams, `requestId 重复: ${params.requestId}`)
+    }
+
+    const controller = new AbortController()
+    if (params.requestId) this.completions.set(params.requestId, controller)
+    let text = ''
+    let finishReason: string | null = null
+    let usage = { input: 0, output: 0, cacheRead: 0 }
+    try {
+      const options = {
+        baseUrl: resolved.baseUrl,
+        apiKey: resolved.apiKey,
+        model: resolved.model,
+        messages: buildInlineEditMessages(params),
+        signal: controller.signal,
+        maxTokens: Math.min(resolved.caps.maxOutput, 16_000),
+      }
+      const stream =
+        resolved.provider === 'anthropic' ? streamAnthropicChat(options) : streamChat(options)
+      for await (const chunk of stream) {
+        if (chunk.text) text += chunk.text
+        if (chunk.usage) {
+          usage = {
+            input: chunk.usage.input,
+            output: chunk.usage.output,
+            cacheRead: chunk.usage.cacheRead,
+          }
+        }
+        if (chunk.finishReason) finishReason = chunk.finishReason
+      }
+    } catch (err) {
+      if (controller.signal.aborted) {
+        throw new RpcError(RpcErrorCodes.timeout, '内联改写已取消')
+      }
+      if (err instanceof ProviderError) {
+        throw new RpcError(RpcErrorCodes.internalError, err.message, {
+          code: err.code,
+          hint: err.hint,
+        })
+      }
+      throw err
+    } finally {
+      if (params.requestId) this.completions.delete(params.requestId)
+    }
+
+    if (finishReason === 'length') {
+      throw new RpcError(
+        RpcErrorCodes.internalError,
+        '模型输出被截断，未生成完整改写；请缩小选区或简化指令后重试',
+      )
+    }
+    const replacement = cleanInlineReplacement(text)
+    if (replacement.trim() === '') {
+      throw new RpcError(RpcErrorCodes.internalError, '模型没有返回可用的改写结果')
+    }
+
+    return {
+      path: params.path,
+      replacement,
+      model: resolved.model,
+      provider: resolved.provider,
+      finishReason,
+      usage,
+    }
+  }
+
   private modelCancel(rawParams: unknown): boolean {
     const parsed = ModelCancelParams.safeParse(rawParams)
     if (!parsed.success) {
@@ -514,6 +616,7 @@ export class AgentServer {
       // L1 词法索引始终可用（find_symbol / file_outline 靠它）
       semanticIndex: true,
       codeIndex: true,
+      inlineEdit: true,
     }
   }
 

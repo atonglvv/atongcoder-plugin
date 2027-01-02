@@ -4,7 +4,7 @@
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-当前状态：**M1 可用 + M2 部分完成**（协议、Core、两个壳、Agent 工具循环、回滚点、L1 索引、可配置的 L2 语义索引、多提供方接入均已落地；MCP server 已用官方 MCP SDK 客户端走通真实 stdio 调用，VS Code 原生 Chat Provider 与只读 `LanguageModelTool` 已在真实 VS Code 扩展宿主验证；真实 Cursor/Claude Code 配置与原生 Chat 界面的 Agent 编排仍未手测；L2 只用本地假 embedding 端点验证，真实模型效果无数据）。
+当前状态：**M1 可用 + M2 部分完成 + M3 内联指令已接入**（协议、Core、两个壳、Agent 工具循环、回滚点、L1 索引、可配置的 L2 语义索引、多提供方接入均已落地；M3 内联改写已接入 VS Code 与 JetBrains 壳，Core 用假模型测试，真 IDE 手测仍待补；MCP server 已用官方 MCP SDK 客户端走通真实 stdio 调用，VS Code 原生 Chat Provider 与只读 `LanguageModelTool` 已在真实 VS Code 扩展宿主验证；真实 Cursor/Claude Code 配置与原生 Chat 界面的 Agent 编排仍未手测；L2 只用本地假 embedding 端点验证，真实模型效果无数据）。
 
 设计文档、路线图、风险清单、架构决策记录都在 [`docs/`](docs/README.md)，本文件只讲**怎么跑起来**。
 
@@ -107,6 +107,17 @@ MCP 客户端配置里用 `command: "node"`、`args: ["<仓库绝对路径>/pack
 **未验证**：真实 Chat 界面里由 Chat Agent 自动编排并回灌工具结果（测试宿主没有可用的 Chat Agent，
 干净 profile 下 `workbench.action.chat.open` 不会发起模型请求），以及真实外部模型端点的效果。
 
+### 内联指令（Cmd/Ctrl+I）
+
+选中一段代码后按 `Cmd+I`（macOS）/ `Ctrl+I`，或在右键菜单与命令面板执行「Vibecoding 内联改写」：
+
+1. 输入改写指令（例如「改成空值检查」「保持风格，拆成两个函数」）。
+2. Core 一次性调用当前模型，只把选中区和少量前后上下文送给模型，返回**选区替换文本**；不建会话、不走工具循环、不碰文件系统。
+3. 壳先展示 diff 预览：VS Code 用原生 `vscode.diff`，JetBrains 用模态预览框；确认后才写入。
+4. 应用前会再次校验文档版本；期间文档被改则拒绝应用，避免覆盖用户刚编辑的内容。替换沿用原文件换行风格，写入走各自 IDE 的 undo 通道。
+
+Core 新增能力位 `capabilities.inlineEdit` 与方法 `inline/edit`；单次选区上限 60,000 字符，选区前后各带至多 12,000 字符上下文。模型输出被截断或为空时明确报错，不返回可应用文本。**未在真实模型与真 IDE 里手工验证**。
+
 ### 在 VS Code 里手测
 
 ```bash
@@ -198,6 +209,7 @@ pnpm run probe dist/core/vibecoding-core-darwin-arm64
 | L1 索引落盘与编辑刷新 | ✅ Core 9 项缓存/校准单测 + 1 项跨进程 e2e + VS Code 冒烟；JetBrains 仅编译 | `packages/core/test/index.test.ts`、`packages/core/test/e2e.test.ts`、`extensions/vscode/test/smoke.mjs` |
 | 跑命令（`run_terminal` + `terminal/run`） | ✅ Core 9 例 + e2e 1 例 + 两端壳 16/19 例逻辑测试；**真 IDE 未验证，无 TTY** | `packages/core/test/{tools,terminal-output}.test.ts`、`extensions/vscode/test/terminal.test.mjs`、`extensions/jetbrains/tools/TerminalCheck.kt` |
 | 诊断回灌（`get_diagnostics` + 写完自动补查） | ✅ Core 7 例 + 两端壳 12/11 例逻辑测试；**真 IDE 未验证** | `packages/core/test/tools.test.ts`、`extensions/vscode/test/diagnostics.test.mjs`、`extensions/jetbrains/tools/DiagnosticsCheck.kt` |
+| 内联指令（M3） | ✅ Core 假模型 e2e + 5 项提示词单测 + 两端壳各 5 项纯逻辑测试；**真 IDE 交互与真模型未验证** | `packages/core/test/{inline-edit,e2e}.test.ts`、`extensions/vscode/test/inlineEdit.test.mjs`、`extensions/jetbrains/tools/InlineEditCheck.kt` |
 | Core 二进制自检 | ✅ `--version` 正常，Mach-O arm64，133MB | `dist/core/vibecoding-core-darwin-arm64` |
 | 跨进程会话恢复 | ✅ Core e2e 跨进程 + VS Code 壳冒烟重启恢复；JetBrains 仅纯逻辑/编译 | `packages/core/test/e2e.test.ts`、`extensions/vscode/test/smoke.mjs`、`extensions/jetbrains/tools/SessionStorageCheck.kt` |
 | VS Code 壳全链路 | ✅ 无头冒烟 22 项断言全部通过，退出码 0，无孤儿进程 | `extensions/vscode/test/smoke.mjs` |
@@ -262,8 +274,11 @@ pnpm run probe dist/core/vibecoding-core-darwin-arm64
    JetBrains 侧只有 `SessionFiles` 的 5 项纯逻辑断言与全量编译，**没有在真 IDEA 中验证重启后的历史渲染与续聊**；
    会话恢复测试均用本地假模型端点，真实外部模型端点未验证。
 
-## 下一步（M1 收尾 → M2）
+9. **内联指令（M3）已接入两端壳，但还没在真 IDE 里点过**：Core 的 `inline/edit`、提示词与输出清洗有假模型单测/e2e，VS Code 与 JetBrains 的请求构造、选区偏移、EOL 还原和版本保护有纯逻辑断言；VS Code 的原生 diff 确认框、JetBrains 的模态预览框以及真模型下的改写质量**未人工验证**。应用前只校验文档版本，不阻止用户在预览期间改选区（文档没变时仍按原选区替换）。
 
+## 下一步（M1 收尾 → M2 → M3）
+
+0. 在真实 IDE 里手点 M3 内联改写：选中 → 输入指令 → 确认 diff → 应用 → Ctrl+Z 撤回，并补一次真模型改写验证。
 1. 在真实 IDE 里手点一遍 JetBrains 的审批弹窗、写入（含 Ctrl+Z 是否真能撤回）、终端、诊断与回滚菜单——
    这些底层已有断言或隔离 IDE 自动验证，但交互本身还没人工看过效果（见 §已知限制 1、3、4）。
 2. 代码索引：L1（纯 JS 切分 + BM25 + 符号表）✅，`find_symbol` / `file_outline`、`index/build`、进度事件、

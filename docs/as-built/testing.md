@@ -18,7 +18,7 @@ pnpm verify          # = typecheck + build + plain:check + 所有测试 + VS Cod
 | 1 | `pnpm typecheck` | 全仓 `tsc --noEmit`，严格模式 |
 | 2 | `pnpm build` | protocol → core → mcp → vscode 依次构建（**顺序不能反**） |
 | 3 | `pnpm plain:check` | Core 零原生模块护栏 |
-| 4 | `pnpm -r test` | protocol 41 项 + core 229 项 + MCP 9 项 + VS Code 壳 66 项 |
+| 4 | `pnpm -r test` | protocol 41 项 + core 236 项 + MCP 9 项 + VS Code 壳 71 项 |
 | 5 | `pnpm smoke` | VS Code 无头冒烟（真实起进程） |
 
 > 第 2 步的顺序是踩过的坑：`core` 依赖 `protocol/dist`，
@@ -32,7 +32,10 @@ pnpm verify          # = typecheck + build + plain:check + 所有测试 + VS Cod
 | 契约：协议 fixture | `packages/protocol/src/fixtures.test.ts` | 27 | 两端共用的帧样例可解析、错误用例被拒 |
 | 单元：SSE 解析 | `packages/core/test/sse.test.ts` | 7 | 任意切分下解析结果一致（含逐字节喂入、CRLF、多行 data、无尾空行） |
 | 单元：provider + 注册表 | `packages/core/test/provider.test.ts` | 22 | 真 HTTP 假端点上的流式/错误映射/取消；密钥三态与自建端点；embeddingModel 路由/清除/缺 key 降级 |
-| 集成：Core 端到端 | `packages/core/test/e2e.test.ts` | 41 | 真实 spawn 子进程后的完整协议行为，含真流式往返、取消中断、工具循环与审批往返、`find_symbol` 建索引路径、L1 缓存跨重启复用/编辑通知刷新/版本校准、`get_diagnostics` 与写完自动回灌、`run_terminal` 审批后跑命令、`@文件` 上下文经壳 `fs/read` 展开并推 `context` 事件、连续 6 轮 30k 字符触发历史压缩并断言摘要 system 消息、Anthropic 原生协议工具循环（请求头/请求体/tool_use+tool_result 翻译）、小上下文降级（系统提示+工具结果截断）、`summaryModel` 摘要路由、`planModel` 规划路由（plan/act 会话）、`model/complete` 流式与工具调用历史翻译、`model/cancel` 取消、`tool/invoke` 只读执行与非只读拒绝、配置 embeddingModel 后经假 `/embeddings` 端点完成 `find_symbol` 混合检索并校验鉴权/模式/统计 |
+| 集成：Core 端到端 | `packages/core/test/e2e.test.ts` | 43 | 真实 spawn 子进程后的完整协议行为，含真流式往返、取消中断、工具循环与审批往返、`find_symbol` 建索引路径、L1 缓存跨重启复用/编辑通知刷新/版本校准、`get_diagnostics` 与写完自动回灌、`run_terminal` 审批后跑命令、`@文件` 上下文经壳 `fs/read` 展开并推 `context` 事件、连续 6 轮 30k 字符触发历史压缩并断言摘要 system 消息、Anthropic 原生协议工具循环（请求头/请求体/tool_use+tool_result 翻译）、小上下文降级（系统提示+工具结果截断）、`summaryModel` 摘要路由、`planModel` 规划路由（plan/act 会话）、`model/complete` 流式与工具调用历史翻译、`model/cancel` 取消、`inline/edit` 清洗围栏/不建会话不调工具、越界与空选区拒绝、截断/空输出拒绝、`tool/invoke` 只读执行与非只读拒绝、配置 embeddingModel 后经假 `/embeddings` 端点完成 `find_symbol` 混合检索并校验鉴权/模式/统计 |
+| 单元：内联改写提示词 | `packages/core/test/inline-edit.test.ts` | 5 | 提示词只带选区与前后上下文并声明代码为数据/禁围栏；超长上下文按行裁剪且选区完整保留；围栏清洗、首行缩进保留、反引号内容不被误删 |
+| 逻辑：VS Code 内联改写 | `extensions/vscode/test/inlineEdit.test.mjs` | 5 | 请求路径归一/指令 trim/选区下标、空与越界/过长/超大选区拒绝、按文档 EOL 还原且保持 CRLF、LF 文档、版本/关闭状态保护 |
+| 逻辑：JetBrains 内联改写 | `extensions/jetbrains/tools/InlineEditCheck.kt`（`pnpm check:inline-edit`） | 5 | 同类断言 + 孤立 CR 折 LF；由 kotlinc 直接编译运行 |
 | 单元：上下文构建器 | `packages/core/test/context.test.ts` | 6 | `@文件`/`@文件夹/`（含引号路径、忽略代码块与邮箱）解析、模型窗口预算夹取、优先级与去重、超限头尾裁剪与省略标记、预算耗尽记 `skipped`、无上下文直通 |
 | 单元：Anthropic 适配 | `packages/core/test/anthropic.test.ts` | 5 | `/v1/messages` 路径拼接、system 顶层提取、tool_use/tool_result 翻译与连续 user 合并、工具定义 `input_schema`、SSE 事件（文本/思考/工具参数分片/usage/stop_reason）解析、401 错误映射 |
 | 单元：历史压缩 | `packages/core/test/compaction.test.ts` | 9 | 窗口预算夹取（含小上下文 35%/4k–16k）、预算内不动、超预算丢最老完整轮次并生成摘要、工具调用与结果不拆散、最近单元保留、摘要上限与省略标记、`summarySystemMessage` 与消息字符估算、小上下文工具结果截短并标注、被压消息/增量摘要返回 |
@@ -168,6 +171,7 @@ diff 预览、审批策略抽成不碰 IDE API 的 `WritePlan` / `ApprovalPolicy
 |---|---|---|
 | Windows / Linux 包能否真机安装运行 | 包已能打出（见 §5.5），但**只在 macOS 上真机验证过**；Windows/Linux 的壳与 Core 都没在真机跑过 | 真机手测，或 CI 里加装壳的 smoke |
 | 真实 Cursor / Claude Code 客户端接入 | 官方 SDK Client 已验证协议，但各客户端自己的配置 UI / 会话行为没有手工验证 | 真机安装客户端后按 README 配置并调用 |
+| M3 内联指令的真 IDE 手测 | Core `inline/edit` 只有假模型 e2e，两端壳只有请求/EOL/版本保护纯逻辑与编译断言；**未验证 VS Code `vscode.diff` 确认框、JetBrains 模态预览框、真实模型改写质量与 Ctrl+Z 撤回** | 在真 VS Code / IDEA 选中代码执行 Cmd/Ctrl+I → 输入指令 → 查看预览 → 取消/应用 → 撤销；再补一次真模型往返 |
 | 真实 VS Code Chat 界面工具回灌 | Provider 与 `LanguageModelTool` 分别验证通过，但 Chat Agent 是否在真实 UI 里自动调用并回灌未验证 | 在带 Chat Agent 的 VS Code 中按 README 手测 |
 | 权限审批与回滚的人工真机手测 | JetBrains 审批弹窗未人工点过；回滚菜单/命令未人工点过（回滚底层已由隔离 IDEA 自动脚本验证） | M1 收尾（见 [ADR-0003](../adr/0003-permission-and-rollback-are-m1-gate.md)） |
 | 会话恢复的壳侧真机手测 | Core 跨进程恢复与 VS Code 壳重启恢复已有自动化覆盖；JetBrains 仅覆盖存档纯逻辑与编译，**未在真 IDEA 验证重启恢复和历史渲染**；真实外部模型端点未验证 | 在真 IDE 用例：发消息 → 关 IDE/重启 → 重开面板确认历史与续聊；再补真实模型往返 |

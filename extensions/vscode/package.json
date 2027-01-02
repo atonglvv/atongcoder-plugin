@@ -40,6 +40,11 @@
         "command": "vibecoding.restoreCheckpoint",
         "title": "回滚到某个版本",
         "category": "Vibecoding"
+      },
+      {
+        "command": "vibecoding.inlineEdit",
+        "title": "内联改写所选代码",
+        "category": "Vibecoding"
       }
     ],
     "configuration": {
@@ -277,6 +282,29 @@
           ]
         }
       }
+    ],
+    "menus": {
+      "editor/context": [
+        {
+          "command": "vibecoding.inlineEdit",
+          "when": "editorHasSelection && !editorReadonly",
+          "group": "1_modification@1"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "vibecoding.inlineEdit",
+          "when": "editorHasSelection && !editorReadonly"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "vibecoding.inlineEdit",
+        "key": "ctrl+i",
+        "mac": "cmd+i",
+        "when": "editorTextFocus && editorHasSelection && !editorReadonly"
+      }
     ]
   },
   "scripts": {
@@ -284,7 +312,7 @@
     "watch": "node esbuild.mjs --watch",
     "typecheck": "tsc --noEmit",
     "package": "node ../../scripts/package-vscode.mjs",
-    "test": "node esbuild.mjs && node --test test/file-ops.test.mjs test/approval.test.mjs test/checkpoints.test.mjs test/diagnostics.test.mjs test/terminal.test.mjs test/context.test.mjs"
+    "test": "node esbuild.mjs && node --test test/file-ops.test.mjs test/approval.test.mjs test/checkpoints.test.mjs test/diagnostics.test.mjs test/terminal.test.mjs test/context.test.mjs test/inlineEdit.test.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",

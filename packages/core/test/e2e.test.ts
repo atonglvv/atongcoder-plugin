@@ -425,6 +425,7 @@ describe('Core 端到端', () => {
     // L2 语义索引能力已实现（semanticIndex=能力支持，不等于默认开启）：
     // 只有配置 embeddingModel 才会走向量，未配置时仍是 L1 词法检索
     expect(caps['semanticIndex']).toBe(true)
+    expect(caps['inlineEdit']).toBe(true)
   })
 
   it('握手后 Core 主动推通知（证明 Core → 壳 通道可用）', async () => {
@@ -2236,6 +2237,110 @@ describe('Core 端到端', () => {
       expect(body['tool_choice']).toBe('auto')
     } finally {
       await model.close()
+    }
+  })
+
+  it('inline/edit 只返回选区替换文本：清洗围栏、不建会话、不请求工具', async () => {
+    const model = await startMockModel({
+      chunks: ['```ts\n  return a - b\n```'],
+      usage: { prompt_tokens: 40, completion_tokens: 8 },
+      finishReason: 'stop',
+    })
+    try {
+      const c = makeClient()
+      await c.request(Methods.initialize, INIT_PARAMS)
+      await c.request(Methods.providerConfigure, {
+        provider: 'openai-compatible',
+        baseUrl: model.url,
+        apiKey: 'k',
+        model: 'mock-inline',
+      })
+      const doc = 'export function add(a: number, b: number) {\n  return a + b\n}\n'
+      const res = await c.request(Methods.inlineEdit, {
+        path: 'src/math.ts',
+        instruction: '把加法改成减法',
+        documentText: doc,
+        selectionStart: doc.indexOf('  return a + b'),
+        selectionEnd: doc.indexOf('  return a + b') + '  return a + b'.length,
+        languageId: 'typescript',
+        requestId: 'inline-1',
+      })
+      const result = res['result'] as Json
+      expect(result['path']).toBe('src/math.ts')
+      expect(result['replacement']).toBe('  return a - b')
+      expect(result['model']).toBe('mock-inline')
+      expect(result['usage']).toEqual({ input: 40, output: 8, cacheRead: 0 })
+
+      const body = JSON.parse(model.requests[0]!.body) as Json
+      expect(body['tools']).toBeUndefined()
+      expect(body['tool_choice']).toBeUndefined()
+      const messages = body['messages'] as Json[]
+      expect(messages[0]!['role']).toBe('system')
+      expect(String(messages[1]!['content'])).toContain('把加法改成减法')
+      expect(String(messages[1]!['content'])).toContain('  return a + b')
+      // 不建会话，也不发模型增量事件（壳用进度提示即可）
+      expect(c.events().some((e) => e['type'] === 'modelDelta')).toBe(false)
+    } finally {
+      await model.close()
+    }
+  })
+
+  it('inline/edit 拒绝越界/空选区，模型截断或空输出时不返回可应用文本', async () => {
+    const truncated = await startMockModel({
+      chunks: ['  return a - b'],
+      finishReason: 'length',
+    })
+    const empty = await startMockModel({ chunks: ['   '], finishReason: 'stop' })
+    try {
+      const c = makeClient()
+      await c.request(Methods.initialize, INIT_PARAMS)
+      await c.request(Methods.providerConfigure, {
+        provider: 'openai-compatible',
+        baseUrl: truncated.url,
+        apiKey: 'k',
+        model: 'mock-inline',
+      })
+      const baseReq = {
+        path: 'a.ts',
+        instruction: '改',
+        documentText: 'const a = 1\n',
+      }
+      const outOfRange = await c.request(Methods.inlineEdit, {
+        ...baseReq,
+        selectionStart: 0,
+        selectionEnd: 100,
+      })
+      expect((outOfRange['error'] as Json)['code']).toBe(RpcErrorCodes.invalidParams)
+
+      const emptySelection = await c.request(Methods.inlineEdit, {
+        ...baseReq,
+        selectionStart: 1,
+        selectionEnd: 1,
+      })
+      expect((emptySelection['error'] as Json)['code']).toBe(RpcErrorCodes.invalidParams)
+
+      const cut = await c.request(Methods.inlineEdit, {
+        ...baseReq,
+        selectionStart: 0,
+        selectionEnd: 5,
+      })
+      expect(String((cut['error'] as Json)['message'])).toContain('截断')
+
+      await c.request(Methods.providerConfigure, {
+        provider: 'openai-compatible',
+        baseUrl: empty.url,
+        apiKey: 'k',
+        model: 'mock-inline',
+      })
+      const blank = await c.request(Methods.inlineEdit, {
+        ...baseReq,
+        selectionStart: 0,
+        selectionEnd: 5,
+      })
+      expect(String((blank['error'] as Json)['message'])).toContain('没有返回可用')
+    } finally {
+      await truncated.close()
+      await empty.close()
     }
   })
 

@@ -29,6 +29,8 @@ import {
   type CheckpointRestoreResult,
   type InitializeParams,
   type InitializeResult,
+  type InlineEditParams,
+  type InlineEditResult,
   type ModelCompleteMessage,
   type ModelCompleteParams,
   type ModelCompleteResult,
@@ -277,6 +279,11 @@ export class CoreClient {
 
   async cancelModel(completionId: string): Promise<void> {
     await this.request(Methods.modelCancel, { completionId })
+  }
+
+  /** 内联改写：等待模型一次性返回选区替换文本；壳负责 diff、确认与写入 */
+  async inlineEdit(params: InlineEditParams, timeoutMs = 180_000): Promise<InlineEditResult> {
+    return (await this.request(Methods.inlineEdit, params, timeoutMs)) as InlineEditResult
   }
 
   /** 调用 Core 的一个只读工作区工具（原生 Chat 的 LanguageModelTool 用） */

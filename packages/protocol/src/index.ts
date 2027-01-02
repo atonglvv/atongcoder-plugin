@@ -82,6 +82,8 @@ export const CoreCapabilities = z.object({
   semanticIndex: z.boolean().optional(),
   /** L1 代码索引（词法符号 + BM25）。与 semanticIndex（向量检索）是两件事，别混为一谈 */
   codeIndex: z.boolean().optional(),
+  /** 内联改写（inline/edit）：单次模型调用，只返回替换文本，不自行落盘 */
+  inlineEdit: z.boolean().optional(),
 })
 export type CoreCapabilities = z.infer<typeof CoreCapabilities>
 
@@ -980,6 +982,49 @@ export type ModelCompleteResult = z.infer<typeof ModelCompleteResult>
 export const ModelCancelParams = z.object({ completionId: z.string().min(1).max(200) })
 export type ModelCancelParams = z.infer<typeof ModelCancelParams>
 
+// ── 内联改写（Cmd/Ctrl+I）────────────────────────────────
+// Core 只做一次无工具的改写并返回替换文本；选区位置、版本校验、diff 预览、
+// 用户确认与真正写入都由壳负责。Core 不读文件、不落盘、不建会话。
+
+export const InlineEditParams = z
+  .object({
+    path: z.string().min(1).max(1_000),
+    instruction: z.string().trim().min(1).max(2_000),
+    /** 壳当前缓冲区全文（UTF-16 下标与编辑器一致） */
+    documentText: z.string().max(1_000_000),
+    selectionStart: z.number().int().nonnegative(),
+    selectionEnd: z.number().int().nonnegative(),
+    languageId: z.string().max(100).optional(),
+    /** 省略时使用当前默认模型 */
+    model: z.string().optional(),
+    /** 可选取消 id；与 `model/cancel` 使用同一取消表，壳可据此取消本次改写 */
+    requestId: z.string().min(1).max(200).optional(),
+  })
+  .refine((p) => p.selectionStart < p.selectionEnd, {
+    message: 'selectionStart 必须小于 selectionEnd',
+    path: ['selectionEnd'],
+  })
+  .refine((p) => p.selectionEnd <= p.documentText.length, {
+    message: '选区超出文档范围',
+    path: ['selectionEnd'],
+  })
+export type InlineEditParams = z.infer<typeof InlineEditParams>
+
+export const InlineEditResult = z.object({
+  path: z.string().min(1).max(1_000),
+  /** 仅替换选区的 LF 文本；壳按当前文档 EOL 转换后再应用 */
+  replacement: z.string(),
+  model: z.string(),
+  provider: ProviderId,
+  finishReason: z.string().nullable(),
+  usage: z.object({
+    input: z.number().int(),
+    output: z.number().int(),
+    cacheRead: z.number().int(),
+  }),
+})
+export type InlineEditResult = z.infer<typeof InlineEditResult>
+
 // ─────────────────────────────────────────────────────────────
 // 10. 方法名常量（两端与 CI 都从这里取，禁止裸字符串）
 // ─────────────────────────────────────────────────────────────
@@ -1002,6 +1047,7 @@ export const Methods = {
   checkpointRestore: 'checkpoint/restore',
   modelComplete: 'model/complete',
   modelCancel: 'model/cancel',
+  inlineEdit: 'inline/edit',
   /** 壳按需执行 Core 的只读工作区工具（不建会话、不跑模型） */
   toolInvoke: 'tool/invoke',
   /** 壳 → Core 通知（无 id）：文档内容变了，刷新对应文件的 L1 索引 */

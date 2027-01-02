@@ -7,6 +7,17 @@
 
 ## [Unreleased]
 
+### 新增（M3 内联指令 Cmd/Ctrl+I）
+
+- 协议新增 `capabilities.inlineEdit` 能力位与方法 `inline/edit`：壳传当前缓冲区、UTF-16 选区与指令，Core 只返回选区替换文本；参数校验选区非空/不越界、指令 1–2,000 字、文档 ≤1,000,000 字；取消复用 `model/cancel`（传 `requestId`）
+- Core `packages/core/src/inline-edit.ts`：提示词把选中代码与前后各至多 12,000 字符上下文当数据（选区上限 60,000 字符），清洗模型输出的一层 markdown 围栏、统一 LF、去首尾空行并保留首行缩进；`inline/edit` 不建会话、不调工具、不碰文件系统/存储，模型截断或空输出明确报错，不返回可应用文本
+- VS Code 壳：新增命令 `vibecoding.inlineEdit`（编辑器右键、命令面板与 `Cmd/Ctrl+I`，仅在可写编辑器有选区时可用）；输入指令 → Core 改写 → 原生 `vscode.diff` 预览 → 模态确认 → 再次校验文档版本 → `WorkspaceEdit` 应用；应用前按当前文档 EOL 转换替换文本
+- JetBrains 壳：新增 `Vibecoding.InlineEdit`（编辑器右键、Tools 菜单与 `Ctrl+I`/`Cmd+I`）；独立 Core 连接调 `inline/edit`、进度可取消并发 `model/cancel`；模态预览框确认后再次校验版本与 Document 身份，再经 `WriteCommandAction` + `Document.replaceString` 应用并进 undo 栈
+- 测试：Core 提示词/清洗 5 项单测 + 2 项假模型 e2e（成功改写、非法选区/截断/空输出）；VS Code `inlineEdit.test.mjs` 5 项；JetBrains `InlineEditCheck.kt` 5 项（`pnpm check:inline-edit`，并入 `pnpm check:jb`）
+- 文档同步：README、AGENTS、架构、协议参考、仓库地图、测试策略、工具与权限、路线图
+- **验证边界**：Core 只用本地假 SSE 模型验证；两端壳只有请求构造/EOL/版本保护纯逻辑断言与编译，**没有在真 VS Code / IDEA 里点过，也没有真模型改写质量与撤销实测**；应用前只校验文档版本，预览期间改选区不做额外锁定
+- 全量本地验证：`pnpm verify` 通过（protocol 41 / Core 236 / MCP 9 / VS Code 71 + 冒烟）；`pnpm check:jb` 通过（Kotlin 编译 87 个 class + 既有检查 + InlineEdit 5 项）
+
 ### 新增（L2 语义索引与混合检索）
 
 - 新增 `packages/core/src/index/embedding.ts`：可配置的 embedding provider 抽象与 OpenAI 兼容 HTTP 客户端

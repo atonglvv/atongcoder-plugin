@@ -349,6 +349,7 @@ Core 只发 `terminal/run`，进程起在壳那边（Core 不许 `child_process`
 - ⚠️ `approveTurn`（本轮同类都放行）在 VS Code 面板里可用，但**没有测试覆盖它的持续效果**：
   测试只证明"这条决策被正确转成 `PermissionDecision`"，
   "下一次同类调用真的不再问人"由 Core 侧 `permission.test.ts` 覆盖
+- ⚠️ **内联指令（M3）没有真 IDE/真模型手测**：Core `inline/edit` 用假模型 e2e 验证“只返回选区替换文本、不建会话、不调工具”，两端壳只有请求构造/EOL/版本保护纯逻辑断言；VS Code diff 确认框与 JetBrains 模态预览框未人工点击，预览期间用户改选区不做额外锁定（文档未变时仍替换原选区）
 - ⚠️ e2e 只覆盖 Core ↔ 假壳 ↔ 假模型；**真 IDE + 真模型下的写文件尚未验证**
 - ⚠️ **诊断回灌没有真机验证**：两端壳的取数都只验证了"纯逻辑单测 + 编译/打包通过"，
   没有在真项目里跑过一次真实的 `diagnostics/get`。轮询窗口（VS Code 3×150ms）、

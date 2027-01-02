@@ -51,6 +51,7 @@ Core 里**没有 fs、没有 child_process**（`plain:check` 强制）。它要�
 | 壳 → Core | `editor/changed`（通知，无 id） | 已实现：两端壳在用户编辑文档后 300ms 防抖通知相对工作区路径，Core 忽略越界路径并刷新该文件的 L1 索引 |
 | 壳 → Core | `permission/respond` `index/status` | 协议已定义，Core 未注册（调用会得到 `methodNotFound`） |
 | 壳 → Core | `model/complete` `model/cancel` | 已实现：给 VS Code `LanguageModelChatProvider` 等壳侧入口做一次模型补全，可用 `modelDelta` 事件流式取文本；工具调用在 result 中返回，由壳执行 |
+| 壳 → Core | `inline/edit` | 已实现（M3）：选中代码 → 指令 → 一次性无工具改写，只返回 LF 替换文本；不建会话、不调工具、不落盘。模型输出清洗/截断/空结果报错；`model/cancel` 可按壳传入的 `requestId` 取消。diff 预览、确认、版本校验、EOL 转换和 undoable 写入全在壳侧 |
 | 壳 → Core | `tool/invoke` | 已实现：VS Code 原生 Chat 只读 `LanguageModelTool` 的独立调用入口；仅允许 6 个只读工具，写入/终端在 Core 侧以 `unsupportedOp` 拒绝 |
 | Core → 壳 | `request/editor` | 读写文件、跑终端、取诊断、读写会话存档（唯一副作用出口） |
 | Core → 壳 | `request/permission` | 审批（`destructive` 硬编码必问） |
@@ -66,7 +67,7 @@ Core 里**没有 fs、没有 child_process**（`plain:check` 强制）。它要�
 
 | 侧 | 字段 | 当前真实值 |
 |---|---|---|
-| Core → 壳 | `streaming` / `checkpoint` / `mcpServer` / `semanticIndex` / `codeIndex` | `streaming=true`；`checkpoint` 跟随壳能力（两端壳均可建回滚点，因此为 `true`）；`mcpServer=false`（MCP 是独立包 `packages/mcp`，不随 Core 进程启动）；`semanticIndex=true`（Core 支持 L2 混合检索；未配置 embeddingModel 时仍是纯 L1，不发 embedding 请求）；`codeIndex=true`（L1 词法索引始终可用） |
+| Core → 壳 | `streaming` / `checkpoint` / `mcpServer` / `semanticIndex` / `codeIndex` / `inlineEdit` | `streaming=true`；`checkpoint` 跟随壳能力（两端壳均可建回滚点，因此为 `true`）；`mcpServer=false`（MCP 是独立包 `packages/mcp`，不随 Core 进程启动）；`semanticIndex=true`（Core 支持 L2 混合检索；未配置 embeddingModel 时仍是纯 L1，不发 embedding 请求）；`codeIndex=true`（L1 词法索引始终可用）；`inlineEdit=true`（M3 内联改写可用） |
 | 壳 → Core | `diffPreview` / `terminal` / `diagnostics` / `psiAwareEdit?` / `checkpoint?` / `storage?` | VS Code：`diffPreview`/`terminal`/`diagnostics`/`checkpoint`/`storage` 均 `true`；JetBrains：`terminal`/`diagnostics`/`psiAwareEdit`/`checkpoint`/`storage` 为 `true`，`diffPreview` 仍为 `false`。`diagnostics` 决定 Core 写完之后要不要自动回灌一次诊断，`checkpoint` 决定写入前是否建回滚点，`storage` 决定是否启用会话存档与索引缓存 |
 
 为什么较真：能力位一旦说谎，上层就会去调用不存在的功能，最后表现为"某个按钮偶尔没反应"。
@@ -77,9 +78,9 @@ Core 里**没有 fs、没有 child_process**（`plain:check` 强制）。它要�
 | 组件 | 有 | 明确没有 |
 |---|---|---|
 | `packages/protocol` | 帧编解码、zod schema、枚举、方法名、错误码 | 任何 I/O、任何业务逻辑（纯数据） |
-| `packages/core` | 帧收发、方法分发、会话记账与存档、能力声明、编辑器网关、**provider 抽象与 OpenAI 兼容/Anthropic 原生流式客户端**、Agent 工具循环、上下文/压缩、L1 词法索引（含缓存校验与落盘队列）、checkpoint 转发、`model/complete`/`model/cancel` | 密钥持久化（无 fs 权限，刻意做不到）、工具执行、checkpoint/会话/索引存档实际落盘（只能经壳 `storage/*`） |
-| `extensions/vscode` | 按需启动 Core（懒启动且幂等）、握手、`fs/*` 与 `open/show` 实现、`fs/stat` 版本与打开缓冲区一致、`editor/changed` 300ms 防抖通知、Webview 面板、冒烟测试、**从设置 + SecretStorage 取 provider 配置并下发**、**`LanguageModelChatProvider`（把 Core 模型暴露给 VS Code 原生 Chat）**、**6 个只读 `LanguageModelTool`（经 `tool/invoke` 调到工作区）** | Agent 逻辑（不放在壳里）、密钥落盘到设置文件（只进钥匙串）、写入/终端工具注册（写与执行仍走 VS Code 原生 Chat 自己的路径） |
-| `extensions/jetbrains` | JCEF 面板、启动 Core、握手、`fs/stat` 版本与可见缓冲区一致、`editor/changed` 300ms 防抖通知、`fs/read`、`fs/write`（`WriteCommandAction` + `Document.setText`，进 undo 栈、乐观锁）、`fs/list`、`fs/search`、`fs/glob`、`terminal/run`、`diagnostics/get`、`request/permission` 原生审批框、`checkpoint/*`（影子 git 仓库，覆盖未保存缓冲区）、**设置页 + 钥匙串 + provider 配置下发** | `fs/previewDiff`、`open/show`；二进制文件不直接回滚 |
+| `packages/core` | 帧收发、方法分发、会话记账与存档、能力声明、编辑器网关、**provider 抽象与 OpenAI 兼容/Anthropic 原生流式客户端**、Agent 工具循环、上下文/压缩、L1 词法索引（含缓存校验与落盘队列）、checkpoint 转发、`model/complete`/`model/cancel`、`inline/edit`（提示词裁剪与输出清洗） | 密钥持久化（无 fs 权限，刻意做不到）、工具执行、checkpoint/会话/索引存档实际落盘（只能经壳 `storage/*`） |
+| `extensions/vscode` | 按需启动 Core（懒启动且幂等）、握手、`fs/*` 与 `open/show` 实现、`fs/stat` 版本与打开缓冲区一致、`editor/changed` 300ms 防抖通知、Webview 面板、冒烟测试、**从设置 + SecretStorage 取 provider 配置并下发**、**`LanguageModelChatProvider`（把 Core 模型暴露给 VS Code 原生 Chat）**、**6 个只读 `LanguageModelTool`（经 `tool/invoke` 调到工作区）**、**内联指令 `vibecoding.inlineEdit`（`vscode.diff` 预览 + 确认后 `WorkspaceEdit` 应用）** | Agent 逻辑（不放在壳里）、密钥落盘到设置文件（只进钥匙串）、写入/终端工具注册（写与执行仍走 VS Code 原生 Chat 自己的路径） |
+| `extensions/jetbrains` | JCEF 面板、启动 Core、握手、`fs/stat` 版本与可见缓冲区一致、`editor/changed` 300ms 防抖通知、`fs/read`、`fs/write`（`WriteCommandAction` + `Document.setText`，进 undo 栈、乐观锁）、`fs/list`、`fs/search`、`fs/glob`、`terminal/run`、`diagnostics/get`、`request/permission` 原生审批框、`checkpoint/*`（影子 git 仓库，覆盖未保存缓冲区）、**设置页 + 钥匙串 + provider 配置下发**、**内联指令 `Vibecoding.InlineEdit`（模态预览框确认 + `WriteCommandAction` 替换）** | `fs/previewDiff`、`open/show`；二进制文件不直接回滚 |
 
 JetBrains 的写入与回滚都走 IDE API：写入和回滚已打开文件用 `WriteCommandAction` + `Document.setText`
 保住 undo 栈，回滚未打开文件走 VFS；不会绕过 IDE 直接覆盖用户文件。
@@ -118,6 +119,7 @@ JetBrains 的写入与回滚都走 IDE API：写入和回滚已打开文件用 `
 | `provider/anthropic.ts` | Anthropic 原生 `/v1/messages` 流式客户端：消息/工具翻译与 SSE 事件解析 | 非 OpenAI 兼容协议；输出与 openai 适配层同形，按 `resolved.provider` 路由 |
 | `provider/registry.ts` | 谁配了 key、默认用哪个模型、自建端点任意模型名 | 内存态，无 I/O，可单元测试 |
 | `server.ts` 的 `model/complete` | 壳侧一次性模型补全：消息/工具翻译、`modelDelta` 流式事件、工具调用拼接、取消 | 复用同一套 provider 与错误映射，避免 VS Code LM Provider 另写一份协议 |
+| `inline-edit.ts` | 内联改写提示词：只带选区与少量前后上下文（选区上限 60k 字符、前后各 12k），把代码/注释当数据；清洗模型输出（围栏、EOL、空行、保留缩进） | 同一段提示词不能两端各写一份；上下文裁剪与输出清洗是纯函数，可单测 |
 | `prompt.ts` | 系统提示、上下文项渲染、成本估算 | 上下文怎么变成文本是我们的产品决定，不该散落在两端 UI |
 | `context.ts` | 上下文构建器：`@文件`/`@文件夹` 展开、优先级排序、按模型窗口预算裁剪、统计 | 预算与优先级必须两端一致，且只有 Core 知道模型上下文窗口 |
 | `compaction.ts` | 多轮历史压缩：按模型窗口预算把最老完整轮次压成摘要、保留最近单元；小上下文模型更早压缩并截短历史工具结果；返回被压消息供可选 `summaryModel` 路由 | 必须成组处理 assistant(tool_calls)+tool，不能拆散；小窗口阈值 ≤32k token；摘要模型失败回退确定性摘要；纯函数可测试 |
@@ -131,7 +133,8 @@ JetBrains 的写入与回滚都走 IDE API：写入和回滚已打开文件用 `
 
 - **索引有 L1 + 可选的 L2，但 L2 不是默认开启**：`index/build` 已注册，`find_symbol`/`file_outline` 走 `CodeIndex`；L1 是正则切块 + BM25，源码枚举用一次花括号 glob，两端壳在遍历阶段应用工作区 `.gitignore`，有 `storage` 能力时以 `index_l1_v1` 落盘，编辑后合并写（默认 1 秒），靠 `fs/stat.version` 校验和 `editor/changed` 刷新；L2 只在配置 `embeddingModel` 后启用，复用提供方端点调用 OpenAI 兼容 `/embeddings`，向量存独立的 `index_l2_v1`，与 BM25 做混合排序并在失败时降级 L1。缺失/损坏/配置不符缓存重建，多窗口无跨进程锁但旧存档下次加载会按版本校验收敛；`index/status` 仍未注册；**L2 未在真实 embedding 服务上验证**
 - **`permission/respond` 未注册**：外部应答审批仍未接；`session/load` 已由 Core 与两端壳接入（存档经壳 `storage/*` 落盘）
-- **JetBrains 写、终端、回滚点已实现但未人工点过**：`fs/write`、`terminal/run`、`checkpoint/*` 都有实现与断言，回滚点另经隔离 IDEA 自动链路验证；审批弹窗、终端和回滚菜单尚未在真 IDE 里人工操作
+- **JetBrains 写、终端、回滚点、内联改写已实现但未人工点过**：`fs/write`、`terminal/run`、`checkpoint/*`、`inline/edit` 都有实现与断言，回滚点另经隔离 IDEA 自动链路验证；审批弹窗、终端、回滚菜单与内联改写预览尚未在真 IDE 里人工操作 |
+- **VS Code 内联改写同样未在真 IDE/真模型手测**：`vibecoding.inlineEdit` 的 `vscode.diff` 预览、确认框与 `WorkspaceEdit` 应用只有请求构造/EOL/版本保护纯逻辑测试，需真扩展宿主手测
 - **MCP 只有 server，没有 client**：独立包 `packages/mcp` 让外部 MCP 客户端读写工作区；Core 不会消费外部 MCP 工具
 - **MCP server 未提供终端**：MCP 链路没有人类审批通道，按 fail-closed 不暴露 `run_terminal`
 - **VS Code 只注册了只读 `LanguageModelTool`**：`vibecoding_write_file` / `vibecoding_run_terminal` 不存在；原生 Chat 的工具调用组件已可产出、`vscode.lm.invokeTool` 能经 Core 读文件，但**真实 Chat 界面内 Chat Agent 自动编排并回灌工具结果尚未验证**（测试宿主没有可用 Chat Agent）

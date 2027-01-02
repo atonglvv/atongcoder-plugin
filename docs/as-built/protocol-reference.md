@@ -49,7 +49,8 @@ Content-Length: <字节数>\r\n
 | `provider/configure` | 壳 → Core | ✅ 已实现（下发 baseUrl/model/apiKey/summaryModel/planModel/embeddingModel，**密钥只存内存、不落盘**；summaryModel 仅摘要路由，planModel 仅 plan 模式会话默认路由；embeddingModel 复用该提供方端点调用 OpenAI 兼容 `/embeddings`，空白清除并关闭 L2，未配置时不发 embedding 请求） |
 | `provider/probe` | 壳 → Core | ✅ 已实现（`max_tokens:1` 的真实往返，返回延迟与回显，用于验证"通道真的通"） |
 | `model/complete` | 壳 → Core | ✅ 已实现（一次性模型补全：流式文本走 `modelDelta` 事件，工具调用在 result 返回；供 VS Code `LanguageModelChatProvider` 等壳侧入口使用） |
-| `model/cancel` | 壳 → Core | ✅ 已实现（按 `completionId` 中止进行中的补全） |
+| `model/cancel` | 壳 → Core | ✅ 已实现（按 `completionId` 中止进行中的补全，也可用 `inline/edit` 传入的 `requestId`） |
+| `inline/edit` | 壳 → Core | ✅ 已实现（M3：选中代码改写，只返回 LF 替换文本；不建会话、不调工具、不碰文件系统；壳负责 diff 预览/确认/版本校验/EOL 与写入） |
 | `tool/invoke` | 壳 → Core | ✅ 已实现（独立只读工具调用：仅 `read_file`/`list_dir`/`search_files`/`find_symbol`/`file_outline`/`get_diagnostics`；`write_file`/`run_terminal` 返回 `unsupportedOp`） |
 | `index/build` | 壳 → Core | ✅ 建/重建索引，返回 `IndexStats & {reused: boolean}`，字段为 `{files,symbols,tokens,skippedLarge,truncatedFiles,truncatedGlob,builtAt,semantic,reused}`；`force=false` 时走 `ensureBuilt()`：先尝试恢复并校准缓存，已建好则直接复用（`reused:true`）。`semantic` 包含 `{enabled,configured,embedded,pending,provider?,model?,dimensions?,error?}`，分别表示当前有可调用 provider、用户显式配置过、已缓存向量数、待生成数及配置/运行错误。配置了 embeddingModel 时构建会尝试补算向量；未配置时只建 L1。`index/status` 仍未注册（进度走 `indexStatus` 事件） |
 | `editor/changed` | 壳 → Core（通知） | ✅ 已实现：`EditorChangedParams{path}`，仅相对工作区路径、最长 4096；Core 忽略绝对路径/盘符/`..` 越界，防抖由壳负责（两端 300ms），Core 收到后刷新该文件 L1 索引；无效/越界路径静默忽略 |
@@ -84,13 +85,13 @@ InitializeParams {
 ```ts
 InitializeResult {
   protocolVersion, coreVersion
-  capabilities: { streaming, checkpoint, mcpServer, semanticIndex?, codeIndex? }
+  capabilities: { streaming, checkpoint, mcpServer, semanticIndex?, codeIndex?, inlineEdit? }
   compatible: boolean
   message?: string   // compatible=false 时必须给出人话原因，UI 原样展示
 }
 ```
 
-当前 Core：`streaming=true`、`checkpoint` 跟随壳能力、`mcpServer=false`、`semanticIndex=true`（表示支持 L2，**不表示已配置 embedding**，未配置时不发请求）、`codeIndex=true`。`platform` 枚举固定 5 值：`win32-x64` `darwin-arm64` `darwin-x64` `linux-x64` `linux-arm64`。
+当前 Core：`streaming=true`、`checkpoint` 跟随壳能力、`mcpServer=false`、`semanticIndex=true`（表示支持 L2，**不表示已配置 embedding**，未配置时不发请求）、`codeIndex=true`、`inlineEdit=true`。`platform` 枚举固定 5 值：`win32-x64` `darwin-arm64` `darwin-x64` `linux-x64` `linux-arm64`。
 二进制产物名与它同名（见 `packages/core/scripts/pack.ts` 的 `TARGETS`）。
 
 ## 4. 会话
@@ -305,6 +306,35 @@ ModelCompleteResult { model, provider, text, toolCalls: Array<{id, name, argumen
 - 未 `initialize` 时调用返回 `invalidRequest`。
 - `args` 仍由 Core `ToolLayer` 按原工具 schema 校验，路径越界等错误以 `status:'denied'` 或
   `status:'failed'` 返回，不伪装成功。
+
+## 7.8 `inline/edit`（M3 内联指令）
+
+壳侧选中代码后的一次性改写；不走 Agent 会话、不注册工具、不触发 `request/editor`，因此 Core 不需要文件系统或持久化。
+
+| 方法 | 请求 | 响应 |
+|---|---|---|
+| `inline/edit` | `InlineEditParams` | `InlineEditResult` |
+| `model/cancel` | `{completionId}`（传 `inline/edit` 的 `requestId`） | `boolean` |
+
+```ts
+InlineEditParams {
+  path: string                 // 最长 1,000
+  instruction: string          // trim 后 1–2,000
+  documentText: string         // 壳当前缓冲区全文，最长 1,000,000 字符
+  selectionStart: number       // UTF-16 下标
+  selectionEnd: number         // selectionStart < selectionEnd <= documentText.length
+  languageId?: string          // 最长 100
+  model?: string               // 省略用当前默认模型
+  requestId?: string           // 最长 200，可用于 model/cancel
+}
+InlineEditResult { path, replacement, model, provider, finishReason, usage {input, output, cacheRead} }
+```
+
+- `replacement` 只含选中区的替换文本，统一 LF；壳必须按当前文档 EOL 转换后再用于预览/应用。
+- 选区上限 60,000 字符（超出返回 `invalidParams`）；提示词只带选区前后各至多 12,000 字符上下文。
+- Core 清洗一层 markdown 围栏、首尾空行并保留首行缩进；模型输出被截断（`finishReason=length`）或清洗后为空时明确报错，不返回可应用文本。
+- 不推 `modelDelta`/`toolCall` 事件，不建会话，不调用任何工具，也不读取/写入文件。
+- 失败：未初始化 `invalidRequest`；参数/选区/模型不可用 `invalidParams`；取消 `timeout`（文案「内联改写已取消」）；provider/截断/空输出 `internalError`。
 
 ## 8. 改协议的规则（硬约束）
 

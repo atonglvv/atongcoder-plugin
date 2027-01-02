@@ -47,6 +47,7 @@ vibecoding/
 | `src/index/vector-cache.ts` | 122 | L2 向量存档 `VectorArchive v1` 校验：provider/端点指纹/模型/维度、文件版本、数量上限与唯一性、Float32 小端 base64 |
 | `src/provider/anthropic.ts` | — | Anthropic 原生 Messages API 流式客户端（tool_use/tool_result 翻译、SSE 事件、错误映射） |
 | `src/provider/openai.ts` | — | OpenAI 兼容 `/chat/completions` 流式客户端 |
+| `src/inline-edit.ts` | — | M3 内联改写纯逻辑：提示词构造、选区前后上下文按行裁剪（选区上限 60k、两侧各 12k）、模型输出清洗（一层围栏、LF、空行、保留首行缩进） |
 | `src/compaction.ts` | — | 多轮历史压缩：按模型窗口把最老完整轮次压成摘要、保留最近完整轮次、不拆散工具配对；小上下文模型更早压缩并截短历史工具结果 |
 | `src/rpc.ts` | 227 | `Peer` 类：帧读写、id 分配、超时、反向调用 `call()`、错误信封 |
 | `src/editor-gateway.ts` | 155 | `EditorGateway`：把 `fsRead/fsWrite/fsList/fsSearch/fsGlob/diagnostics/runTerminal/checkpoint*/storageRead/storageWrite` 变成 `request/editor` 往返 |
@@ -69,12 +70,14 @@ vibecoding/
 
 | 文件 | 行数 | 干什么 |
 |---|---|---|
-| `src/extension.ts` | — | 激活入口：注册命令、`LanguageModelChatProvider`（`vendor: vibecoding`）、6 个只读 `LanguageModelTool`、文档编辑监听（300ms 防抖发 `editor/changed`） |
+| `src/extension.ts` | — | 激活入口：注册命令（含 `vibecoding.inlineEdit`：输入指令 → Core 改写 → `vscode.diff` 预览 → 明确确认后 `WorkspaceEdit` 应用）、`LanguageModelChatProvider`（`vendor: vibecoding`）、6 个只读 `LanguageModelTool`、文档编辑监听（300ms 防抖发 `editor/changed`） |
 | `src/coreClient.ts` | — | 起子进程、**幂等懒启动 `ensureStarted()`**、握手、请求/响应配对、**实现 `request/editor` 的 `fs/*` / `diagnostics/get` / `terminal/run` / `checkpoint/*` / `open/show`**、`fs/write` 乐观锁 |
 | `src/terminal.ts` | 330 | `terminal/run` 的纯逻辑（不 import vscode）：`buildSpawn`（posix / win32 `cmd /d /s /c`）、有界累积、超时 SIGTERM→2s→SIGKILL、交互式启发式 |
 | `src/fileOps.ts` | 349 | 列目录 / 检索 / `fs/glob` 的纯逻辑；自写遍历并应用 `.gitignore`、花括号 glob 与内置跳过目录（注入 `readDirectory`/`readFile` 以便纯 node 单测） |
 | `src/gitignore.ts` | 121 | 工作区 `.gitignore` 最小实现：根/嵌套规则、取反、目录规则、锚定、`**`/`*`/`?` |
 | `src/context.ts` | — | 上下文采集纯逻辑：活动编辑器选区 / 当前文件 / 诊断（error/warning ≤20 条；>200k 字符的巨文件不传） |
+| `src/inlineEdit.ts` | — | M3 内联改写的 VS Code 纯逻辑：请求构造/校验、按文档 EOL 规范化替换、选区替换、版本与文档关闭保护 |
+| `test/inlineEdit.test.mjs` | 5 | 内联改写纯逻辑断言（请求、拒绝非法选区、EOL、版本保护） |
 | `src/chatPanel.ts` | — | Webview 面板：渲染事件流与恢复历史、CSP、主题颜色变量；首次发消息尝试 `session/load` 记录/恢复 `workspaceState` 会话 id |
 | `src/lmChatProvider.ts` | — | VS Code 原生 Chat 的 `LanguageModelChatProvider`：列模型、消息/工具翻译、流式文本、回传工具调用；列模型/补全前懒启动 Core |
 | `src/lmTools.ts` | — | 6 个只读 `LanguageModelTool`：参数校验、`prepareInvocation`、经 Core `tool/invoke` 调用、懒启动 Core |
@@ -97,6 +100,9 @@ vibecoding/
 | `.../IdeCheckpointHost.kt` | — | 生产宿主：影子仓库放 IDE 系统目录，git 子进程读写，未保存缓冲区与回滚委托 `EditorGateway` |
 | `.../CheckpointRestoreAction.kt` | — | Tools/Project 菜单「回滚到某个版本…」入口 |
 | `.../PromptContext.kt` | — | 上下文采集：selectedTextEditor 选区 / 当前文件 / 诊断（最多 20 条，>200k 字符不传） |
+| `.../InlineEdit.kt` | — | 内联改写纯逻辑：请求构造/校验、按文档 EOL 规范化替换、选区替换、版本与文档身份保护 |
+| `.../InlineEditAction.kt` | — | 编辑器选区 / 右键 / Tools 菜单的 `Vibecoding.InlineEdit`：输入指令、后台调 Core、发送 `model/cancel`、模态预览确认后 `WriteCommandAction` 替换 |
+| `.../InlineEditDialogs.kt` | — | 内联改写模态预览框（`DialogWrapper`），显示指令与 diff 预览，只有确认「应用」才写入 |
 | `src/main/resources/META-INF/plugin.xml` | — | 插件 id `dev.vibecoding`、toolWindow 注册、只依赖 `com.intellij.modules.platform`（保证 Community 可用） |
 | `build.gradle.kts` | — | IntelliJ Platform Gradle Plugin **2.20.1**、`intellijIdea(platformVersion)`、JDK 21 |
 | `settings.gradle.kts` | — | 仅依赖仓库声明。**不要在这里声明 `intellij.platform.settings`**（会把插件塞进 classpath 且版本未知） |
@@ -112,6 +118,7 @@ vibecoding/
 | `package-jetbrains.mjs` | 按平台打 zip：确认 Core 二进制 → `gradle buildPlugin -PcorePlatform=<平台>`。Gradle 取 `$GRADLE_CMD` → PATH → `./gradlew` |
 | `check-kotlin.sh` | 用 IDEA 自带 jars 直接 `kotlinc` 编译 JetBrains 源码（`-Xskip-metadata-version-check`）。**Gradle 跑不动时的快速替代** |
 | `check-terminal.sh` | 只编译 `Terminal.kt` + `TerminalCheck.kt` 跑 19 项断言（不需要 IDEA jar，并入 `pnpm check:jb` / `pnpm check:terminal`） |
+| `check-inline-edit.sh` | 只编译 `InlineEdit.kt` + `InlineEditCheck.kt` 跑 5 项断言（不需要 IDEA jar，并入 `pnpm check:jb` / `pnpm check:inline-edit`） |
 | `check-checkpoints.sh` | 只编译 `CheckpointStore.kt` + `CheckpointCheck.kt` 跑 14 项真 git 断言（不需要 IDEA jar，并入 `pnpm check:jb`） |
 | `check-session-storage.sh` | 只编译 `SessionFiles.kt` + `SessionStorageCheck.kt` 跑 5 项工作区隔离/安全 key/原子写入断言（并入 `pnpm check:jb`） |
 | `golden.mjs` | 黄金任务集跑分器：真 Core 二进制 + 评测壳（真 fs / 真 spawn）+ 隐藏测试判分；`--mode replay`（假模型，CI）与 `--mode live`（真 provider，本地）。详见 `docs/as-built/golden-tasks.md` |
@@ -150,6 +157,7 @@ vibecoding/
 | 改 JetBrains 设置界面 | `VibecodingConfigurable.kt` | 密钥框永不回显已存值；留空 = 不修改 |
 | 校验 JetBrains provider 配置逻辑 | `pnpm check:jb`（`tools/ProviderConfigCheck.kt`） | 纯逻辑用 kotlinc 跑，不需要启 IDE |
 | 改 VS Code 面板 UI | `extensions/vscode/src/chatPanel.ts` | 别把 Agent 逻辑塞进壳 |
+| 改内联改写 | Core `src/inline-edit.ts` + `server.ts`；VS Code `src/inlineEdit.ts`/`extension.ts`；JetBrains `InlineEdit*.kt` | 核心约束：模型输出绝不自动应用；壳负责 diff 预览、显式确认、版本校验、EOL 转换与 undoable 写入 |
 | 改 IDEA 面板 | `ChatPanel.kt` | JCEF 里是 HTML 字符串 |
 | 实现 JetBrains 写入 | 必须走 PSI + `WriteCommandAction` | 直接落盘会毁 undo 栈 |
 | 加平台产物 | `packages/core/scripts/pack.ts` 的 `TARGETS` + 协议 `Platform` 枚举 + CI 矩阵 | 三处命名必须一致 |
