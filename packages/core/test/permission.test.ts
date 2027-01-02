@@ -143,7 +143,16 @@ describe('PermissionEngine：敏感目标', () => {
   )
 
   it('终端命令引用敏感路径时拒绝，不依赖审批', () => {
-    for (const command of ['cat .env', 'sed -n 1p config/.env.local', 'cat ~/.ssh/id_rsa', 'cat .env*']) {
+    for (const command of [
+      'cat .env',
+      'sed -n 1p config/.env.local',
+      'cat ~/.ssh/id_rsa',
+      'cat .env*',
+      'cat .e"n"v',
+      'cat .{env,env.local}',
+      'echo $(cat .env)',
+      'cat .*',
+    ]) {
       const v = engine('yolo').evaluate({
         tool: 'run_terminal',
         risk: 'execute',
@@ -180,6 +189,19 @@ describe('PermissionEngine：destructive 硬约束', () => {
     })
     expect(v.action).toBe('ask')
     if (v.action === 'ask') expect(v.forceAskReason).toContain('destructive')
+  })
+
+  it('终端命令在 yolo 下也要逐条问，批量放行不能覆盖', () => {
+    const e = engine('yolo')
+    e.approveForTurn('t1', 'run_terminal', 'execute')
+    const v = e.evaluate({
+      tool: 'run_terminal',
+      risk: 'execute',
+      args: { command: 'pnpm test' },
+      turnId: 't1',
+    })
+    expect(v.action).toBe('ask')
+    if (v.action === 'ask') expect(v.forceAskReason).toContain('终端命令')
   })
 
   it('批量放行也不能把 destructive 放过去', () => {

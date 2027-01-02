@@ -11,9 +11,14 @@
 //   - Windows 上走 cmd.exe，引号/管道/`^` 的转义由 cmd 自己再解析一遍，复杂命令可能被改写
 //   - UTF-8 按字节上限截断，截断点靠 StringDecoder 保证不切半个字符；非 UTF-8 输出会被替换字符污染
 
+import { isAbsolute, relative, resolve, sep } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 
-import type { TerminalResult } from '@vibecoding/protocol'
+import {
+  sanitizeTerminalEnvironment,
+  terminalCommandSensitiveReason,
+  type TerminalResult,
+} from '@vibecoding/protocol'
 
 /** 一条命令被翻译成"可执行文件 + 参数"，纯数据，便于单测直接断言形态 */
 export interface SpawnSpec {
@@ -119,7 +124,7 @@ export interface TerminalProcess {
 /** 壳注入的进程/时钟能力（VS Code 实现见 coreClient.ts 的 terminalRun） */
 export interface TerminalHost {
   platform: NodeJS.Platform | string
-  spawn(spec: SpawnSpec, options: { cwd: string }): TerminalProcess
+  spawn(spec: SpawnSpec, options: { cwd: string; env: Record<string, string> }): TerminalProcess
   /** 超时/宽限用的定时器；默认用真实 setTimeout */
   setTimeout?(cb: () => void, ms: number): unknown
   clearTimeout?(handle: unknown): void
@@ -211,6 +216,43 @@ export function looksLikePrompt(output: string): boolean {
 }
 
 /**
+ * 把 cwd 收口到工作区根内，并解析符号链接后再做一次边界检查。
+ *
+ * 为什么不能只做字符串归一：根目录里一个指向 `/` 或 home 的软链接，词法上仍在工作区里，
+ * 但子进程实际会在外部目录执行。realpath 由壳注入（VS Code 用 node:fs 的 realpathSync），
+ * 保持本文件不碰 fs、可单测。检查与实际 spawn 之间仍有 TOCTOU 窗口，这不是内核级隔离。
+ */
+export function resolveTerminalCwd(
+  root: string,
+  requested: string,
+  realpath: (path: string) => string,
+): string {
+  if (requested.startsWith('file:')) {
+    throw new Error(`terminal/run: cwd 必须是路径而不是 URI：${requested}`)
+  }
+  const lexicalRoot = resolve(root)
+  const abs = requested === '' || requested === '.' ? lexicalRoot : resolve(lexicalRoot, requested)
+  const lexicalRel = relative(lexicalRoot, abs)
+  if (lexicalRel === '..' || lexicalRel.startsWith(`..${sep}`) || isAbsolute(lexicalRel)) {
+    throw new Error(`terminal/run: cwd 越出工作区，已拒绝执行：${requested}`)
+  }
+
+  let canonicalRoot: string
+  let canonical: string
+  try {
+    canonicalRoot = realpath(lexicalRoot)
+    canonical = realpath(abs)
+  } catch {
+    throw new Error(`terminal/run: cwd 不存在或不可访问：${requested}`)
+  }
+  const canonicalRel = relative(canonicalRoot, canonical)
+  if (canonicalRel === '..' || canonicalRel.startsWith(`..${sep}`) || isAbsolute(canonicalRel)) {
+    throw new Error(`terminal/run: cwd 经符号链接越出工作区，已拒绝执行：${requested}`)
+  }
+  return canonical
+}
+
+/**
  * 跑一条命令。
  *
  * 诚实性约定：
@@ -227,6 +269,11 @@ export async function runTerminal(
 ): Promise<TerminalResult> {
   const command = request.command ?? ''
   if (command.trim() === '') throw new Error('terminal/run: 命令为空')
+  // Core 已经拦过；壳侧再拦一次，防止有人绕开 Core 直接发 terminal/run
+  const sensitiveReason = terminalCommandSensitiveReason(command)
+  if (sensitiveReason !== undefined) {
+    throw new Error(`terminal/run: 命令直接引用敏感路径（${sensitiveReason}），已拒绝执行`)
+  }
 
   const timeoutMs = withMin(request.timeoutMs ?? 120_000, 1)
   const maxOutputBytes = withMin(request.maxOutputBytes ?? 65_536, 1)
@@ -241,7 +288,10 @@ export async function runTerminal(
   const stdout = new BoundedSink(limit)
   const stderr = new BoundedSink(limit)
 
-  const spec = buildSpawn(command, host.platform, host.env ?? {})
+  // 凭据类环境变量不交给子进程：`env` / `printenv` 也不能把 IDE 进程里的 key 打出来。
+  // 注意这只清理环境变量，不能阻止命令读取磁盘上的凭据文件（终端不是沙箱）。
+  const env = sanitizeTerminalEnvironment(host.env ?? {})
+  const spec = buildSpawn(command, host.platform, env)
 
   return await new Promise<TerminalResult>((resolve) => {
     let settled = false
@@ -275,7 +325,7 @@ export async function runTerminal(
 
     let child: TerminalProcess
     try {
-      child = host.spawn(spec, { cwd: request.cwd })
+      child = host.spawn(spec, { cwd: request.cwd, env })
     } catch (err) {
       // spawn 失败（cwd 不存在/没权限）必须是明确的失败，不能伪装成空输出成功。
       // 这里不能先 resolve 再 throw：Promise 一旦 resolve，后面的 throw 会被静默吞掉

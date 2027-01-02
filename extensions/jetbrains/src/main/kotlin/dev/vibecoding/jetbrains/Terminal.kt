@@ -39,8 +39,8 @@ object Terminal {
      * 因为工作目录会影响命令能读写哪里（`cd ..` 再 `rm -rf` 就是越界操作），
      * 文件读写那边可以靠 IDE 的 undo 兜底，进程没有 undo。
      *
-     * 局限：只做字符串前缀比较（Windows 下大小写不敏感），
-     * 不解析符号链接跳转（canonicalFile 会尽量解析，但符号链接后续被替换仍可能绕过）。
+     * 局限：两侧都 canonicalFile 解析软链后再比较，因此软链指向外部会被拒绝；
+     * 但检查与 ProcessBuilder.start 之间仍存在 TOCTOU 窗口，这不是内核级隔离。
      */
     fun resolveCwd(workspaceRoot: File, cwd: String): File {
         val root = try {

@@ -688,6 +688,25 @@ describe('run_terminal：跑命令必须过审批，结果如实转述', () => {
     expect(out.result).toMatchObject({ command: 'pnpm test', cwd: '/repo', exitCode: 0, ok: true })
   })
 
+  it('yolo 模式也逐条请求审批；用户拒绝时命令一条 IPC 都不发', async () => {
+    const { tools, shell, requests } = writeLayer({}, 'yolo', (req) => ({
+      requestId: req.requestId,
+      decision: 'deny',
+      reason: '测试拒绝',
+    }))
+    const out = await tools.invoke({
+      tool: 'run_terminal',
+      args: { command: 'pnpm test' },
+      turnId: 't1',
+      callId: 'c1',
+    })
+
+    expect(out.status).toBe('denied')
+    expect(requests).toHaveLength(1)
+    expect(requests[0].forceAskReason).toContain('终端命令')
+    expect(shell.calls).toHaveLength(0)
+  })
+
   it('命令命中黑名单（rm -rf /）直接拒绝，且一条 IPC 都不发', async () => {
     const { tools, shell, requests } = writeLayer({}, 'act', approve)
     const out = await tools.invoke({

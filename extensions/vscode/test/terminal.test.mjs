@@ -9,11 +9,13 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 // 扩展是 CJS 产物（VS Code 扩展宿主要求），测试用 createRequire 加载
-const { buildSpawn, runTerminal, looksInteractiveCommand, looksLikePrompt } = createRequire(
-  import.meta.url,
-)('../out/terminal.cjs')
+const { buildSpawn, runTerminal, resolveTerminalCwd, looksInteractiveCommand, looksLikePrompt } =
+  createRequire(import.meta.url)('../out/terminal.cjs')
 
 /** 假进程：只实现 TerminalProcess 那三个方法，测试自己决定什么时候推数据/退出 */
 function fakeProcess() {
@@ -325,4 +327,57 @@ test('默认值：timeoutMs 默认 120s、maxOutputBytes 默认 64KiB；不传�
   const result = await promise
   assert.equal(result.exitCode, 0)
   assert.equal(result.stdout, 'ok')
+})
+
+
+test('runTerminal：命令里的敏感路径变体由壳侧再拦一次，且不 spawn', async () => {
+  const { host, state } = fakeHost()
+  await assert.rejects(
+    () => runTerminal(host, { command: 'cat .e"n"v', cwd: '/w' }),
+    /敏感路径/,
+  )
+  assert.equal(state.spawned.length, 0)
+})
+
+test('runTerminal：子进程环境去掉凭据变量，普通变量保留', async () => {
+  const { host, state } = fakeHost({
+    env: {
+      PATH: '/usr/bin',
+      HOME: '/home/u',
+      DEEPSEEK_API_KEY: 'should-not-leak',
+      GITHUB_TOKEN: 'should-not-leak',
+      SSH_AUTH_SOCK: '/tmp/agent.sock',
+    },
+  })
+  const pending = runTerminal(host, { command: 'env', cwd: '/w' })
+  state.proc.exit(0)
+  await pending
+  assert.deepEqual(state.spawned[0].spawnOptions.env, {
+    PATH: '/usr/bin',
+    HOME: '/home/u',
+  })
+})
+
+test('resolveTerminalCwd：词法越界、软链越界、不存在目录都拒绝', () => {
+  const base = mkdtempSync(join(tmpdir(), 'vc-terminal-cwd-'))
+  try {
+    const root = join(base, 'repo')
+    const outside = join(base, 'outside')
+    mkdirSync(join(root, 'sub'), { recursive: true })
+    mkdirSync(outside, { recursive: true })
+    symlinkSync(outside, join(root, 'escape'))
+    symlinkSync(join(root, 'sub'), join(root, 'inside-link'))
+
+    assert.equal(resolveTerminalCwd(root, '', realpathSync), realpathSync(root))
+    assert.equal(resolveTerminalCwd(root, 'sub', realpathSync), realpathSync(join(root, 'sub')))
+    assert.equal(
+      resolveTerminalCwd(root, 'inside-link', realpathSync),
+      realpathSync(join(root, 'sub')),
+    )
+    assert.throws(() => resolveTerminalCwd(root, '../outside', realpathSync), /越出工作区/)
+    assert.throws(() => resolveTerminalCwd(root, 'escape', realpathSync), /符号链接越出工作区/)
+    assert.throws(() => resolveTerminalCwd(root, 'missing', realpathSync), /不存在或不可访问/)
+  } finally {
+    rmSync(base, { recursive: true, force: true })
+  }
 })

@@ -39,6 +39,8 @@ trap 'rm -rf "$OUT"' EXIT
 # Terminal 不依赖 IDE API，只需要 Kotlin 标准库
 "$KOTLINC" \
   -d "$OUT" \
+  "$ROOT"/extensions/jetbrains/src/main/kotlin/dev/vibecoding/jetbrains/SensitivePaths.kt \
+  "$ROOT"/extensions/jetbrains/src/main/kotlin/dev/vibecoding/jetbrains/TerminalSafety.kt \
   "$ROOT"/extensions/jetbrains/src/main/kotlin/dev/vibecoding/jetbrains/Terminal.kt \
   "$ROOT"/extensions/jetbrains/tools/TerminalCheck.kt
 

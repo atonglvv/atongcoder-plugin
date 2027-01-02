@@ -5,7 +5,7 @@
 
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync } from 'node:fs'
+import { existsSync, realpathSync } from 'node:fs'
 import { mkdir, readFile, realpath, rename, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 
@@ -50,7 +50,7 @@ import * as vscode from 'vscode'
 import { CheckpointStore, type CheckpointHost } from './checkpoints.js'
 import { getDiagnostics, type DiagnosticsHost, type RawDiagnostic } from './diagnostics.js'
 import { globFiles, listDirectory, searchFiles, type FileOpsHost } from './fileOps.js'
-import { runTerminal, type TerminalHost } from './terminal.js'
+import { resolveTerminalCwd, runTerminal, type TerminalHost } from './terminal.js'
 
 export type Platform =
   | 'win32-x64'
@@ -919,7 +919,8 @@ export class CoreClient {
           // stdin 一律 ignore：Agent 的命令不能挂在等输入上（没有 TTY 也没人替它敲回车）
           stdio: ['ignore', 'pipe', 'pipe'],
           windowsHide: true,
-          env: process.env,
+          // runTerminal 已清洗掉凭据类环境变量，这里必须用它给的那份，不能回退 process.env
+          env: options.env,
         })
         return {
           onStdout: (cb) => child.stdout?.on('data', (chunk: Buffer) => cb(chunk)),
@@ -948,26 +949,13 @@ export class CoreClient {
   }
 
   /**
-   * 把 `terminal/run` 的 cwd 收口到工作区根内。
+   * 把 `terminal/run` 的 cwd 收口到工作区根内（含符号链接解析）。
    *
-   * 为什么必须拦：终端不受 `write_file` 那套审批与路径约束保护，命令一旦在工作区外执行，
-   * Agent 就能改到用户别处的文件（甚至整个 home），审批弹窗也提示不到。
-   * 规则：相对路径按工作区根解析；绝对路径必须在根内；`..` 解析后越界一律抛错。
-   * 已知局限：只做字符串级归一，**不解析符号链接**——根目录里指向外部的软链仍可绕过。
+   * 为什么必须拦：终端一旦在工作区外执行，Agent 就能改到用户别处的文件，审批弹窗也提示不到。
+   * 规则：相对路径按工作区根解析；词法越界与 realpath 越界都拒绝；cwd 必须真实存在。
    */
   private resolveCwd(raw: string): string {
-    const root = resolve(this.workspaceRoot())
-    const requested = raw ?? ''
-    if (requested.startsWith('file:')) {
-      throw new Error(`terminal/run: cwd 必须是路径而不是 URI：${requested}`)
-    }
-    const abs = requested === '' || requested === '.' ? root : resolve(root, requested)
-    const rel = relative(root, abs)
-    const escapes = rel.startsWith('..') || isAbsolute(rel)
-    if (escapes) {
-      throw new Error(`terminal/run: cwd 越出工作区，已拒绝执行：${requested}`)
-    }
-    return abs
+    return resolveTerminalCwd(this.workspaceRoot(), raw ?? '', realpathSync)
   }
 
   private async openShow(path: string, line?: number): Promise<{ ok: true }> {

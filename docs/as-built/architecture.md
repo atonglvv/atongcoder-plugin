@@ -64,7 +64,10 @@ Core 里**没有 fs、没有 child_process**（`plain:check` 强制）。它要�
 敏感路径策略（`packages/protocol/src/sensitive-paths.ts`）是这套语义操作之上的统一硬闸门：Core 权限预检、
 编辑器网关、上下文/索引、MCP server、双端壳的 `request/editor` 实现与回滚点都使用同一组规则；
 壳在检查词法路径之外还解析 realpath/最近父目录（VS Code）或 canonical path（JetBrains），防止符号链接绕过。
-该规则不依赖审批或 `yolo` 模式；终端只做直接 token 的尽力扫描，不是 shell 沙箱。
+该规则不依赖审批或 `yolo` 模式。终端在此之上另有三道壳/Core 防线：每子进程只拿清洗掉凭据名后的环境变量；
+`cwd` 经 realpath/规范路径检查拒绝软链接逃逸；命令先过静态敏感路径扫描，且 `run_terminal` 每条都必须人工确认
+（`yolo` 与本轮批量放行不能跳过）。终端仍不是 shell 沙箱，不能阻止变量拼接、脚本/外部程序读取磁盘凭据，
+输出只截断不脱敏。
 
 ## 4. 能力协商：说不到的不许假装做到
 

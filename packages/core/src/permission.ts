@@ -10,7 +10,13 @@
 //   ② 路径必须落在工作区根内，且词法解析后再比较（`a/../../etc/passwd` 不给过）
 //   ③ 拒绝要给出可展示的理由，不能只是 false
 
-import { mustAlwaysAsk, sensitivePathReason, type Risk, type ToolName } from '@vibecoding/protocol'
+import {
+  mustAlwaysAsk,
+  sensitivePathReason,
+  terminalCommandSensitiveReason,
+  type Risk,
+  type ToolName,
+} from '@vibecoding/protocol'
 
 /** 执行模式：计划先行 / 逐步确认 / 全自动（ADR-0003） */
 export type PermissionMode = 'plan' | 'act' | 'yolo'
@@ -43,19 +49,6 @@ const ASK_PATTERNS: ReadonlyArray<readonly [string, RegExp]> = [
   ['ci-workflow', /(^|\/)\.github\/workflows\//],
   ['lockfile', /(^|\/)(pnpm-lock\.yaml|package-lock\.json|yarn\.lock|Cargo\.lock)$/],
 ]
-
-/** 终端命令里是否直接提到敏感路径；这是尽力而为的防线，不是 shell 沙箱。 */
-function commandMentionsSensitivePath(command: string): boolean {
-  if (/(^|[\s"'=])(?:\.env\*|\.ssh\*|\.aws\*)/i.test(command)) return true
-  const tokens = command.split(/[\s"'`=|&;<>()[\]{},]+/).filter(Boolean)
-  for (const token of tokens) {
-    if (sensitivePathReason(token) !== undefined) return true
-    // 去掉参数尾部标点，避免 `cat .env;` / `cat .env)` 这类写法漏网
-    const clean = token.replace(/[.,:;!?]+$/, '')
-    if (clean !== token && sensitivePathReason(clean) !== undefined) return true
-  }
-  return false
-}
 
 /** 终端命令黑名单：命中直接拒绝，不给"改一改再试"的机会 */
 const DENY_COMMANDS: ReadonlyArray<readonly [string, RegExp]> = [
@@ -159,7 +152,8 @@ export class PermissionEngine {
 
   /** 用户在审批 UI 里选了"本轮同类操作都放行" */
   approveForTurn(turnId: string, tool: ToolName, risk: Risk): void {
-    if (mustAlwaysAsk(risk)) return // 硬编码不可放行项，批量放行也不能覆盖
+    // 硬编码不可放行项与终端命令都不能批量放行：终端是任意代码执行入口，必须逐条确认
+    if (mustAlwaysAsk(risk) || tool === 'run_terminal') return
     if (this.turnId !== turnId) {
       this.turnId = turnId
       this.turnApprovals.clear()
@@ -258,11 +252,12 @@ export class PermissionEngine {
       if (hits.length > 0) {
         return { action: 'deny', ruleHits: hits, reason: `命令命中黑名单：${hits.join(', ')}` }
       }
-      if (commandMentionsSensitivePath(args.command)) {
+      const sensitiveReason = terminalCommandSensitiveReason(args.command)
+      if (sensitiveReason !== undefined) {
         return {
           action: 'deny',
           ruleHits: ['command:sensitive-path'],
-          reason: '命令直接引用了敏感路径，已拒绝执行（敏感路径不参与读取/检索/索引）',
+          reason: `命令直接引用了敏感路径（${sensitiveReason}），已拒绝执行（敏感路径不参与读取/检索/索引）`,
         }
       }
     }
@@ -295,6 +290,15 @@ export class PermissionEngine {
     // ⑥ plan 模式只读：说得再好听也先别落盘
     if (this.mode === 'plan' && risk !== 'read') {
       return { action: 'deny', ruleHits: ['plan-mode'], reason: 'plan 模式不执行写/执行类操作' }
+    }
+
+    // ⑥' 终端命令逐条确认：静态扫描只是第一层，不能因为 yolo / 本轮批量放行就跳过人工确认
+    if (tool === 'run_terminal' && risk === 'execute') {
+      return {
+        action: 'ask',
+        ruleHits: ['terminal:per-command'],
+        forceAskReason: '终端命令可能读写任意文件或泄露环境信息，每次都必须人工确认（不受执行模式与本轮批量放行影响）',
+      }
     }
 
     // ⑦ 本轮已批量放行

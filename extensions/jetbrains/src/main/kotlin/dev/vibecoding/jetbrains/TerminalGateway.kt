@@ -21,7 +21,8 @@ import java.util.concurrent.TimeUnit
  *     解码出替换符；此时 `truncated=true`，展示级截断由 Core 做。
  *   - 被我们杀掉（超时）时 `exitCode=null`；若被外部信号杀死且不是超时路径，
  *     JDK 的 `exitValue()` 会给出 128+signal，这里原样透传、不作区分。
- *   - 不设置额外环境变量（继承 IDE 进程环境），也不指定字符集（按 UTF-8 解码）。
+ *   - 子进程环境会清空并只放入清洗后的变量（去掉 token/secret/password 等凭据名），
+ *     仍不指定字符集（按 UTF-8 解码）。这只防环境变量泄露，不能阻止命令读取磁盘上的凭据文件。
  */
 class TerminalGateway(
     private val editor: EditorGateway,
@@ -37,6 +38,10 @@ class TerminalGateway(
         require(timeoutMs in 1..600_000) { "timeoutMs 超出范围 1..600000：$timeoutMs" }
         require(maxOutputBytes in 1..1_048_576) { "maxOutputBytes 超出范围 1..1048576：$maxOutputBytes" }
 
+        // Core 已经拦过；壳侧再拦一次，防止绕开 Core 直接调用 gateway
+        TerminalSafety.commandSensitiveReason(command)?.let { reason ->
+            throw IllegalArgumentException("terminal/run 命令直接引用敏感路径（$reason），已拒绝执行")
+        }
         val family = currentFamily()
         val argv = Terminal.buildCommand(command, family)
         val dir = Terminal.resolveCwd(editor.workspaceRoot(), cwd)
@@ -48,6 +53,11 @@ class TerminalGateway(
             .directory(dir)
             .redirectErrorStream(false)
             .redirectInput(ProcessBuilder.Redirect.PIPE)
+
+        // 清空继承环境再放清洗后的变量：`env`/`printenv` 不能把 IDE 里的 API key 原样打出。
+        val safeEnv = TerminalSafety.sanitizeEnvironment(System.getenv())
+        builder.environment().clear()
+        builder.environment().putAll(safeEnv)
 
         val proc = try {
             builder.start()

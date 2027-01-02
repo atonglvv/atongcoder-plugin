@@ -204,6 +204,71 @@ fun main() {
         }
     }
 
+    check("终端安全：敏感路径变体被识别") {
+        val rejected = listOf(
+            "cat .env",
+            "cat config/.env.local",
+            "cat ~/.ssh/id_rsa",
+            "cat .env*",
+            "cat .*",
+            "cat .e\"n\"v",
+            "cat .e'n'v",
+            "cat .en\\v",
+            "cat .{env,env.local}",
+            "cat id_*",
+            "echo \$(cat .env)",
+            "python -c \"open('.env').read()\"",
+            "FOO=.env true",
+            "cat --file=.env",
+            "type .env",
+            "Get-Content \".env\"",
+        )
+        for (command in rejected) {
+            assertTrue(TerminalSafety.commandSensitiveReason(command) != null, "应命中：$command")
+        }
+    }
+
+    check("终端安全：普通命令不被误杀") {
+        val allowed = listOf(
+            "git status",
+            "pnpm test",
+            "cat .editorconfig",
+            "ls .github",
+            "cat README.md",
+            "grep -r foo src",
+            "echo environment.txt",
+        )
+        for (command in allowed) {
+            assertEquals(null, TerminalSafety.commandSensitiveReason(command), "不应命中：$command")
+        }
+    }
+
+    check("终端安全：凭据环境变量名被识别，普通变量保留") {
+        val sensitive = listOf(
+            "DEEPSEEK_API_KEY", "OPENAI_API_KEY", "AWS_SECRET_ACCESS_KEY", "AWS_ACCESS_KEY_ID",
+            "AWS_SESSION_TOKEN", "GITHUB_TOKEN", "NPM_TOKEN", "DATABASE_URL", "SSH_AUTH_SOCK",
+            "MY_SECRET", "SOME_PASSWORD", "TLS_KEY",
+        )
+        for (name in sensitive) {
+            assertTrue(TerminalSafety.isSensitiveEnvironmentVariable(name), "应清洗：$name")
+        }
+        val ordinary = listOf("PATH", "HOME", "LANG", "CI", "GIT_AUTHOR_NAME", "TERM", "SystemRoot")
+        for (name in ordinary) {
+            assertTrue(!TerminalSafety.isSensitiveEnvironmentVariable(name), "应保留：$name")
+        }
+    }
+
+    check("终端安全：sanitizeEnvironment 去掉凭据与 null，保留普通变量") {
+        val env = linkedMapOf<String, String?>(
+            "PATH" to "/usr/bin",
+            "HOME" to "/home/u",
+            "DEEPSEEK_API_KEY" to "secret",
+            "GITHUB_TOKEN" to "secret",
+            "UNSET" to null,
+        )
+        assertEquals(linkedMapOf("PATH" to "/usr/bin", "HOME" to "/home/u"), TerminalSafety.sanitizeEnvironment(env), "清洗后的环境")
+    }
+
     check("Outcome：exitCode 为 null 时线上形态是 null，不是 0") {
         val killed = Terminal.Outcome(
             exitCode = null,

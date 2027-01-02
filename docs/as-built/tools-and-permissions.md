@@ -65,18 +65,21 @@ JetBrains 侧现在也有写能力了：`request/permission` 弹原生审批框�
 | ① | 路径逃逸工作区根（`..`、绝对路径越界、`/repo-evil` 这类前缀陷阱） | **deny** `path-escape` |
 | ①′ | 敏感路径：`.env*`、私钥、凭据目录、`.git`/`.ssh` 等（见 §3.1） | **deny** `sensitive:*`（yolo 与审批都不能放行） |
 | ①″ | `paths` 数组中任一诊断路径逃出工作区 | **deny** `path-escape` |
-| ①‴ | 终端 `cwd` 逃出工作区根（含相对与绝对写法） | **deny** `cwd-escape` |
-| ② | 终端命令命中黑名单（`rm -rf /`、`git reset --hard`、`curl … \| sh` …），或直接引用敏感路径 token | **deny** `command:*` / `command:sensitive-path` |
+| ①‴ | 终端 `cwd` 逃出工作区根（含相对/绝对写法、符号链接逃逸、目录不存在） | **deny** `cwd-escape` |
+| ② | 终端命令命中黑名单（`rm -rf /`、`git reset --hard`、`curl … \| sh` …），或静态扫描直接引用敏感路径（含引号/转义/大括号/隐藏 glob 变体） | **deny** `command:*` / `command:sensitive-path` |
 | ③ | 写入 `.git/` 内任何位置 | **deny** `write:git-internals`（敏感路径规则已更早拦截） |
 | ④ | `destructive` | **ask**（`forceAskReason`，mode 不参与判断） |
 | ⑤ | 仍需询问的目标：`.github/workflows/*`、lockfile | **ask**（yolo 也要问） |
 | ⑥ | `plan` 模式下非只读操作 | **deny** `plan-mode` |
-| ⑦ | 本轮已"同类放行"（`approveTurn`，键为 `tool:risk`） | **allow** |
+| ⑥′ | `run_terminal`（risk `execute`）：即使 `yolo` 或本轮已放行，也逐条询问 | **ask**（`forceAskReason`） |
+| ⑦ | 本轮已"同类放行"（`approveTurn`，键为 `tool:risk`；终端不参与） | **allow** |
 | ⑧ | 只读 / `yolo` 下非 destructive | **allow**；其余 **ask** |
 
 两条不可绕过的性质：
 
 - `destructive` 的询问**不受 `approveTurn` 影响**（`approveForTurn` 里直接 return）
+- 终端 `execute` 的询问**不受 `yolo` 与 `approveTurn` 影响**：终端能读写任意文件，
+  批一次只能用于这一条命令；没有审批通道时拒绝执行
 - 换轮**立即**清空上一轮的批量放行——`evaluate` 里比较 `turnId`，而不是等到下次放行才清。
   这个 bug 是测试先抓到的：旧的实现里上一轮的放行会悄悄延续到下一轮
 
@@ -95,7 +98,8 @@ JetBrains 侧现在也有写能力了：`request/permission` 弹原生审批框�
 覆盖范围：
 
 - Core 权限引擎：`args.path`、`args.cwd`、`args.paths` 统一判 `deny`；`ToolLayer` 在生成写入 diff **之前**
-  先做权限预检，因此拒绝时不会先 `fs/stat`/`fs/read` 敏感文件；终端命令里的敏感路径 token 做尽力扫描并拒绝
+  先做权限预检，因此拒绝时不会先 `fs/stat`/`fs/read` 敏感文件；终端命令用共享的静态扫描器识别直接敏感路径
+  （引号/转义/相邻引号拼接、`=` 右侧、简单大括号展开、隐藏 glob、`id_*`），命中即拒绝
 - Core 编辑器网关：`stat/read/write/list/glob/search` 输入与 `diagnostics` 路径拒绝；列表/检索结果再过滤
 - Core 上下文：活动文件/选区、`@` 引用与 `@folder` 不采集敏感路径；索引：发现阶段过滤、单文件读写拒绝、
   旧缓存/存档中的敏感条目在刷新/恢复时清除且不读内容
@@ -107,10 +111,12 @@ JetBrains 侧现在也有写能力了：`request/permission` 弹原生审批框�
 - 回滚点：两端快照都带敏感 glob exclude，未保存缓冲区与旧快照回滚路径再按规则过滤，
   防止 `git add -A` 把未忽略的 `.env`/私钥复制进 globalStorage，或旧快照把敏感文件写回
 
-**边界必须说清**：终端不是沙箱，只能识别命令行里直接出现的敏感路径 token；脚本、变量展开、别名或
-外部程序间接读取敏感文件不会被这套规则拦住。路径规则是保守黑名单，不是内容扫描器，也不覆盖任意自定义
-凭据目录；`.env.example` 也会被一并拒绝。用户在 IDE 里手动打开/编辑这些文件不受限制——限制的是
-Agent/MCP 的访问面。
+**终端加固边界必须说清**：终端仍不是沙箱。静态扫描能拦住直接引用与常见字面变体，但不支持变量拼接、
+base64/编码、别名、shell 函数、脚本或外部程序间接读取；子进程环境会按变量名去掉 token/secret/password
+等凭据变量（不检查值，也不能阻止命令读取磁盘上的凭据文件）；输出只做有界/展示截断，不做内容脱敏；
+`cwd` 在词法检查后解析 realpath/规范路径，拒绝软链接逃逸和不存在目录，但检查与启动之间仍有 TOCTOU 窗口。
+路径规则是保守黑名单，不是内容扫描器，也不覆盖任意自定义凭据目录；`.env.example` 也会被一并拒绝。
+用户在 IDE 里手动打开/编辑这些文件不受限制——限制的是 Agent/MCP 的访问面。
 
 ## 4. 失败关闭（fail closed）
 
@@ -322,18 +328,22 @@ Agent 要能自己跑测试/构建/类型检查，否则"我改完了"永远只�
 
 **契约**：`run_terminal{command, cwd?, timeoutMs?, maxOutputBytes?}`，risk `execute`。
 Core 只发 `terminal/run`，进程起在壳那边（Core 不许 `child_process`，`pnpm plain:check` 拦着）。
-`cwd` 默认工作区根，越界（相对或绝对）在**权限引擎**里就 deny `cwd-escape`，一条 IPC 都不发。
+`cwd` 默认工作区根；词法越界在**权限引擎**里就 deny `cwd-escape`，一条 IPC 都不发；
+壳侧还会解析 realpath/规范路径，软链接逃逸或目录不存在同样拒绝。
 
-**审批**：`execute` 在 `act` 模式下是问人的（`yolo` 才自动放行），批一次只给一次
-（`approveTurn` 可本轮同类放行）。`plan` 模式直接 deny。命中命令黑名单（`rm -rf /`、
-`git reset --hard`、`curl | sh` …）是直接**拒绝**而不是询问——这类没有"再想想"的正当场景。
-没有审批通道时失败关闭。
+**审批**：`run_terminal` 在任何模式下都逐条询问（`yolo` 与本轮批量放行都不能跳过），
+批一次只给这一条命令。`plan` 模式直接 deny。命中命令黑名单（`rm -rf /`、
+`git reset --hard`、`curl | sh` …）或静态扫描到敏感路径是直接**拒绝**而不是询问——这类没有
+"再想想"的正当场景。没有审批通道时失败关闭。
 
 **两个壳的进程管理**（各自一套，纯逻辑都拆出来单测）：
 
 | | VS Code（`src/terminal.ts`） | JetBrains（`Terminal.kt` + `TerminalGateway.kt`） |
 |---|---|---|
 | shell | posix `/bin/sh -c`；win32 `ComSpec`/`cmd.exe /d /s /c` | 同左 |
+| 环境变量 | 清洗掉凭据类变量后再交给子进程 | 清空继承环境后放入同一套清洗结果 |
+| `cwd` | 词法 + realpath 边界检查，拒绝软链逃逸/不存在目录 | canonical path 边界检查，拒绝软链逃逸/不存在目录 |
+| 命令预检 | Core 权限引擎 + 壳侧 `runTerminal` 各做一次静态敏感路径扫描 | Core 权限引擎 + `TerminalGateway` 各做一次 |
 | stdin | `ignore`（没有 TTY，也不许挂等输入） | `PIPE` 后立刻 close |
 | 读流 | `stdout`/`stderr` 分流，`close` 才收尾（尾行不丢） | 分流，各一个 daemon 线程（避免管道写满死锁） |
 | 有界累积 | 每流上限 `maxOutputBytes*4`，超出停累积并 `truncated=true` | 同左（`BoundedSink`） |
@@ -361,7 +371,9 @@ Core 只发 `terminal/run`，进程起在壳那边（Core 不许 `child_process`
 - JetBrains 输出按 UTF-8 解码，Windows 的 GBK 控制台输出会乱码；
   截断尾部可能落在多字节序列中间（此时 `truncated=true`，展示级截断在 Core 再做一次）
 - Windows 的 `cmd` 转义只在单测里覆盖了形态，没在 Windows 真跑
-- `cwd` 越界只做字符串/规范路径前缀检查（JetBrains 会解析已存在符号链接），不考虑运行期被替换的竞态
+- `cwd` 边界检查后到进程启动之间仍有 TOCTOU 窗口（软链接可在期间被替换），不是内核级隔离
+- 静态命令扫描不支持变量拼接、编码、别名、shell 函数或外部程序间接读取；环境变量清洗只看名字；
+  输出只截断不脱敏；终端仍不是沙箱
 
 ## 4.4 审批往返的超时
 

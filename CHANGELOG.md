@@ -7,6 +7,17 @@
 
 ## [Unreleased]
 
+### 新增（终端安全加固）
+
+- 新增 `packages/protocol/src/terminal-safety.ts`：统一敏感环境变量名策略、终端环境变量清洗、以及终端命令的静态敏感路径扫描（支持引号/转义/相邻引号拼接、`=` 赋值右侧、简单大括号展开、隐藏文件 glob、`id_*` 模式）；48 项 protocol 单测
+- Core 权限引擎改用共享扫描器，终端命令直接引用敏感路径时仍硬拒绝（yolo 与审批不能放行）；`run_terminal`（risk `execute`）在任何模式下都必须逐次人工确认，且不受本轮批量放行影响，`plan` 模式仍直接拒绝
+- VS Code 壳 `runTerminal` 清洗子进程环境（去掉 token/secret/password/私钥/数据库 URL/SSH agent 等凭据类变量），子进程只拿到清洗后的环境；`resolveTerminalCwd` 同时做词法越界与 realpath 边界检查（拒绝软链接逃逸与不存在目录）；壳侧对敏感路径命令再做一次拦截
+- JetBrains 壳新增 `TerminalSafety.kt` 镜像同一组环境变量与命令扫描规则；`TerminalGateway` 清空继承环境后只放清洗后的变量，启动前再拦一次敏感路径命令；`Terminal.resolveCwd` 注释与 canonical 边界口径同步
+- 测试：protocol 48 项终端安全单测；Core 新增 yolo 下终端仍逐条审批、拒绝时不 spawn 的断言；VS Code 新增壳侧拦截、环境清洗、cwd 软链越界/合法路径 3 项；JetBrains 新增命令扫描、普通命令不误杀、环境变量识别与清洗 4 项（总计 23 项）
+- 文档同步：README、CHANGELOG、工具与权限、架构、测试策略、仓库地图、路线图
+- **验证边界**：终端仍不是沙箱，只做静态字符串扫描与环境变量清洗；变量拼接、编码、别名、shell 函数、脚本/外部程序间接读取不会被拦住，命令仍可读取磁盘上的凭据文件；输出只做有界截断与展示级截断，不做内容脱敏；环境变量清洗按变量名判断，不检查值；`cwd` 检查与启动之间仍有 TOCTOU 窗口
+- 全量本地验证：`pnpm verify` 通过（protocol 122 / Core 251 / MCP 10 / VS Code 77 + 冒烟）；`pnpm check:jb` 通过（Kotlin 编译 89 个 class + Terminal 23 项等）；`pnpm golden:replay` 30/30
+
 ### 新增（敏感路径统一硬拒绝）
 
 - 新增 `packages/protocol/src/sensitive-paths.ts`：统一敏感目录段、精确文件名、后缀与模式策略（`.env*`、私钥、`.ssh`/`.aws`/`.gnupg`/云凭据目录、VCS 元数据、`credentials.json` 等），大小写不敏感并归一化分隔符与 `..`；导出 checkpoint 用 glob；33 项规则单测

@@ -6,6 +6,7 @@
 import { z } from 'zod'
 
 export * from './sensitive-paths.js'
+export * from './terminal-safety.js'
 
 // 帧格式属于契约的一部分（Kotlin 侧要按同一套规则实现），因此一并导出
 export * from './framing.js'
