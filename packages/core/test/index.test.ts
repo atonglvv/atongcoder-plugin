@@ -167,8 +167,12 @@ function fakeSource(files: Record<string, string>) {
   const versionOf = (path: string) => `v:${files[path] ?? ''}`
   const source: IndexSource = {
     async glob(pattern: string, limit: number) {
-      const ext = pattern.replace('**/*.', '')
-      const matched = Object.keys(files).filter((p) => p.endsWith(`.${ext}`)).sort()
+      // Core 现在把扩展名合成一个 `**/*.{ts,tsx,...}`；测试也要按真实协议解析
+      const brace = /\.\{([^}]+)\}$/.exec(pattern)
+      const exts = brace === null ? [] : brace[1]!.split(',')
+      const matched = Object.keys(files)
+        .filter((p) => exts.some((ext) => p.toLowerCase().endsWith(`.${ext.toLowerCase()}`)))
+        .sort()
       return { files: matched.slice(0, limit), truncated: matched.length > limit }
     },
     async read(path: string) {
@@ -392,21 +396,74 @@ describe('CodeIndex：磁盘缓存与编辑校准', () => {
     expect(index.snapshot.files).toBe(3)
   })
 
-  it('refresh 后立即写回缓存，下一次加载能看到编辑后的符号', async () => {
+  it('refresh 延后写回缓存，flush 后下一次加载能看到编辑后的符号', async () => {
     const files = project()
     const store = memoryStore()
-    const index1 = new CodeIndex(fakeSource(files).source, { store: store.store })
+    const index1 = new CodeIndex(fakeSource(files).source, {
+      store: store.store,
+      saveDelayMs: 60_000,
+    })
     await index1.build()
     const savesAfterBuild = store.saves
     files['src/user.ts'] = 'export function editedSymbol(): void {}\n'
     await index1.refresh('src/user.ts')
-    expect(store.saves).toBeGreaterThan(savesAfterBuild)
+    // 一次编辑不立刻写盘；真实壳里连续输入会被合并
+    expect(store.saves).toBe(savesAfterBuild)
+    await index1.flushPersistence()
+    expect(store.saves).toBe(savesAfterBuild + 1)
     expect(store.content).toContain('editedSymbol')
 
     const index2 = new CodeIndex(fakeSource(files).source, { store: store.store })
     await index2.ensureBuilt()
     expect(index2.findSymbols('editedSymbol')[0]?.name).toBe('editedSymbol')
     expect(index2.findSymbols('getUserProfile').some((h) => h.name === 'getUserProfile')).toBe(false)
+  })
+
+  it('连续编辑合并成一次缓存写入', async () => {
+    const files = project()
+    const store = memoryStore()
+    const index = new CodeIndex(fakeSource(files).source, {
+      store: store.store,
+      saveDelayMs: 60_000,
+    })
+    await index.build()
+    const savesAfterBuild = store.saves
+    for (const name of ['firstEdit', 'secondEdit', 'thirdEdit']) {
+      files['src/user.ts'] = `export function ${name}(): void {}\n`
+      await index.refresh('src/user.ts')
+    }
+    expect(store.saves).toBe(savesAfterBuild)
+    await index.flushPersistence()
+    expect(store.saves).toBe(savesAfterBuild + 1)
+    expect(index.findSymbols('thirdEdit')[0]?.name).toBe('thirdEdit')
+  })
+
+  it('多窗口共用存档：旧窗口覆盖后，新窗口仍按文件版本校准回最新内容', async () => {
+    const files = project()
+    const shared = memoryStore()
+    const windowA = new CodeIndex(fakeSource(files).source, { store: shared.store })
+    await windowA.build()
+
+    // B 在 A 编辑前加载并一直持有旧内存视图
+    const windowB = new CodeIndex(fakeSource(files).source, { store: shared.store })
+    await windowB.ensureBuilt()
+
+    files['src/user.ts'] = 'export function fromWindowA(): void {}\n'
+    await windowA.refresh('src/user.ts')
+    await windowA.flushPersistence()
+    expect(shared.content).toContain('fromWindowA')
+
+    // B 只编辑了另一个文件，却把整份旧视图写回去（多窗口没有跨进程锁）
+    files['src/util.py'] = 'def fromWindowB():\n    return 2\n'
+    await windowB.refresh('src/util.py')
+    await windowB.flushPersistence()
+    expect(shared.content).not.toContain('fromWindowA')
+
+    // C 启动时拿到的是 B 的旧存档；版本校准会重新读取 user.ts，最终收敛
+    const windowC = new CodeIndex(fakeSource(files).source, { store: shared.store })
+    await windowC.ensureBuilt()
+    expect(windowC.findSymbols('fromWindowA')[0]?.name).toBe('fromWindowA')
+    expect(windowC.findSymbols('fromWindowB')[0]?.name).toBe('fromWindowB')
   })
 
   it('缓存损坏或版本过旧时整体拒绝并回退重建', async () => {
@@ -455,6 +512,7 @@ describe('CodeIndex：磁盘缓存与编辑校准', () => {
     files['src/user.ts'] = 'export function survivesFailure(): void {}\n'
     await expect(index.refresh('src/user.ts')).resolves.toEqual({ updated: true })
     expect(index.findSymbols('survivesFailure')[0]?.name).toBe('survivesFailure')
+    await index.flushPersistence()
     expect(errors.length).toBeGreaterThanOrEqual(2)
     failSave = false
   })
@@ -492,6 +550,7 @@ describe('CodeIndex：磁盘缓存与编辑校准', () => {
     delete files['src/large.ts']
     await index.refresh('src/large.ts')
     expect(index.snapshot.skippedLarge).toBe(0)
+    await index.flushPersistence()
 
     const restored = new CodeIndex(source, { store: store.store, maxFileBytes: 20 })
     await restored.ensureBuilt()

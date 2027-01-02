@@ -12,8 +12,11 @@ import java.io.File
  * 列目录默认跳过隐藏项（.env、.git 之类会把结果塞满），
  * 而检索按 grep 语义**会**搜隐藏文件——搜 .env / .github 是常见需求。
  *
+ * `fs/glob` 与 `fs/search` 都会读取根目录和嵌套 `.gitignore` 并跳过常见构建/依赖目录。
+ *
  * 已知局限（写在这里，避免被当成已支持）：
- *   - 不读 .gitignore / IDE 的 exclusion 配置，只跳过 VCS 目录与隐藏目录
+ *   - 只读根目录与嵌套 `.gitignore`，不读全局 gitignore、`.git/info/exclude`
+ *     或 IDE 的 exclusion 配置
  *   - 检索是逐文件读文本再逐行匹配，不走 IDE 索引；大仓库上比 VS Code 侧慢
  */
 object FileOps {
@@ -46,13 +49,13 @@ object FileOps {
      *
      * 语义与检索里的 glob 一致：`**` 跨层、`*` 不跨 `/`、`?` 匹配单个非 `/` 字符；
      * 额外做大小写不敏感匹配（macOS / Windows 上更贴近用户预期）。
-     * 跳过 VCS 目录与常见构建产物目录，隐藏项（`.` 开头）一律跳过——与 [list] 的默认值一致，
-     * 这样索引不会把 .git、node_modules、build 里的东西当源码。
+     * 跳过 VCS 目录、常见构建产物目录与隐藏项；另外在每个目录读取 `.gitignore`，
+     * 支持嵌套规则、`!` 取反、目录规则与 `**`。被忽略的目录不再下钻。
      *
      * 达到 limit 立即停止遍历（不扫完整个仓库再截断），此时 truncated=true。
      * 已知局限：
      *   - 截断时返回的是"遍历顺序上先命中的 limit 条"，排序后不一定是全仓库字典序的前缀
-     *   - 与检索相同，不读 .gitignore / IDE exclusion 配置
+     *   - 不读全局 gitignore、`.git/info/exclude` 与 IDE exclusion 配置
      */
     fun glob(root: File, pattern: String, limit: Int): GlobResult {
         if (limit <= 0) return GlobResult(emptyList(), false)
@@ -60,17 +63,20 @@ object FileOps {
         val files = mutableListOf<String>()
         var truncated = false
 
-        fun walk(dir: File, rel: String) {
+        fun walk(dir: File, rel: String, ignore: GitIgnore) {
             if (truncated) return
             val children = dir.listFiles() ?: return
+            // 先加载当前目录的 .gitignore，再决定哪些子项可以进入
+            val localIgnore = ignore.withDirectory(dir, rel)
             for (child in children.sortedBy { it.name }) {
                 if (truncated) return
                 val name = child.name
                 if (name.startsWith(".")) continue
                 if (ALWAYS_SKIP.contains(name) || SKIP_DIRS.contains(name)) continue
                 val childRel = if (rel.isEmpty()) name else "$rel/$name"
+                if (localIgnore.isIgnored(childRel, child.isDirectory)) continue
                 if (child.isDirectory) {
-                    walk(child, childRel)
+                    walk(child, childRel, localIgnore)
                 } else if (regex.matches(childRel)) {
                     if (files.size >= limit) {
                         truncated = true
@@ -81,7 +87,7 @@ object FileOps {
             }
         }
 
-        walk(root, "")
+        walk(root, "", GitIgnore.empty())
         return GlobResult(files.sorted(), truncated)
     }
     private const val MAX_FILES_SCANNED = 2000
@@ -169,15 +175,17 @@ object FileOps {
             }
         }
 
-        fun walk(dir: File, rel: String) {
+        fun walk(dir: File, rel: String, ignore: GitIgnore) {
             val children = dir.listFiles() ?: return
+            val localIgnore = ignore.withDirectory(dir, rel)
             for (child in children.sortedBy { it.name }) {
                 if (truncated) return
                 val name = child.name
-                if (ALWAYS_SKIP.contains(name)) continue
+                if (ALWAYS_SKIP.contains(name) || SKIP_DIRS.contains(name)) continue
                 val childRel = if (rel.isEmpty()) name else "$rel/$name"
+                if (localIgnore.isIgnored(childRel, child.isDirectory)) continue
                 if (child.isDirectory) {
-                    walk(child, childRel)
+                    walk(child, childRel, localIgnore)
                 } else {
                     if (globRegex != null && !globRegex.matches(childRel)) continue
                     scan(child, childRel)
@@ -185,7 +193,7 @@ object FileOps {
             }
         }
 
-        walk(root, "")
+        walk(root, "", GitIgnore.empty())
         return SearchResult(matches, truncated, filesScanned)
     }
 
@@ -197,15 +205,31 @@ object FileOps {
     }
 
     /**
-     * 只支持 `**`、`*`、`?` 三种通配，够用且行为可预测。
+     * 支持 `**`、`*`、`?` 与 `{a,b}` 花括号（Core 把源码扩展名合成一个 pattern）。
      * ignoreCase 默认关闭，保持检索行为不变；`fs/glob` 传 true（见 [glob]）。
      */
     internal fun globToRegex(glob: String, ignoreCase: Boolean = false): Regex {
+        val flags = if (ignoreCase) setOf(RegexOption.IGNORE_CASE) else emptySet()
+        return Regex("^${globBody(glob)}$", flags)
+    }
+
+    private fun globBody(glob: String): String {
         val sb = StringBuilder()
         var i = 0
         while (i < glob.length) {
             val c = glob[i]
             when {
+                c == '{' -> {
+                    val close = matchingBrace(glob, i)
+                    if (close < 0) {
+                        sb.append("\\{")
+                        i += 1
+                    } else {
+                        val parts = splitAlternatives(glob.substring(i + 1, close))
+                        sb.append("(?:").append(parts.joinToString("|") { globBody(it) }).append(")")
+                        i = close + 1
+                    }
+                }
                 c == '*' && i + 1 < glob.length && glob[i + 1] == '*' -> {
                     sb.append(".*")
                     i += 2
@@ -228,6 +252,45 @@ object FileOps {
                 }
             }
         }
-        return Regex("^$sb$", if (ignoreCase) setOf(RegexOption.IGNORE_CASE) else emptySet())
+        return sb.toString()
+    }
+
+    private fun matchingBrace(glob: String, open: Int): Int {
+        var depth = 0
+        for (i in open until glob.length) {
+            if (glob[i] == '{') depth += 1
+            if (glob[i] == '}') {
+                depth -= 1
+                if (depth == 0) return i
+            }
+        }
+        return -1
+    }
+
+    private fun splitAlternatives(text: String): List<String> {
+        val parts = mutableListOf<String>()
+        val current = StringBuilder()
+        var depth = 0
+        for (c in text) {
+            when (c) {
+                '{' -> {
+                    depth += 1
+                    current.append(c)
+                }
+                '}' -> {
+                    depth -= 1
+                    current.append(c)
+                }
+                ',' -> if (depth == 0) {
+                    parts.add(current.toString())
+                    current.clear()
+                } else {
+                    current.append(c)
+                }
+                else -> current.append(c)
+            }
+        }
+        parts.add(current.toString())
+        return if (parts.size <= 1) listOf(text) else parts
     }
 }

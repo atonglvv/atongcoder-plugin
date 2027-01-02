@@ -169,7 +169,7 @@ SessionArchive = SessionLoadResult & { version: 1 }   // 壳侧持久化的存�
 | `fs/stat` | ✅ | ✅ |
 | `fs/write` | ✅ 有实现 | ✅ 走 `Document.setText` + `WriteCommandAction`（进 undo 栈）；乐观锁比的是缓冲区内容 |
 | `fs/previewDiff` | ✅ | ❌（改动不另开窗口，直接在审批弹窗里给 diff 预览） |
-| `fs/glob` | ✅ `workspace.findFiles`（尊重 ignore） | ✅ 自写遍历（`**`/`*`/`?`，跳过 `node_modules`/`build`/`.gradle` 等；**不读** `.gitignore`，且截断时返回的顺序是遍历序而非全局字典序） |
+| `fs/glob` | ✅ 自写遍历（`**`/`*`/`?`/花括号，读根/嵌套 `.gitignore`，跳过 `node_modules`/`build`/`.gradle` 等；截断时先按遍历序取前缀再排序） | ✅ 自写遍历（`**`/`*`/`?`/花括号，读根/嵌套 `.gitignore`，跳过 `node_modules`/`build`/`.gradle` 等；截断时先按遍历序取前缀再排序） |
 | `open/show` | ✅ | ❌ |
 | `terminal/run` | ✅ `spawn('/bin/sh' 或 cmd.exe /d /s /c)`，`stdio: ['ignore','pipe','pipe']`，`close` 收尾；单流上限 `maxOutputBytes*4`；SIGTERM → 2s → SIGKILL；cwd 越界拒绝；仅纯逻辑单测（`test/terminal.test.mjs` 16 例） | ✅ `ProcessBuilder` + 两个 daemon 读线程 + `BoundedSink`（同上限）；`destroy()` → 2s → `destroyForcibly()`；stdin 立刻 close；`Terminal.resolveCwd` 拒越界/不存在目录；仅编译 + `TerminalCheck` 19 项断言 |
 | `diagnostics/get` | ✅ `languages.getDiagnostics`（先 `openTextDocument` 触发分析，再最多 3×150ms 轮询；打不开的文件跳过且不计入 `analyzed`） | ✅ `DaemonCodeAnalyzerImpl.getHighlights`（读不到高亮时**最多** `restart(vf)` 一次再读，不 sleep；未分析到的文件写日志，不假装 0 问题） |
@@ -318,7 +318,7 @@ ModelCompleteResult { model, provider, text, toolCalls: Array<{id, name, argumen
 
 代码里 `index.ts` 末尾已列 4 个未决问题，抄录于此以免丢：
 
-1. 多窗口同仓库：索引属主与文件锁归谁？（当前：每个 Core 进程各自维护一份内存索引与工作区缓存 `index_l1_v1`，经壳 `storage/*` 落盘但不加跨进程锁；并发窗口可能互相覆盖缓存，打开期间仍靠各窗口自己的编辑通知刷新）
+1. 多窗口同仓库：索引属主与文件锁归谁？（当前：每个 Core 进程各自维护一份内存索引与工作区缓存 `index_l1_v1`，经壳 `storage/*` 落盘但不加跨进程锁；编辑后的写入延后 1 秒合并，但并发窗口仍可能互相覆盖整份缓存。下次加载会按文件版本校准，旧存档不会永久覆盖新内容；打开期间仍靠各窗口自己的编辑通知刷新）
 2. Core 崩溃后的会话恢复语义（进行中的 turn 丢弃还是续跑？）
 3. Remote-SSH：二进制分发与平台判定细节（`platform` 必须是远端）
 4. `baseVersion` 冲突的完整交互（目前只定义了错误码与 `conflicts` 字段）

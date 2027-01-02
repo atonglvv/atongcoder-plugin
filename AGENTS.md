@@ -105,14 +105,14 @@ Gradle 跑不动时（沙箱/网络受限）：`scripts/check-kotlin.sh` 用 IDE
 | `request/editor`: `terminal/run` | ✅ 两端壳都已实现（VS Code `spawn`、JetBrains `ProcessBuilder`），带 stdout/stderr 分离与有界累积、超时 SIGTERM→2s→SIGKILL、stdin 立即关闭、cwd 越界拒绝；展示级截断在 Core（头 25% + 尾 75%）。**没在真 IDE 里跑过**；无 TTY，交互式命令需非交互参数；Windows 分支仅单测 |
 | JetBrains 侧 provider 配置 | ✅ 设置页（端点/模型）+ 钥匙串（API Key）+ 握手后下发；**未在真机上点过**，逻辑有 `pnpm check:jb` 守着 |
 | 模型调用 | ✅ OpenAI 兼容（DeepSeek 为默认目录项）+ Anthropic 原生 Messages API（`provider/anthropic.ts`，含 tool_use/tool_result 翻译与流式事件）；真密钥往返均未验证。可选 `summaryModel` 摘要路由与小上下文降级（≤32k token 更早压缩、工具结果截 500 字符、小步走提示）仅用本地假端点验证 |
-| `request/editor`: `fs/glob` | ✅ 两端壳已实现（VS Code 走 `findFiles`；JetBrains 自写遍历，**不读** `.gitignore`），供索引枚举文件 |
+| `request/editor`: `fs/glob` | ✅ 两端壳已实现（都自写遍历，读根/嵌套 `.gitignore` 并跳过常见构建/依赖目录，支持花括号 glob），供索引枚举文件 |
 | 工具层（Core 内） | ✅ 8 个工具：`read_file` `list_dir` `search_files` `find_symbol` `file_outline` `get_diagnostics` + `write_file` + `run_terminal` + 权限引擎 + `PermissionBroker` 已接进 turn 循环；e2e 覆盖往返/未知工具/原地打转/`write_file` 审批往返与拒绝不落盘/`run_terminal` 审批后跑命令，详见 [`docs/as-built/tools-and-permissions.md`](docs/as-built/tools-and-permissions.md) |
 | 写类工具 `write_file` | ✅ 整文件覆盖 + diff 随审批请求下发 + `baseVersion` 乐观锁（审批期间被改则 conflict 失败）+ 换行风格沿用；`diffStats` 只数增删行，不做 LCS |
 | 审批 UI（VS Code） | ✅ 面板卡片：允许一次 / 本轮同类都允许（`destructive` 与强制询问不提供）/ 改参数（必须 JSON 对象，否则按拒绝）/ 拒绝；面板不可见回落原生 modal、面板关闭作废待批。**卡片 DOM 未在真机上点过**，冒烟只验证了消息与决策结果 |
 | 审批 UI（JetBrains） | ✅ 原生 `DialogWrapper`：允许一次 / 本轮同类都允许 / 改参数（JSON 校验）/ 拒绝，含 diff 预览；`read` 自动放行，`destructive` 不给批量；**弹窗未在真机上人手点过**（策略有断言） |
 | `toolCall` 事件渲染 | ✅ 两端：VS Code 按 `callId` 复用一行；JetBrains 在 JCEF 面板里按状态（准备中/等待批准/执行中/完成/拒绝/失败）输出中文行 |
 | 诊断回灌（M1 · 1.6） | ✅ `diagnostics/get`（`paths` 必填、1–50 个）+ `get_diagnostics` 工具（`minSeverity` 默认 `error`，`limit` 默认 50）；壳声明 `capabilities.diagnostics` 时 `write_file` 成功后自动对刚写的文件补查一次，把 `errors/warnings/items/analyzed` 挂进写入结果。`analyzed=0` 明确提示"别当成没有错误"。**未在真 IDE/真项目里跑过**，等待窗口（VS Code 3×150ms、IDEA 单次 restart）没有真实数据 |
-| `request/editor`: `fs/list` `fs/search` | ✅ 两端壳已实现（VS Code 走 `findFiles` 因而尊重 ignore 规则；JetBrains 走 `java.io.File`，**不读** `.gitignore`），逻辑各有真跑测试；Core 侧已由工具循环发出这些调用 |
+| `request/editor`: `fs/list` `fs/search` | ✅ 两端壳已实现（检索都自写遍历并读根/嵌套 `.gitignore`，隐藏文件可搜但跳过 `.git` 与常见构建/依赖目录；列目录另有自己的隐藏项规则），逻辑各有真跑测试；Core 侧已由工具循环发出这些调用 |
 | `request/permission` 往返 | ✅ Core 侧 `PermissionBroker`（5 分钟超时；超时/非法/`requestId` 不匹配一律拒绝），壳侧两端有最小应答 |
 | Agent 循环 | ✅ v1（模型 → 工具 → 回灌，最多 12 步；步数/重复/取消三道刹车） |
 | checkpoint / 回滚 | ✅ 两端：每轮第一次改文件前自动建快照（影子 git 仓库，不碰用户 `.git`），本轮结束补记"写完之后"；命令/菜单「回滚到某个版本」按文件回滚，用户手改过的只报冲突不覆盖；JetBrains 快照包含未保存缓冲区，回滚已打开文件走 `Document.setText`（进 undo 栈）。VS Code 11 例真 git 单测 + 冒烟真回滚；JetBrains 14 例真 git 断言 + 隔离 IDEA 自动链路 14 项通过；**没有真机人手点击验证**，二进制文件两端都不直接恢复 |

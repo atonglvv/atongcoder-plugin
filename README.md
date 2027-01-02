@@ -193,8 +193,8 @@ pnpm run probe dist/core/vibecoding-core-darwin-arm64
 | 帧格式（含逐字节半包、多字节字符、超长帧防护） | ✅ 14 项测试通过 | `packages/protocol/src/framing.test.ts` |
 | 协议契约 fixture | ✅ 27 项测试通过 | `packages/protocol/src/fixtures.test.ts` |
 | Core 端到端（握手 / 会话 / 反向调用 / 工具循环 / 错误路径 / 退出） | ✅ 40 项测试通过 | `packages/core/test/e2e.test.ts` |
-| 代码索引 L1（切分 / BM25 / 符号表 / 增量 / 截断 / 缓存 / 编辑校准） | ✅ 30 项测试通过 | `packages/core/test/index.test.ts` |
-| L1 索引落盘与编辑刷新 | ✅ Core 6 项单测 + 1 项跨进程 e2e + VS Code 冒烟；JetBrains 仅编译 | `packages/core/test/index.test.ts`、`packages/core/test/e2e.test.ts`、`extensions/vscode/test/smoke.mjs` |
+| 代码索引 L1（切分 / BM25 / 符号表 / 增量 / 截断 / 缓存 / 编辑校准 / 多窗口收敛） | ✅ 32 项测试通过 | `packages/core/test/index.test.ts` |
+| L1 索引落盘与编辑刷新 | ✅ Core 9 项缓存/校准单测 + 1 项跨进程 e2e + VS Code 冒烟；JetBrains 仅编译 | `packages/core/test/index.test.ts`、`packages/core/test/e2e.test.ts`、`extensions/vscode/test/smoke.mjs` |
 | 跑命令（`run_terminal` + `terminal/run`） | ✅ Core 9 例 + e2e 1 例 + 两端壳 16/19 例逻辑测试；**真 IDE 未验证，无 TTY** | `packages/core/test/{tools,terminal-output}.test.ts`、`extensions/vscode/test/terminal.test.mjs`、`extensions/jetbrains/tools/TerminalCheck.kt` |
 | 诊断回灌（`get_diagnostics` + 写完自动补查） | ✅ Core 7 例 + 两端壳 12/11 例逻辑测试；**真 IDE 未验证** | `packages/core/test/tools.test.ts`、`extensions/vscode/test/diagnostics.test.mjs`、`extensions/jetbrains/tools/DiagnosticsCheck.kt` |
 | Core 二进制自检 | ✅ `--version` 正常，Mach-O arm64，133MB | `dist/core/vibecoding-core-darwin-arm64` |
@@ -238,12 +238,17 @@ pnpm run probe dist/core/vibecoding-core-darwin-arm64
    评测壳自实现 fs/terminal、不走真 IDE 壳。详见 [`docs/as-built/golden-tasks.md`](docs/as-built/golden-tasks.md)。
 7. **代码索引只是词法层（L1），但有磁盘缓存与编辑刷新**：正则切符号 + BM25 排序，没有向量/嵌入，
    `semanticIndex` 仍为 `false`；没有真解析器（注释/字符串里的花括号会切歪）。
+   源码枚举合并成一次花括号 `fs/glob`（不再按扩展名扫全树）；两端壳都在自己的遍历阶段读根/嵌套
+   `.gitignore`（支持 `!`、目录规则、锚定、`**`/`*`/`?` 与花括号）并跳过常见依赖/构建目录，再应用
+   glob 上限。明确不支持全局 gitignore、`.git/info/exclude` 与 IDE exclusion；VS Code 侧
+   `files.exclude` / `search.exclude` 不再参与索引/检索枚举，被忽略目录内的文件也不会再逐个捞回。
    索引以版本化 JSON（`index_l1_v1`，v1）经壳 `storage/write` 落盘、重启先用 `fs/stat.version` 校准，
-   Core 不再对版本未变的文件发起 `fs/read` 与重新切块（壳计算版本时仍会读内容：VS Code 磁盘文件算 sha1、打开缓冲区用文档版本，JetBrains 对可见文本算哈希）；损坏/旧版本缓存自动丢弃并重建。`write_file`、两端壳的 `editor/changed` 通知
-   （300ms 防抖）会刷新索引；VS Code 冒烟覆盖未保存 buffer 编辑通知，JetBrains 的编辑监听目前只有编译验证，
-   **真 IDEA 中的编辑刷新未人工验证**。多窗口同仓库仍各自维护缓存、没有跨进程锁；
-   只在几百个文件的规模上验证过，`maxFiles` 默认 400。
-   另外 IDEA 侧 `fs/glob` 不读 `.gitignore`（靠硬编码跳过目录缓解）。
+   Core 不再对版本未变的文件发起 `fs/read` 与重新切块（壳计算版本时仍会读内容：VS Code 磁盘文件算 sha1、打开缓冲区用文档版本，JetBrains 对可见文本算哈希）；损坏/旧版本缓存自动丢弃并重建。
+   `write_file`、两端壳的 `editor/changed` 通知（300ms 防抖）会刷新索引；缓存写入合并为 1 秒延后写，
+   连续编辑只写一次，构建与 shutdown 会立即 flush。VS Code 冒烟覆盖未保存 buffer 编辑通知，JetBrains
+   的编辑监听目前只有编译验证，**真 IDEA 中的编辑刷新未人工验证**。多窗口同仓库仍各自维护内存索引、
+   没有跨进程锁；缓存是整份存档、后写者覆盖先写者，但下次加载会按文件版本校准，旧窗口的陈旧存档
+   不会把新内容永久盖回去。只在几百个文件的规模上验证过，`maxFiles` 默认 400。
 
 8. **会话恢复仍有未验证边界**：Core 跨进程恢复（e2e）与 VS Code 壳重启恢复（无头冒烟）已通过；
    JetBrains 侧只有 `SessionFiles` 的 5 项纯逻辑断言与全量编译，**没有在真 IDEA 中验证重启后的历史渲染与续聊**；
@@ -254,7 +259,8 @@ pnpm run probe dist/core/vibecoding-core-darwin-arm64
 1. 在真实 IDE 里手点一遍 JetBrains 的审批弹窗、写入（含 Ctrl+Z 是否真能撤回）、终端、诊断与回滚菜单——
    这些底层已有断言或隔离 IDE 自动验证，但交互本身还没人工看过效果（见 §已知限制 1、3、4）。
 2. 代码索引（L1：纯 JS 切分 + BM25 + 符号表）✅：`find_symbol` / `file_outline`、`index/build`、进度事件、
-   `index_l1_v1` 磁盘缓存与 `editor/changed` 编辑刷新均已接入；**仍是词法层，没有向量/语义检索**。
+   `index_l1_v1` 磁盘缓存与 `editor/changed` 编辑刷新均已接入；L1 工程边界已加固（单次花括号枚举、
+   两壳 `.gitignore`、缓存延迟合并写与多窗口版本校准）。**仍是词法层，没有向量/语义检索**。
    下一步是真实 IDEA 中的编辑刷新手验与 L2 语义检索。
 3. ~~`terminal/run` 与诊断回灌~~ ✅ 两端都有实现与测试（**都还没在真 IDE 里手验**，见 §已知限制 1 与 4）。
 4. ~~JetBrains 侧回滚点~~ ✅ 双端已实现：影子 git 仓库在 IDE 系统目录，快照覆盖未保存缓冲区，

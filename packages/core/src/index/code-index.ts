@@ -50,8 +50,10 @@ export interface IndexOptions {
   maxFileBytes?: number
   /** 并发读文件数（IPC 往返，太大只会压垮壳） */
   concurrency?: number
-  /** 每个 glob 最多要多少条（聚合后再按 maxFiles 截断） */
+  /** 一次源码枚举最多要多少条（再按 maxFiles 截断） */
   globLimit?: number
+  /** 编辑后合并缓存写入的等待毫秒数；期间再有改动会重新计时 */
+  saveDelayMs?: number
   /** 壳支持 storage 时传入；缺省表示只驻留内存 */
   store?: IndexStore
   onProgress?: (p: IndexProgress) => void
@@ -83,6 +85,10 @@ const DEFAULT_MAX_FILES = 400
 const DEFAULT_MAX_FILE_BYTES = 200_000
 const DEFAULT_CONCURRENCY = 8
 const DEFAULT_GLOB_LIMIT = 500
+const DEFAULT_SAVE_DELAY_MS = 1_000
+
+/** 所有源码扩展名合成一次 glob：20 个扩展名不该把整棵树走 20 遍 */
+const INDEX_GLOB = `**/*.{${INDEXABLE_EXTENSIONS.join(',')}}`
 
 export class CodeIndex {
   private readonly bm25 = new Bm25Index()
@@ -104,6 +110,7 @@ export class CodeIndex {
   private loadAttempted = false
   private saveDirty = false
   private savePromise: Promise<void> | undefined
+  private saveTimer: ReturnType<typeof setTimeout> | undefined
 
   constructor(private readonly source: IndexSource, options: IndexOptions = {}) {
     this.opts = {
@@ -111,6 +118,7 @@ export class CodeIndex {
       maxFileBytes: options.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES,
       concurrency: options.concurrency ?? DEFAULT_CONCURRENCY,
       globLimit: options.globLimit ?? DEFAULT_GLOB_LIMIT,
+      saveDelayMs: options.saveDelayMs ?? DEFAULT_SAVE_DELAY_MS,
       ...(options.store === undefined ? {} : { store: options.store }),
       ...(options.onProgress === undefined ? {} : { onProgress: options.onProgress }),
       ...(options.onPersistError === undefined ? {} : { onPersistError: options.onPersistError }),
@@ -168,16 +176,8 @@ export class CodeIndex {
     try {
       progress?.({ phase: 'scanning', done: 0, total: 0, message: '正在枚举工作区源码文件' })
 
-      const patterns = INDEXABLE_EXTENSIONS.map((ext) => `**/*.${ext}`)
-      const discovered = new Set<string>()
-      let truncatedGlob = false
-      for (const pattern of patterns) {
-        const res = await this.source.glob(pattern, this.opts.globLimit)
-        if (res.truncated) truncatedGlob = true
-        for (const f of res.files) discovered.add(normalizePath(f))
-      }
+      const { all, truncatedGlob } = await this.discover()
 
-      const all = [...discovered].sort()
       const listed = all.slice(0, this.opts.maxFiles)
       // 枚举时已经少了：这不是"文件不存在"，要在 stats 里如实写
       const truncated = truncatedGlob || all.length > listed.length
@@ -244,6 +244,13 @@ export class CodeIndex {
   }
 
   /** 读完一个文件并重新算它的符号块与 BM25 文档 */
+  /** 一次扩展开列，去重排序后交给调用方；被截断的事实保留到 stats。 */
+  private async discover(): Promise<{ all: string[]; truncatedGlob: boolean }> {
+    const res = await this.source.glob(INDEX_GLOB, this.opts.globLimit)
+    const discovered = new Set(res.files.map(normalizePath))
+    return { all: [...discovered].sort(), truncatedGlob: res.truncated }
+  }
+
   private async indexFile(path: string): Promise<void> {
     let read: { text: string; version: string; truncated?: boolean }
     try {
@@ -323,10 +330,8 @@ export class CodeIndex {
   /** 单文件增量刷新（写文件或用户编辑通知后调用；文件被删就只摘掉，不报错） */
   async refresh(path: string): Promise<{ updated: boolean }> {
     const result = await this.refreshInternal(normalizePath(path), true)
-    if (result.changed) {
-      this.queueSave()
-      await this.flushPersistence()
-    }
+    // 用户连续输入时只合并到下一次延后写入；进程退出前 flushPersistence 兜底
+    if (result.changed) this.queueSave()
     return { updated: result.updated }
   }
 
@@ -359,15 +364,7 @@ export class CodeIndex {
 
   /** 加载缓存后的校准：列目录、只对变更文件读取，删除已消失的文件。 */
   async reconcile(): Promise<{ changed: boolean }> {
-    const patterns = INDEXABLE_EXTENSIONS.map((ext) => `**/*.${ext}`)
-    const discovered = new Set<string>()
-    let truncatedGlob = false
-    for (const pattern of patterns) {
-      const res = await this.source.glob(pattern, this.opts.globLimit)
-      if (res.truncated) truncatedGlob = true
-      for (const f of res.files) discovered.add(normalizePath(f))
-    }
-    const all = [...discovered].sort()
+    const { all, truncatedGlob } = await this.discover()
     const listed = all.slice(0, this.opts.maxFiles)
     const truncated = truncatedGlob || all.length > listed.length
     const listedSet = new Set(listed)
@@ -467,7 +464,19 @@ export class CodeIndex {
   private queueSave(): void {
     if (this.opts.store === undefined || !this.built) return
     this.saveDirty = true
-    if (this.savePromise !== undefined) return
+    // 正在写时不用再开定时器：保存循环会看到 dirty 再写一轮
+    if (this.savePromise !== undefined || this.saveTimer !== undefined) return
+    const timer = setTimeout(() => {
+      this.saveTimer = undefined
+      this.startSave()
+    }, this.opts.saveDelayMs)
+    // 待写缓存不该拖住短命进程；正常退出由 flushPersistence 负责
+    if (typeof timer === 'object' && 'unref' in timer) timer.unref()
+    this.saveTimer = timer
+  }
+
+  private startSave(): void {
+    if (this.savePromise !== undefined || !this.saveDirty) return
     this.savePromise = (async () => {
       while (this.saveDirty) {
         this.saveDirty = false
@@ -484,9 +493,23 @@ export class CodeIndex {
     })
   }
 
-  /** 等待当前排队的缓存写入结束（构建/刷新返回前和 shutdown 用） */
+  private cancelScheduledSave(): void {
+    if (this.saveTimer === undefined) return
+    clearTimeout(this.saveTimer)
+    this.saveTimer = undefined
+  }
+
+  /** 立即冲刷待写缓存并等待结束（构建完成、加载校准、shutdown 用） */
   async flushPersistence(): Promise<void> {
-    while (this.savePromise !== undefined) await this.savePromise
+    this.cancelScheduledSave()
+    for (;;) {
+      if (this.savePromise === undefined && this.saveDirty) this.startSave()
+      const pending = this.savePromise
+      if (pending === undefined) return
+      await pending
+      // 保存期间又进来的改动不带定时器，下一轮循环继续写干净
+      this.cancelScheduledSave()
+    }
   }
 
   private reportPersistError(err: unknown): void {

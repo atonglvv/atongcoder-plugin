@@ -1,6 +1,6 @@
 # as-built · 构建与测试策略
 
-> 状态：现行 · 最后更新 2026-12-31
+> 状态：现行 · 最后更新 2027-01-02
 >
 > 这份文档回答两个问题：**怎么证明代码是对的**，以及**哪些地方目前证明不了**。
 
@@ -18,7 +18,7 @@ pnpm verify          # = typecheck + build + plain:check + 所有测试 + VS Cod
 | 1 | `pnpm typecheck` | 全仓 `tsc --noEmit`，严格模式 |
 | 2 | `pnpm build` | protocol → core → mcp → vscode 依次构建（**顺序不能反**） |
 | 3 | `pnpm plain:check` | Core 零原生模块护栏 |
-| 4 | `pnpm -r test` | protocol 41 项 + core 210 项 + MCP 9 项 + VS Code 壳 66 项 |
+| 4 | `pnpm -r test` | protocol 41 项 + core 212 项 + MCP 9 项 + VS Code 壳 66 项 |
 | 5 | `pnpm smoke` | VS Code 无头冒烟（真实起进程） |
 
 > 第 2 步的顺序是踩过的坑：`core` 依赖 `protocol/dist`，
@@ -36,13 +36,14 @@ pnpm verify          # = typecheck + build + plain:check + 所有测试 + VS Cod
 | 单元：上下文构建器 | `packages/core/test/context.test.ts` | 6 | `@文件`/`@文件夹/`（含引号路径、忽略代码块与邮箱）解析、模型窗口预算夹取、优先级与去重、超限头尾裁剪与省略标记、预算耗尽记 `skipped`、无上下文直通 |
 | 单元：Anthropic 适配 | `packages/core/test/anthropic.test.ts` | 5 | `/v1/messages` 路径拼接、system 顶层提取、tool_use/tool_result 翻译与连续 user 合并、工具定义 `input_schema`、SSE 事件（文本/思考/工具参数分片/usage/stop_reason）解析、401 错误映射 |
 | 单元：历史压缩 | `packages/core/test/compaction.test.ts` | 9 | 窗口预算夹取（含小上下文 35%/4k–16k）、预算内不动、超预算丢最老完整轮次并生成摘要、工具调用与结果不拆散、最近单元保留、摘要上限与省略标记、`summarySystemMessage` 与消息字符估算、小上下文工具结果截短并标注、被压消息/增量摘要返回 |
-| 单元：代码索引 | `packages/core/test/index.test.ts` | 30 | 标识符切分、BM25 排序与增量、符号切块行号、`CodeIndex` 构建/刷新/截断/进度、存档往返与版本未变不触发 Core 重读/切块、新增/变更/删除校准、损坏/旧版回退、读写失败降级、截断与超大文件计数回滚 |
+| 单元：代码索引 | `packages/core/test/index.test.ts` | 32 | 标识符切分、BM25 排序与增量、符号切块行号、`CodeIndex` 构建/刷新/截断/进度、存档往返与版本未变不触发 Core 重读/切块、新增/变更/删除校准、连续编辑合并写、多窗口旧存档按版本校准收敛、损坏/旧版回退、读写失败降级、截断与超大文件计数回滚 |
 | 单元：权限 / 审批往返 / 工具 / 回滚 | `packages/core/test/{permission,permission-broker,tools,checkpoint}.test.ts` | 31 / 6 / 36 / 8 | 路径逃逸与模式、审批超时拒绝、工具经壳执行与拒绝零 IPC、诊断过滤与截断、`run_terminal` 审批/越界/超时/截断、快照幂等 |
 | 单元：终端输出截断 | `packages/core/test/terminal-output.test.ts` | 10 | 头 25%/尾 75% 预算、永不超上限、多字节不留 `U+FFFD`、正好等于上限不算截断、退化只留尾 |
 | 契约：零原生模块 | `packages/core/scripts/check-plain.ts` | 规则集 | Core 里没有 fs/child_process/IDE API 依赖 |
 | 冒烟：壳链路 | `extensions/vscode/test/smoke.mjs` | 22 项断言 | 壳取设置+密钥 → 下发 provider 配置 → 真流式 SSE → 事件到 webview；含 LM Provider 列模型 → 经 Core 流式补全 → `progress` 文本增量；6 个只读 `LanguageModelTool` 经 Core `tool/invoke` 读真文件、越界被拒；未保存 buffer 编辑通知经 300ms 防抖刷新索引，且 `index_l1_v1` 经壳 storage 落盘（stub VS Code API + 真 Core/假端点） |
 | 逻辑：JetBrains 配置判定 | `extensions/jetbrains/tools/ProviderConfigCheck.kt`（`pnpm check:jb`） | 14 | 没 key 该不该下发、apiKey 省略 vs 空串、未知 provider 回落（kotlinc 直跑） |
-| 逻辑：JetBrains 文件枚举/检索/glob | `extensions/jetbrains/tools/FileOpsCheck.kt`（`pnpm check:jb`） | 20 | 真实临时目录上的递归、深度/条数上限、忽略规则、正则与非法正则、`**`/`*`/`?` glob 与截断 |
+| 逻辑：JetBrains 文件枚举/检索/glob | `extensions/jetbrains/tools/FileOpsCheck.kt`（`pnpm check:jb`） | 23 | 真实临时目录上的递归、深度/条数上限、忽略规则、正则与非法正则、`**`/`*`/`?`/花括号 glob 与截断；根/嵌套 `.gitignore` 的锚定、取反、目录剪枝同时覆盖 glob 与检索 |
+| 逻辑：VS Code 文件枚举/检索/glob | `extensions/vscode/test/file-ops.test.mjs` | 16 | 假宿主上的列目录/检索/glob，含深度与条数上限、二进制跳过、单文件读失败隔离、根/嵌套 `.gitignore`、花括号 glob 与内置跳过目录 |
 | 逻辑：VS Code 上下文采集 | `extensions/vscode/test/context.test.mjs` | 4 | 无活动编辑器返回空、选区/诊断/当前文件顺序与路径归一、诊断过滤（仅 error/warning、≤20）、诊断失败不拦 prompt、巨文件不整份传 |
 | 逻辑：VS Code 诊断取数 | `extensions/vscode/test/diagnostics.test.mjs` | 12 | 假 host 上的严重级映射、1-based 行列、`code` 归一、排序与截断、打不开跳过不计 `analyzed` |
 | 逻辑：JetBrains 诊断换算 | `extensions/jetbrains/tools/DiagnosticsCheck.kt`（`bash scripts/check-diagnostics.sh`，也含在 `pnpm check:jb`） | 11 | 四级别映射与 `compareTo` 兜底、offset→1-based 行列、error 优先排序、`minSeverity` 过滤、截断边界、可选字段缺失不写 null |
@@ -169,7 +170,8 @@ diff 预览、审批策略抽成不碰 IDE API 的 `WritePlan` / `ApprovalPolicy
 | 真实 VS Code Chat 界面工具回灌 | Provider 与 `LanguageModelTool` 分别验证通过，但 Chat Agent 是否在真实 UI 里自动调用并回灌未验证 | 在带 Chat Agent 的 VS Code 中按 README 手测 |
 | 权限审批与回滚的人工真机手测 | JetBrains 审批弹窗未人工点过；回滚菜单/命令未人工点过（回滚底层已由隔离 IDEA 自动脚本验证） | M1 收尾（见 [ADR-0003](../adr/0003-permission-and-rollback-are-m1-gate.md)） |
 | 会话恢复的壳侧真机手测 | Core 跨进程恢复与 VS Code 壳重启恢复已有自动化覆盖；JetBrains 仅覆盖存档纯逻辑与编译，**未在真 IDEA 验证重启恢复和历史渲染**；真实外部模型端点未验证 | 在真 IDE 用例：发消息 → 关 IDE/重启 → 重开面板确认历史与续聊；再补真实模型往返 |
-| 索引编辑刷新的壳侧真机手测 | Core 缓存/校准由单测与 e2e 覆盖，VS Code 冒烟覆盖未保存 buffer 编辑通知与 `index_l1_v1` 落盘；JetBrains 的 `DocumentListener` 与 `fs/stat.version` 仅通过编译与既有纯逻辑检查，**未在真 IDEA 验证编辑后自动刷新** | 在真 IDEA 打开带索引的 Kotlin/TS 文件，编辑但不保存 → 调 `find_symbol` 确认新符号可见；再重启确认缓存复用 |
+| 索引编辑刷新的壳侧真机手测 | Core 缓存/校准、连续编辑合并写与多窗口旧存档版本校准均由单测覆盖，VS Code 冒烟覆盖未保存 buffer 编辑通知与 `index_l1_v1` 落盘；JetBrains 的 `DocumentListener` 与 `fs/stat.version` 仅通过编译与既有纯逻辑检查，**未在真 IDEA 验证编辑后自动刷新** | 在真 IDEA 打开带索引的 Kotlin/TS 文件，编辑但不保存 → 调 `find_symbol` 确认新符号可见；再重启确认缓存复用 |
+| 多窗口并发写入的真机验证 | 单测只证明“旧窗口后写整份存档后，新窗口按版本校准能收敛”；没有跨进程锁、没有真双窗口并发写压力测试 | 在真 IDE 开两个窗口同仓库交替编辑与重启，确认最终索引包含两边的最新内容 |
 
 ### 5.4 帧契约：TS 与 Kotlin 跑同一批字节（2026-12-29）
 

@@ -43,7 +43,7 @@ JetBrains 侧现在也有写能力了：`request/permission` 弹原生审批框�
 | `extensions/jetbrains/src/main/kotlin/.../IdeCheckpointHost.kt` | 生产宿主：影子仓库 `PathManager.getSystemPath()/vibecoding/checkpoints/<sha256 前16位>`，git 子进程，读写委托 `EditorGateway` |
 | `packages/core/src/server.ts` | turn 循环（工具调用、刹车、事件发射）、`request/permission` 接线、`checkpoint/*` 转发 |
 
-八个工具：`read_file`（带行号切片、优先读未保存 buffer）、`list_dir`（尊重 IDE 忽略规则）、
+八个工具：`read_file`（带行号切片、优先读未保存 buffer）、`list_dir`（默认跳过隐藏项与 VCS 目录）、
 `search_files`（字面量/正则 + glob 过滤）、`find_symbol`（按符号名/关键词定位）、
 `file_outline`（列文件符号大纲）、`get_diagnostics`（读 IDE 对指定文件的编译诊断）——
 六个 risk 为 `read`；`write_file`（整文件覆盖）risk 为 `write`，做事方式见 §4.2；
@@ -200,7 +200,7 @@ JetBrains `CheckpointStore.kt` + `IdeCheckpointHost.kt`）。Core 不碰文件�
 而纯全文检索（`search_files`）拿到的是几十条命中行，模型还得自己猜哪条是声明。
 
 链路：`find_symbol` → 索引没建就先建（有 `storage` 能力时先读 `index_l1_v1` 并逐文件用 `fs/stat.version` 校准）
-→ 需要重建时 `fs/glob` 按扩展名逐个枚举（`**/*.ts`、`**/*.kt`…）
+→ 需要重建时 `fs/glob` 用一次花括号枚举源码扩展名（`**/*.{ts,tsx,...,scala}`）
 → 并发 `fs/read`（8 路，单文件 >200KB 跳过，最多 400 个文件）→ `chunker` 切符号块
 → `tokenize` + BM25 建倒排 → 名称加权排序（全等 +6 / 前缀 +3 / 包含 +1.5 / 全部查询词都在名字里 +2）。
 `write_file` 成功后刷新该文件；两端壳在用户编辑文档后经 `editor/changed`（300ms 防抖）通知 Core 刷新，
@@ -217,8 +217,11 @@ VS Code 的 `fs/read`/`fs/stat` 优先使用打开缓冲区（含未保存内容
    变更的补读，消失的移除；壳计算版本时仍可能读取内容——VS Code 磁盘文件算 sha1，JetBrains 对可见文本算哈希）。缺失、损坏或版本不符的缓存被丢弃并重建；缓存读写失败只记 stderr，不阻断索引与对话。
    没有声明 storage 的壳仍只在内存里建索引。
 
-壳侧的 `fs/glob` 差异见 §5.1：VS Code 尊重 ignore 规则，JetBrains 不读 `.gitignore`
-（所以 IDEA 里可能把 `build/` 里的产物也索引进去，靠硬编码跳过目录缓解）。
+壳侧的 `fs/glob` / `fs/search` 都先在自己的遍历阶段应用 `.gitignore`，再应用 glob 上限（见 §5.1）：
+两端都读根与嵌套 `.gitignore`，支持 `!`、目录规则、锚定、`**`/`*`/`?` 与常见字符类，并跳过
+`.git` 及常见依赖/构建目录。明确不支持全局 gitignore、`.git/info/exclude` 与 IDE exclusion；
+被忽略目录不再下钻，所以不能把忽略目录里的单个文件用 `!` 捞回来。VS Code 侧不再沿用
+`files.exclude` / `search.exclude` 语义，改用与 JetBrains 一致、可测试的规则。
 
 ## 4.6 诊断回灌（`get_diagnostics` / 写完自动查一次）
 
@@ -334,13 +337,15 @@ Core 只发 `terminal/run`，进程起在壳那边（Core 不许 `child_process`
 - ⚠️ **诊断回灌没有真机验证**：两端壳的取数都只验证了"纯逻辑单测 + 编译/打包通过"，
   没有在真项目里跑过一次真实的 `diagnostics/get`。轮询窗口（VS Code 3×150ms）、
   IDEA 的 daemon 时序是否够用**没有任何真实数据**；刚写完立刻查可能拿到旧高亮（见 §4.6）
-- ⚠️ JetBrains 侧检索与 `fs/glob` 仍不读 ignore 规则（见 §5.1）
+- ⚠️ 两端 `.gitignore` 只是工作区最小实现：不支持全局 gitignore、`.git/info/exclude`、IDE exclusion，也不支持在被忽略目录内用 `!` 捞回文件（见 §5.1）
 - ⚠️ **代码索引是词法层，不是语义检索**：没有向量/嵌入，同义词、自然语言问句（"哪里在扣款"）
   命中率靠关键词，不靠理解；没有真解析器，注释/字符串里的花括号会切歪（见 §4.5）
 - ⚠️ 索引缓存按工作区经壳存储隔离，但没有跨进程锁：多窗口同仓库会各建一份内存索引，
-  并可能先后覆盖同一个 `index_l1_v1`；窗口打开期间靠各自壳的 `editor/changed` 刷新，
-  没有文件系统 watcher。未声明 storage 的壳不落盘；JetBrains 的编辑监听目前只有编译验证，
-  **未在真 IDEA 中人工验证编辑后的自动刷新**（VS Code 冒烟已覆盖未保存 buffer 场景）
+  缓存为整份存档、后写者覆盖先写者；编辑后的写入延后 1 秒合并，构建与 shutdown 会 flush。
+  下次加载会按 `fs/stat.version` 校准，因此旧窗口的陈旧存档不会永久覆盖新内容；但窗口同时打开时
+  没有跨窗口实时失效，仍靠各自壳的 `editor/changed` 刷新，没有文件系统 watcher。未声明 storage 的壳
+  不落盘；JetBrains 的编辑监听目前只有编译验证，**未在真 IDEA 中人工验证编辑后的自动刷新**
+  （VS Code 冒烟已覆盖未保存 buffer 场景）
 - ⚠️ `indexStatus` 只覆盖扫描阶段，没有分阶段百分比；`index/status` 方法仍未注册
 - ⚠️ 索引的真实工程压力（几十万行、几万文件）**没有实测**：`maxFiles=400` 是保守默认值
 
@@ -349,12 +354,12 @@ Core 只发 `terminal/run`，进程起在壳那边（Core 不许 `child_process`
 | | VS Code | JetBrains |
 |---|---|---|
 | 列目录 | `workspace.fs.readDirectory` + 自写递归 | `java.io.File.listFiles` + 自写递归 |
-| 检索候选 | `workspace.findFiles`（**尊重** `.gitignore` / `files.exclude` / `search.exclude`） | 自写递归（**不读** ignore 规则，这是已知缺口） |
-| 文件枚举 `fs/glob` | `workspace.findFiles(RelativePattern(第一个工作区根))`，`\` 归一成 `/`，去重排序 | 自写 glob（`**`/`*`/`?`，大小写不敏感，跳过 `node_modules`/`build`/`dist`/`.gradle`/`.idea`/`vendor`/`target` 与点开头目录）；**截断时返回的是遍历序前缀，不是全局字典序前 N** |
+| 检索候选 | 自写递归，读根/嵌套 `.gitignore` + 内置跳过目录（隐藏文件仍可搜，`.git` 不搜） | 自写递归，读根/嵌套 `.gitignore` + 内置跳过目录（隐藏文件仍可搜，`.git` 不搜） |
+| 文件枚举 `fs/glob` | 自写遍历，读根/嵌套 `.gitignore` + 内置跳过目录，支持 `**`/`*`/`?`/花括号；`\` 归一成 `/`，去重排序；大小写敏感 | 自写 glob（`**`/`*`/`?`/花括号，大小写不敏感，跳过 `node_modules`/`build`/`dist`/`.gradle`/`.idea`/`vendor`/`target` 与点开头目录）；**截断时返回的是遍历序前缀，不是全局字典序前 N** |
 | `request/permission` | 面板审批卡片（允许一次 / 本轮同类都允许 / 改参数 / 拒绝），面板不可见时回落原生 modal；`read` 自动放行 | 原生 `DialogWrapper` 弹窗（同上四选一，带 diff 预览）；`read` 自动放行，弹窗起不来时 fail closed |
 | `fs/write` | ✅ `WorkspaceEdit` 或 `writeFile` + `baseVersion` 校验 + `conflict` | ✅ `Document.setText` + `WriteCommandAction`（进 undo 栈），`appliedVia: "psi"`，版本口径 `sha256:<hex>` |
 | `checkpoint/*` | ✅ 影子 git 仓库：`create` / `settle` / `list` / `restore`（命令「回滚到某个版本」） | ✅ 影子仓库在 IDE 系统目录；快照覆盖未保存缓冲区，回滚已打开文件进 undo 栈、未打开走 VFS；菜单「回滚到某个版本…」；二进制文件只报冲突 |
-| 逻辑单测 | `extensions/vscode/test/file-ops.test.mjs`（含 4 例 glob，真实临时目录；`pnpm --filter vibecoding-vscode test` 共 34 例） | `extensions/jetbrains/tools/FileOpsCheck.kt`（20 项，真实临时目录） |
+| 逻辑单测 | `extensions/vscode/test/file-ops.test.mjs`（16 例，真实临时目录宿主；`pnpm --filter vibecoding-vscode test` 共 66 例） | `extensions/jetbrains/tools/FileOpsCheck.kt`（23 项，真实临时目录） |
 | 写/审批逻辑单测 | `extensions/vscode/test/*.test.mjs`（含乐观锁与冲突） | `extensions/jetbrains/tools/WritePlanCheck.kt`（17 例：版本口径、换行归一、乐观锁、diff 预览、审批策略）；`tools/CheckpointCheck.kt`（14 例真 git 回滚点断言） |
 | 命令 | `pnpm --filter vibecoding-vscode test` | `bash scripts/check-file-ops.sh`、`bash scripts/check-write-plan.sh`、`bash scripts/check-checkpoints.sh`（`pnpm check:jb` 内含） |
 
@@ -407,8 +412,8 @@ Core 只发 `terminal/run`，进程起在壳那边（Core 不许 `child_process`
   `paths` 为空直接失败且不发 IPC、写完自动回灌带上 errors/warnings、
   未声明能力时完全不发 `diagnostics/get`、诊断查询抛错不影响写入成功
 - `packages/protocol/src/framing.test.ts`：新 op 的默认值与边界、工具入参 schema
-- `extensions/vscode/test/file-ops.test.mjs`（12 例）与
-  `extensions/jetbrains/tools/FileOpsCheck.kt`（12 例）：两端列目录/检索的真逻辑
+- `extensions/vscode/test/file-ops.test.mjs`（16 例）与
+  `extensions/jetbrains/tools/FileOpsCheck.kt`（23 例）：两端列目录/检索/glob 的真逻辑，含 `.gitignore` 与花括号
 - `extensions/vscode/test/diagnostics.test.mjs`（12 例，假 host）与
   `extensions/jetbrains/tools/DiagnosticsCheck.kt`（11 例，纯 kotlinc 编译运行）：
   严重级映射、1-based 行列换算、`code` 三种形态归一、按严重级排序、超限截断与边界、

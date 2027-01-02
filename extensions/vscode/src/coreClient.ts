@@ -768,23 +768,6 @@ export class CoreClient {
         const bytes = await vscode.workspace.fs.readFile(self.uri(self.toAbsolute(path)))
         return Buffer.from(bytes).toString('utf8')
       },
-      /**
-       * 用 findFiles 而不是自己遍历整棵树：这样 .gitignore / files.exclude /
-       * search.exclude 的语义由 VS Code 给出，我们不用再实现一遍（也实现不对）。
-       */
-      async findFiles(options) {
-        // 限定在第一个工作区根内找：多根工作区里 `**/*` 会跨根，
-        // 拿回来的相对路径会变成 `../另一个仓/x`，对模型毫无意义
-        const folder = vscode.workspace.workspaceFolders?.[0]
-        if (!folder) throw new Error('没有打开的工作区文件夹，无法检索文件')
-        const pattern = new vscode.RelativePattern(folder, options.glob ?? '**/*')
-        // limit 只在 glob 枚举里显式传（多取 1 条判断截断）；检索维持原来的 2000 上限
-        const uris = await vscode.workspace.findFiles(pattern, undefined, options.limit ?? 2000)
-        // asRelativePath 给出工作区相对路径；Windows 上是反斜杠，协议里统一成 `/`
-        return uris
-          .map((u) => vscode.workspace.asRelativePath(u, false).split('\\').join('/'))
-          .filter((p) => !p.startsWith('../'))
-      },
     }
   }
 

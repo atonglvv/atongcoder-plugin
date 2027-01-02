@@ -33,6 +33,7 @@ trap 'rm -rf "$OUT"' EXIT
 "$KOTLINC" \
   -d "$OUT" \
   "$ROOT"/extensions/jetbrains/src/main/kotlin/dev/vibecoding/jetbrains/FileOps.kt \
+  "$ROOT"/extensions/jetbrains/src/main/kotlin/dev/vibecoding/jetbrains/GitIgnore.kt \
   "$ROOT"/extensions/jetbrains/tools/FileOpsCheck.kt
 
 KTLIB="$(dirname "$KOTLINC")/../lib/kotlin-stdlib.jar"

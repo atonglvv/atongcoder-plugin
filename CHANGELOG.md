@@ -7,6 +7,19 @@
 
 ## [Unreleased]
 
+### 加固（L1 索引工程边界）
+
+- Core 源码枚举从“每个扩展名各扫一遍”合并为一次花括号 `fs/glob`，减少大仓库重复遍历；对应假壳与
+  协议用例同步支持 `{a,b}` 扩展名
+- 两端壳的 `fs/glob` 与 `fs/search` 在壳侧遍历阶段应用根/嵌套 `.gitignore`（支持 `!`、目录规则、
+  锚定、`**`/`*`/`?` 与花括号）并跳过常见依赖/构建目录，过滤发生在 glob 上限之前；明确不支持全局
+  gitignore、`.git/info/exclude` 与 IDE exclusion，VS Code 侧不再沿用 `files.exclude`/`search.exclude`
+- 索引缓存写入改为 1 秒合并延迟：连续编辑只落盘一次，`build` 与 shutdown 立即 flush；
+  新增多窗口单测验证旧窗口后写整份存档后，新窗口仍按文件版本校准收敛
+- 测试：Core 索引 32 项、e2e 40 项；JetBrains `FileOps` 23 项、VS Code `file-ops` 16 项（均覆盖
+  glob 与检索的 `.gitignore`）；`pnpm verify`（protocol 41 + core 212 + MCP 9 + VS Code 66 + 冒烟）通过
+- **验证边界**：没有跨进程锁；未在真双窗口/真 IDE 中做并发写压力测试，JetBrains 编辑刷新仍仅编译验证
+
 ### 新增（L1 索引落盘缓存与编辑后刷新）
 
 - 新增 `packages/core/src/index/cache.ts`：L1 索引存档 `IndexArchive v1` 严格校验

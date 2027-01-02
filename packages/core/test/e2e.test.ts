@@ -19,6 +19,14 @@ const WORKSPACE_ROOT = join(HERE, '..', '..', '..')
 
 type Json = Record<string, unknown>
 
+/** 按 Core 现在发出的源码扩展名花括号 glob 匹配假壳里的文件 */
+function matchesSourceGlob(pattern: string, path: string): boolean {
+  const m = /\.(?:\{([^}]+)\}|([A-Za-z0-9]+))$/.exec(pattern)
+  if (m === null) return true
+  const exts = (m[1] ?? m[2] ?? '').split(',')
+  return exts.some((ext) => path.toLowerCase().endsWith(`.${ext.toLowerCase()}`))
+}
+
 /** 本地假模型端点：真实 HTTP + 真实 SSE，用来验证"网络这段真的通了" */
 async function startMockModel(opts: {
   chunks: string[]
@@ -681,8 +689,8 @@ describe('Core 端到端', () => {
         const op = params['op']
         if (op === 'fs/glob') {
           globCalls++
-          // 只让 *.ts 命中：验证 Core 是按扩展名逐个 glob，而不是把整棵树读进来
-          const hit = String(params['pattern']).endsWith('.ts')
+          // Core 一次请求全部源码扩展名；假壳只放行 .ts，验证聚合后确实拿到源码
+          const hit = matchesSourceGlob(String(params['pattern']), 'src/user.ts')
           c.respond(msg['id'], { files: hit ? ['src/user.ts'] : [], truncated: false })
         } else if (op === 'fs/read') {
           readCalls++
@@ -701,7 +709,7 @@ describe('Core 端到端', () => {
 
       await promptPromise
       expect(sawTurnEnd).toBe(true)
-      expect(globCalls).toBeGreaterThan(1)
+      expect(globCalls).toBe(1)
       expect(readCalls).toBeGreaterThanOrEqual(1)
 
       // 索引进度必须被推到壳上（用户看得见"在建索引"，而不是以为卡住了）
@@ -760,8 +768,9 @@ describe('Core 端到端', () => {
         ops.push(op)
         const path = String(params['path'] ?? '')
         if (op === 'fs/glob') {
-          const ext = String(params['pattern']).replace('**/*.', '')
-          const matched = Object.keys(files).filter((p) => p.endsWith(`.${ext}`)).sort()
+          const matched = Object.keys(files)
+            .filter((p) => matchesSourceGlob(String(params['pattern']), p))
+            .sort()
           c.respond(msg['id'], { files: matched, truncated: false })
         } else if (op === 'fs/read') {
           const file = files[path]

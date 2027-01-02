@@ -31,8 +31,8 @@ async function makeTree() {
   return root
 }
 
-/** 用 node:fs 充当 VS Code 的最小宿主；ignoreHidden 模拟 findFiles 的 .gitignore 行为 */
-function hostFor(root, { findFiles } = {}) {
+/** 用 node:fs 充当 VS Code 的最小宿主 */
+function hostFor(root) {
   const abs = (p) => join(root, p === '' || p === '.' ? '' : p)
   return {
     async readDirectory(dir) {
@@ -50,53 +50,7 @@ function hostFor(root, { findFiles } = {}) {
       const { readFile } = await import('node:fs/promises')
       return await readFile(abs(p), 'utf8')
     },
-    async findFiles(options) {
-      if (findFiles) return await findFiles(options)
-      return ['src/a.ts', 'src/deep/b.ts', 'README.md', 'src/logo.bin']
-    },
   }
-}
-
-/** 把简单 glob（`**` 与 `*`）转成正则，仅够测试用；真实 glob 语义由 VS Code 的 findFiles 负责 */
-function globToRegExp(glob) {
-  const segs = glob.split('/')
-  let re = ''
-  for (let i = 0; i < segs.length; i++) {
-    const seg = segs[i]
-    if (seg === '**') {
-      re += i === segs.length - 1 ? '.*' : '(?:.*/)?'
-      continue
-    }
-    if (i > 0 && segs[i - 1] !== '**') re += '/'
-    re += seg.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]*')
-  }
-  return new RegExp('^' + re + '$')
-}
-
-/** 真实遍历临时工作区来当 findFiles：测的是真实的跨层路径与 limit 截断 */
-function realFindFiles(root) {
-  return async ({ glob = '**/*', limit = 2000 } = {}) => {
-    const { readdir } = await import('node:fs/promises')
-    const all = []
-    const walk = async (dir, prefix) => {
-      for (const e of await readdir(absPath(root, dir), { withFileTypes: true })) {
-        const rel = prefix === '' ? e.name : `${prefix}/${e.name}`
-        if (e.isDirectory()) {
-          if (e.name === '.git') continue // 模拟 findFiles 默认排除 .git
-          await walk(rel, rel)
-        } else {
-          all.push(rel)
-        }
-      }
-    }
-    await walk('', '')
-    const matcher = globToRegExp(glob)
-    return all.filter((p) => matcher.test(p)).sort().slice(0, limit)
-  }
-}
-
-function absPath(root, p) {
-  return join(root, p)
 }
 
 test('列目录：只展开一层时不含孙辈', async () => {
@@ -201,8 +155,13 @@ test('检索：字面量、行号与列号、每行多处命中', async () => {
       maxResults: 100,
     })
     const hits = result.matches.map((m) => `${m.path}:${m.line}:${m.column}`)
-    assert.deepEqual(hits, ['README.md:1:10', 'src/a.ts:2:4', 'src/deep/b.ts:1:1'])
-    assert.equal(result.matches[1].preview, '// TODO: beta')
+    assert.deepEqual(hits, [
+      '.hidden/secret.txt:1:1',
+      'README.md:1:10',
+      'src/a.ts:2:4',
+      'src/deep/b.ts:1:1',
+    ])
+    assert.equal(result.matches.find((m) => m.path === 'src/a.ts').preview, '// TODO: beta')
   } finally {
     await rm(root, { recursive: true, force: true })
   }
@@ -290,15 +249,23 @@ test('检索：正则写错要明确报错，而不是静默返回空', async ()
 test('检索：单个文件读失败不影响其它文件', async () => {
   const root = await makeTree()
   try {
-    const host = hostFor(root, { findFiles: async () => ['broken.ts', 'src/a.ts'] })
+    const base = hostFor(root)
+    const host = {
+      ...base,
+      async readFile(path) {
+        if (path === 'src/deep/b.ts') throw new Error('boom')
+        return await base.readFile(path)
+      },
+    }
     const result = await searchFiles(host, {
-      query: 'alpha',
+      query: 'TODO',
       isRegex: false,
       caseSensitive: false,
       maxResults: 10,
     })
-    assert.equal(result.matches.length, 1)
-    assert.equal(result.matches[0].path, 'src/a.ts')
+    assert.ok(!result.matches.some((m) => m.path === 'src/deep/b.ts'))
+    assert.ok(result.matches.some((m) => m.path === 'src/a.ts'))
+    assert.ok(result.matches.some((m) => m.path === '.hidden/secret.txt'))
   } finally {
     await rm(root, { recursive: true, force: true })
   }
@@ -307,10 +274,10 @@ test('检索：单个文件读失败不影响其它文件', async () => {
 test('glob：**/*.ts 跨层命中且按字典序返回', async () => {
   const root = await makeTree()
   try {
-    const result = await globFiles({ findFiles: realFindFiles(root) }, '**/*.ts', 100)
+    const result = await globFiles(hostFor(root), '**/*.ts', 100)
     assert.deepEqual(result.files, ['src/a.ts', 'src/deep/b.ts', 'tests/z.ts'])
     assert.equal(result.truncated, false)
-    // .git 里的 .ts 不该出现（findFiles 尊重 ignore 规则）
+    // .git / .hidden 里的 .ts 不该出现（遍历时跳过 VCS 与隐藏目录）
     assert.ok(!result.files.some((f) => f.startsWith('.git/')))
   } finally {
     await rm(root, { recursive: true, force: true })
@@ -320,7 +287,7 @@ test('glob：**/*.ts 跨层命中且按字典序返回', async () => {
 test('glob：超过 limit 时 truncated 为 true，且只返回 limit 条', async () => {
   const root = await makeTree()
   try {
-    const result = await globFiles({ findFiles: realFindFiles(root) }, '**/*.ts', 2)
+    const result = await globFiles(hostFor(root), '**/*.ts', 2)
     assert.equal(result.files.length, 2)
     assert.equal(result.truncated, true)
     // 多取的那条只用于判断截断，不能出现在结果里
@@ -333,20 +300,69 @@ test('glob：超过 limit 时 truncated 为 true，且只返回 limit 条', asyn
 test('glob：没有命中时返回空列表且不标截断', async () => {
   const root = await makeTree()
   try {
-    const result = await globFiles({ findFiles: realFindFiles(root) }, '**/*.kt', 100)
+    const result = await globFiles(hostFor(root), '**/*.kt', 100)
     assert.deepEqual(result, { files: [], truncated: false })
   } finally {
     await rm(root, { recursive: true, force: true })
   }
 })
 
-test('glob：反斜杠路径归一成 / 且去重', async () => {
-  const root = await makeTree()
+test('glob/search：.gitignore 根/嵌套规则、取反、花括号与内置跳过目录', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'vibecoding-ignore-'))
   try {
-    const findFiles = async () => ['tests\\z.ts', 'src/a.ts', 'src/a.ts']
-    const result = await globFiles({ findFiles }, '**/*.ts', 10)
-    assert.deepEqual(result.files, ['src/a.ts', 'tests/z.ts'])
+    await mkdir(join(root, 'src/nested'), { recursive: true })
+    await mkdir(join(root, 'src/local'), { recursive: true })
+    await mkdir(join(root, 'ignored'), { recursive: true })
+    await mkdir(join(root, 'node_modules/pkg'), { recursive: true })
+    await writeFile(join(root, '.gitignore'), '# comment\nignored/\n*.log\n!keep.log\n/root-only.ts\n')
+    await writeFile(join(root, 'src/.gitignore'), 'local/\n*.tmp\n!keep.tmp\n')
+    await writeFile(join(root, 'src/keep.ts'), 'needle keep\n')
+    await writeFile(join(root, 'src/keep.kt'), 'needle keep\n')
+    await writeFile(join(root, 'src/nested/ok.ts'), 'needle ok\n')
+    await writeFile(join(root, 'src/nested/root-only.ts'), 'needle rooted\n')
+    await writeFile(join(root, 'src/x.tmp'), 'needle dropped\n')
+    await writeFile(join(root, 'src/keep.tmp'), 'needle keep\n')
+    await writeFile(join(root, 'src/drop.log'), 'needle dropped\n')
+    await writeFile(join(root, 'keep.log'), 'needle keep\n')
+    await writeFile(join(root, 'root-only.ts'), 'needle dropped\n')
+    await writeFile(join(root, 'ignored/z.ts'), 'needle dropped\n')
+    await writeFile(join(root, 'src/local/x.ts'), 'needle dropped\n')
+    await writeFile(join(root, 'node_modules/pkg/index.ts'), 'needle dropped\n')
+
+    const result = await globFiles(hostFor(root), '**/*.{ts,kt,log,tmp}', 100)
+    assert.deepEqual(result.files, [
+      'keep.log',
+      'src/keep.kt',
+      'src/keep.tmp',
+      'src/keep.ts',
+      'src/nested/ok.ts',
+      'src/nested/root-only.ts',
+    ])
     assert.equal(result.truncated, false)
+
+    const brace = await globFiles(hostFor(root), '**/*.{ts,kt}', 100)
+    assert.deepEqual(brace.files, [
+      'src/keep.kt',
+      'src/keep.ts',
+      'src/nested/ok.ts',
+      'src/nested/root-only.ts',
+    ])
+
+    // 检索与 glob 使用同一套 .gitignore / 内置跳过规则
+    const search = await searchFiles(hostFor(root), {
+      query: 'needle',
+      isRegex: false,
+      caseSensitive: false,
+      maxResults: 100,
+    })
+    assert.deepEqual(search.matches.map((m) => m.path), [
+      'keep.log',
+      'src/keep.kt',
+      'src/keep.tmp',
+      'src/keep.ts',
+      'src/nested/ok.ts',
+      'src/nested/root-only.ts',
+    ])
   } finally {
     await rm(root, { recursive: true, force: true })
   }

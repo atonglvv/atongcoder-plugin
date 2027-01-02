@@ -175,6 +175,90 @@ fun main() {
             val r = FileOps.search(root, "x*", true, false, "README.md", 5)
             assertTrue(r.matches.size <= 5, "命中数应有上限")
         }
+
+        // 单独的目录：验证 .gitignore 的根/嵌套规则、锚定、取反和目录剪枝
+        val ignoreRoot = Files.createTempDirectory("vibecoding-ignore").toFile()
+        try {
+            File(ignoreRoot, "src/nested").mkdirs()
+            File(ignoreRoot, "src/local").mkdirs()
+            File(ignoreRoot, "src/generated").mkdirs()
+            File(ignoreRoot, "ignored").mkdirs()
+            File(ignoreRoot, "docs").mkdirs()
+            File(ignoreRoot, ".gitignore").writeText(
+                """
+                # 注释与空行
+                ignored/
+                *.log
+                !keep.log
+                /root-only.ts
+                src/generated/
+                docs/local.md
+                """.trimIndent() + "\n",
+            )
+            File(ignoreRoot, "src/.gitignore").writeText("local/\n*.tmp\n!keep.tmp\n")
+            File(ignoreRoot, "src/keep.ts").writeText("NEEDLE keep\n")
+            File(ignoreRoot, "src/keep.kt").writeText("NEEDLE keep\n")
+            File(ignoreRoot, "src/keep.py").writeText("NEEDLE keep\n")
+            File(ignoreRoot, "src/nested/ok.ts").writeText("NEEDLE ok\n")
+            File(ignoreRoot, "src/nested/root-only.ts").writeText("NEEDLE rooted\n")
+            File(ignoreRoot, "src/x.tmp").writeText("NEEDLE dropped\n")
+            File(ignoreRoot, "src/keep.tmp").writeText("NEEDLE keep\n")
+            File(ignoreRoot, "src/drop.log").writeText("NEEDLE dropped\n")
+            File(ignoreRoot, "keep.log").writeText("NEEDLE keep\n")
+            File(ignoreRoot, "root-only.ts").writeText("NEEDLE dropped\n")
+            File(ignoreRoot, "ignored/z.ts").writeText("NEEDLE dropped\n")
+            File(ignoreRoot, "src/generated/y.ts").writeText("NEEDLE dropped\n")
+            File(ignoreRoot, "src/local/x.ts").writeText("NEEDLE dropped\n")
+            File(ignoreRoot, "docs/keep.md").writeText("NEEDLE keep\n")
+            File(ignoreRoot, "docs/local.md").writeText("NEEDLE dropped\n")
+
+            check("glob：读取根与嵌套 .gitignore，支持锚定/取反/目录剪枝") {
+                val r = FileOps.glob(ignoreRoot, "**/*.{ts,kt,py,md,log,tmp}", 500)
+                assertEquals(
+                    listOf(
+                        "docs/keep.md",
+                        "keep.log",
+                        "src/keep.kt",
+                        "src/keep.py",
+                        "src/keep.tmp",
+                        "src/keep.ts",
+                        "src/nested/ok.ts",
+                        "src/nested/root-only.ts",
+                    ),
+                    r.files,
+                    "文件",
+                )
+            }
+
+            check("glob：花括号任一扩展名命中") {
+                val r = FileOps.glob(ignoreRoot, "**/*.{ts,kt}", 500)
+                assertEquals(
+                    listOf("src/keep.kt", "src/keep.ts", "src/nested/ok.ts", "src/nested/root-only.ts"),
+                    r.files,
+                    "文件",
+                )
+            }
+
+            check("检索：读取根与嵌套 .gitignore，支持锚定/取反/目录剪枝") {
+                val r = FileOps.search(ignoreRoot, "NEEDLE", false, false, null, 500)
+                assertEquals(
+                    listOf(
+                        "docs/keep.md",
+                        "keep.log",
+                        "src/keep.kt",
+                        "src/keep.py",
+                        "src/keep.tmp",
+                        "src/keep.ts",
+                        "src/nested/ok.ts",
+                        "src/nested/root-only.ts",
+                    ),
+                    r.matches.map { it.path },
+                    "命中文件",
+                )
+            }
+        } finally {
+            ignoreRoot.deleteRecursively()
+        }
     } finally {
         root.deleteRecursively()
     }
@@ -183,5 +267,5 @@ fun main() {
         println("❌ FileOps 校验失败：$failures 项")
         kotlin.system.exitProcess(1)
     }
-    println("✅ FileOps 校验通过（20 项）")
+    println("✅ FileOps 校验通过（23 项）")
 }

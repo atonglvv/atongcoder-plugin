@@ -129,7 +129,7 @@ JetBrains 的写入与回滚都走 IDE API：写入和回滚已打开文件用 `
 
 ## 8. 当前不存在的部分（避免误以为有）
 
-- **索引只有 L1 词法层**：`index/build` 已注册，`find_symbol`/`file_outline` 走 `CodeIndex`（无向量）；索引在有 `storage` 能力的壳上以 `index_l1_v1` 落盘缓存，靠 `fs/stat.version` 校准和 `editor/changed` 刷新，损坏/旧版本回退重建；`index/status` 仍未注册，L2 语义检索未做
+- **索引只有 L1 词法层**：`index/build` 已注册，`find_symbol`/`file_outline` 走 `CodeIndex`（无向量）；源码枚举用一次花括号 glob，两端壳在遍历阶段应用工作区 `.gitignore`；索引在有 `storage` 能力的壳上以 `index_l1_v1` 落盘缓存，编辑后合并写（默认 1 秒），靠 `fs/stat.version` 校准和 `editor/changed` 刷新，损坏/旧版本回退重建，多窗口无跨进程锁但旧存档下次加载会校准收敛；`index/status` 仍未注册，L2 语义检索未做
 - **`permission/respond` 未注册**：外部应答审批仍未接；`session/load` 已由 Core 与两端壳接入（存档经壳 `storage/*` 落盘）
 - **JetBrains 写、终端、回滚点已实现但未人工点过**：`fs/write`、`terminal/run`、`checkpoint/*` 都有实现与断言，回滚点另经隔离 IDEA 自动链路验证；审批弹窗、终端和回滚菜单尚未在真 IDE 里人工操作
 - **MCP 只有 server，没有 client**：独立包 `packages/mcp` 让外部 MCP 客户端读写工作区；Core 不会消费外部 MCP 工具

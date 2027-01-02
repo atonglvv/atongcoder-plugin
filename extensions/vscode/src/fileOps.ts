@@ -7,6 +7,8 @@
 
 import type { FsListEntry, FsListResult, FsSearchMatch, FsSearchResult } from '@vibecoding/protocol'
 
+import { GitIgnore } from './gitignore.js'
+
 export interface DirEntry {
   name: string
   isDirectory: boolean
@@ -19,13 +21,6 @@ export interface FileOpsHost {
   readDirectory(dir: string): Promise<DirEntry[]>
   /** 读文本文件（相对工作区根） */
   readFile(path: string): Promise<string>
-  /**
-   * 枚举候选文件（相对路径）；VS Code 侧走 findFiles，因此天然尊重
-   * .gitignore / files.exclude / search.exclude
-   *
-   * limit 是"最多取几条"，用于 glob 枚举时多取 1 条判断是否截断。
-   */
-  findFiles(options: { glob?: string; limit?: number }): Promise<string[]>
 }
 
 export interface ListInput {
@@ -43,8 +38,11 @@ export interface SearchInput {
   maxResults: number
 }
 
-/** 无论用户怎么排除，这两个目录都不该被"列目录"展开：它们会让结果瞬间爆掉 */
+/** 无论用户怎么排除，这些目录都不该被"列目录"展开：它们会让结果瞬间爆掉 */
 const ALWAYS_SKIP = new Set(['.git', '.hg', '.svn'])
+
+/** 与 JetBrains 侧一致：索引/检索不进依赖与构建产物目录 */
+const SKIP_DIRS = new Set(['node_modules', 'build', 'dist', '.gradle', '.idea', 'vendor', 'target'])
 
 /** 检索的护栏：宁可少给结果也不要把 IDE 卡死 */
 const MAX_FILES_SCANNED = 2000
@@ -101,6 +99,163 @@ export async function listDirectory(host: FileOpsHost, input: ListInput): Promis
   return { entries, truncated, hiddenSkipped }
 }
 
+interface WalkOptions {
+  glob?: string
+  limit: number
+  includeHidden: boolean
+}
+
+/**
+ * 遍历工作区并按 glob 过滤。先读目录里的 `.gitignore` 再决定是否下钻，
+ * 这样被忽略的大目录不会占用 limit 名额；limit 判定发生在壳的遍历阶段。
+ *
+ * 说明：workspace.findFiles 的本地实现不读取 .gitignore，而 files.exclude /
+ * search.exclude 的语义这里也不再应用；索引/检索统一采用 .gitignore + 内置
+ * 依赖目录规则，以换取两个壳一致、可测试的枚举结果。
+ */
+async function walkWorkspaceFiles(
+  host: FileOpsHost,
+  options: WalkOptions,
+): Promise<{ files: string[]; truncated: boolean }> {
+  const matcher = globToRegExp(options.glob ?? '**/*')
+  const files: string[] = []
+  let truncated = false
+
+  const walk = async (dir: string, rel: string, ignore: GitIgnore): Promise<void> => {
+    if (truncated) return
+    let children: DirEntry[]
+    try {
+      children = await host.readDirectory(dir)
+    } catch {
+      return
+    }
+    children.sort((a, b) => a.name.localeCompare(b.name))
+
+    // 当前目录的 .gitignore 先加载；即使隐藏项不会返回，也要读取它
+    const ignoreEntry = children.find((child) => child.name === '.gitignore' && !child.isDirectory)
+    let localIgnore = ignore
+    if (ignoreEntry !== undefined) {
+      try {
+        const text = await host.readFile(joinRel(rel, '.gitignore'))
+        localIgnore = ignore.withFile(text, rel)
+      } catch {
+        // 读不到 ignore 文件时退回上层规则；不要让它阻断枚举
+      }
+    }
+
+    for (const child of children) {
+      if (truncated) return
+      if (isHidden(child.name) && !options.includeHidden) continue
+      if (ALWAYS_SKIP.has(child.name) || SKIP_DIRS.has(child.name)) continue
+      const childRel = joinRel(rel, child.name)
+      if (localIgnore.isIgnored(childRel, child.isDirectory)) continue
+      if (child.isDirectory) {
+        await walk(childRel, childRel, localIgnore)
+      } else if (matcher.test(childRel)) {
+        if (files.length >= options.limit) {
+          truncated = true
+          return
+        }
+        files.push(childRel)
+      }
+    }
+  }
+
+  await walk('', '', GitIgnore.empty())
+  return { files, truncated }
+}
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/** 支持 `**`、`*`、`?`、字符类与 `{a,b}`；Core 现在把源码扩展名合成一个花括号 glob */
+function globToRegExp(glob: string): RegExp {
+  return new RegExp(`^${globBody(glob)}$`)
+}
+
+function globBody(glob: string): string {
+  let out = ''
+  let i = 0
+  while (i < glob.length) {
+    const c = glob[i]!
+    if (c === '{') {
+      const close = matchingBrace(glob, i)
+      if (close < 0) {
+        out += '\\{'
+        i += 1
+      } else {
+        const parts = splitAlternatives(glob.slice(i + 1, close))
+        out += `(?:${parts.map((part) => globBody(part)).join('|')})`
+        i = close + 1
+      }
+    } else if (c === '*' && glob[i + 1] === '*') {
+      i += 2
+      if (glob[i] === '/') {
+        out += '(?:.*/)?'
+        i += 1
+      } else {
+        out += '.*'
+      }
+    } else if (c === '*') {
+      out += '[^/]*'
+      i += 1
+    } else if (c === '?') {
+      out += '[^/]'
+      i += 1
+    } else if (c === '[') {
+      const end = glob.indexOf(']', i + 1)
+      if (end < 0) {
+        out += '\\['
+        i += 1
+      } else {
+        let content = glob.slice(i + 1, end)
+        if (content.startsWith('!')) content = `^${content.slice(1)}`
+        out += `[${content}]`
+        i = end + 1
+      }
+    } else {
+      out += escapeRegex(c)
+      i += 1
+    }
+  }
+  return out
+}
+
+function matchingBrace(glob: string, open: number): number {
+  let depth = 0
+  for (let i = open; i < glob.length; i++) {
+    if (glob[i] === '{') depth += 1
+    if (glob[i] === '}') {
+      depth -= 1
+      if (depth === 0) return i
+    }
+  }
+  return -1
+}
+
+function splitAlternatives(text: string): string[] {
+  const parts: string[] = []
+  let current = ''
+  let depth = 0
+  for (const c of text) {
+    if (c === '{') {
+      depth += 1
+      current += c
+    } else if (c === '}') {
+      depth -= 1
+      current += c
+    } else if (c === ',' && depth === 0) {
+      parts.push(current)
+      current = ''
+    } else {
+      current += c
+    }
+  }
+  parts.push(current)
+  return parts.length <= 1 ? [text] : parts
+}
+
 export async function searchFiles(
   host: FileOpsHost,
   input: SearchInput,
@@ -121,7 +276,13 @@ export async function searchFiles(
   let filesScanned = 0
   let truncated = false
 
-  const candidates = (await host.findFiles(input.glob === undefined ? {} : { glob: input.glob })).sort()
+  // 多取一条用于识别"还有更多文件"，由 search 自己决定扫描上限
+  const walked = await walkWorkspaceFiles(host, {
+    glob: input.glob,
+    limit: MAX_FILES_SCANNED + 1,
+    includeHidden: true,
+  })
+  const candidates = walked.files.sort()
 
   for (const path of candidates) {
     if (filesScanned >= MAX_FILES_SCANNED) {
@@ -166,25 +327,23 @@ export async function searchFiles(
 /**
  * 按 glob 枚举工作区文件（供代码索引全量枚举用）。
  *
- * 与 listDirectory 不同，这里**不在 Node 侧自己遍历**：直接交给宿主（VS Code 的
- * workspace.findFiles），这样 `.gitignore` / `files.exclude` / `search.exclude`
- * 的语义由 IDE 给出，也不会把 `.git`、`node_modules` 之类拖进来。
- *
- * 截断判断：多取 1 条（limit + 1），排序后如果超过了 limit 就说明还有，
- * 多取的那 1 条不返回给调用方。
+ * 不再使用 workspace.findFiles：VS Code 的本地 findFiles 不读工作区 .gitignore，
+ * 被忽略的 node_modules 等会先占满 glob 上限。这里由壳按 .gitignore 与内置
+ * 依赖目录规则遍历，并在遍历阶段应用 limit，结果再统一成 `/` 并排序。
  */
 export async function globFiles(
-  host: Pick<FileOpsHost, 'findFiles'>,
+  host: FileOpsHost,
   pattern: string,
   limit: number,
 ): Promise<{ files: string[]; truncated: boolean }> {
   // Core 侧已校验 1..5000；这里再兜一层，避免调用方传 0 / 负数时多取逻辑失效
   const safeLimit = Math.max(1, Math.floor(limit))
-  const found = await host.findFiles({ glob: pattern, limit: safeLimit + 1 })
-
-  // VS Code 在 Windows 上给的是反斜杠；协议统一用 `/`，否则 Core 侧拼路径会错
-  // 多根工作区里同一路径可能出现两次，去重后排序，保证结果稳定、可复现
-  const files = Array.from(new Set(found.map((p) => p.split('\\').join('/')))).sort()
+  const walked = await walkWorkspaceFiles(host, {
+    glob: pattern,
+    limit: safeLimit + 1,
+    includeHidden: false,
+  })
+  const files = Array.from(new Set(walked.files.map((p) => p.split('\\').join('/')))).sort()
   const truncated = files.length > safeLimit
   return { files: truncated ? files.slice(0, safeLimit) : files, truncated }
 }

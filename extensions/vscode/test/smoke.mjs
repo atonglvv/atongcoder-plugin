@@ -250,23 +250,7 @@ const vscodeStub = {
       documentChangeHandler = fn
       return { dispose() {} }
     },
-    // 索引 fs/glob 走 findFiles；真临时目录递归列出文件
-    findFiles: async (pattern, _exclude, maxResults = 2000) => {
-      const ext = pattern.pattern.replace('**/*.', '')
-      const out = []
-      const walk = (dir) => {
-        for (const entry of readdirSync(dir, { withFileTypes: true })) {
-          if (entry.name === '.git' || entry.name === '.vibecoding') continue
-          const full = join(dir, entry.name)
-          if (entry.isDirectory()) walk(full)
-          else if (entry.isFile() && entry.name.endsWith(`.${ext}`)) {
-            out.push(vscodeStub.Uri.file(full))
-          }
-        }
-      }
-      walk(WS_ROOT)
-      return out.slice(0, maxResults)
-    },
+    // 索引/检索现在由壳遍历 readDirectory + readFile，并自行应用 .gitignore
     getConfiguration: () => ({
       get: (key, dflt) => {
         // 模拟用户在设置里填了端点与模型；密钥走 SecretStorage
@@ -282,6 +266,11 @@ const vscodeStub = {
         const s = statSync(uri.fsPath)
         return { type: s.isDirectory() ? 2 : 1, size: s.size }
       },
+      readDirectory: async (uri) =>
+        readdirSync(uri.fsPath, { withFileTypes: true }).map((entry) => [
+          entry.name,
+          entry.isDirectory() ? 2 : 1,
+        ]),
       readFile: async (uri) => Buffer.from(readFileSync(uri.fsPath)),
       writeFile: async (uri, bytes) => {
         const text = Buffer.from(bytes).toString('utf8')

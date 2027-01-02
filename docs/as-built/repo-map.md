@@ -52,7 +52,7 @@ vibecoding/
 | `scripts/pack.ts` | 191 | `TARGETS` 表（5 平台）→ `bun build --compile`，先确保 protocol 已构建 |
 | `scripts/check-plain.ts` | 154 | `plain:check`：扫 Core 源码禁止出现 fs/child_process/vscode/com.intellij 等符号 |
 | `test/e2e.test.ts` | — | 40 项端到端测试（真实 spawn 子进程 + 真 SSE + 假壳；含索引缓存跨重启复用、编辑通知刷新回写） |
-| `test/index.test.ts` | 501 | 30 项索引单测（切分/BM25/切块/增量刷新/截断/进度/磁盘缓存与版本校准/失败降级） |
+| `test/index.test.ts` | 560 | 32 项索引单测（切分/BM25/切块/增量刷新/截断/进度/磁盘缓存与版本校准/合并写/多窗口收敛/失败降级） |
 
 ### packages/mcp（独立 MCP server）
 
@@ -70,7 +70,8 @@ vibecoding/
 | `src/extension.ts` | — | 激活入口：注册命令、`LanguageModelChatProvider`（`vendor: vibecoding`）、6 个只读 `LanguageModelTool`、文档编辑监听（300ms 防抖发 `editor/changed`） |
 | `src/coreClient.ts` | — | 起子进程、**幂等懒启动 `ensureStarted()`**、握手、请求/响应配对、**实现 `request/editor` 的 `fs/*` / `diagnostics/get` / `terminal/run` / `checkpoint/*` / `open/show`**、`fs/write` 乐观锁 |
 | `src/terminal.ts` | 330 | `terminal/run` 的纯逻辑（不 import vscode）：`buildSpawn`（posix / win32 `cmd /d /s /c`）、有界累积、超时 SIGTERM→2s→SIGKILL、交互式启发式 |
-| `src/fileOps.ts` | 190 | 列目录 / 检索 / `fs/glob` 的纯逻辑（注入 `findFiles` 以便纯 node 单测） |
+| `src/fileOps.ts` | 349 | 列目录 / 检索 / `fs/glob` 的纯逻辑；自写遍历并应用 `.gitignore`、花括号 glob 与内置跳过目录（注入 `readDirectory`/`readFile` 以便纯 node 单测） |
+| `src/gitignore.ts` | 121 | 工作区 `.gitignore` 最小实现：根/嵌套规则、取反、目录规则、锚定、`**`/`*`/`?` |
 | `src/context.ts` | — | 上下文采集纯逻辑：活动编辑器选区 / 当前文件 / 诊断（error/warning ≤20 条；>200k 字符的巨文件不传） |
 | `src/chatPanel.ts` | — | Webview 面板：渲染事件流与恢复历史、CSP、主题颜色变量；首次发消息尝试 `session/load` 记录/恢复 `workspaceState` 会话 id |
 | `src/lmChatProvider.ts` | — | VS Code 原生 Chat 的 `LanguageModelChatProvider`：列模型、消息/工具翻译、流式文本、回传工具调用；列模型/补全前懒启动 Core |
