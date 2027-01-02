@@ -7,6 +7,14 @@
 
 ## [Unreleased]
 
+### 新增（黄金任务集首次真模型基线 + 真 provider 往返）
+
+- 2027-01-02 用 DeepSeek `deepseek-chat`（`https://api.deepseek.com/v1`）跑完整 30 个黄金任务：**30/30（100%）**；报告见 `golden/reports/live-2027-01-02T07-00-55-885Z.{json,md}`（本地忽略产物）
+- 本次基线指标：203 次工具调用（平均 6.8 步/任务，最少 4、最多 14），总耗时 235.8 秒（平均 7.9 秒）；输入 667,524 tokens（其中缓存命中 526,336）/ 输出 50,537 tokens；负向对照 30/30 `failed-as-expected`，可见测试 30/30 通过且未篡改
+- 真 provider 往返 `pnpm provider:live` 通过：握手、配置下发、probe（270ms）、会话、16 块流式文本、usage（input 1597 / output 16）；此前 2026-12-31 的余额 0 阻塞已解除
+- 文档同步：README、AGENTS、黄金任务集说明、测试策略与路线图把“没有 live 基线”更新为本次基线，同时保留小库评测壳、自动审批与 `diagnostics/get analyzed:0` 的边界声明
+- **验证边界**：本次只有单模型 `deepseek-chat` 一次 30 题运行，未做重复运行方差、多模型对比或真实 IDE 壳；不能据此推断真实项目上的成功率
+
 ### 新增（M3 内联指令 Cmd/Ctrl+I）
 
 - 协议新增 `capabilities.inlineEdit` 能力位与方法 `inline/edit`：壳传当前缓冲区、UTF-16 选区与指令，Core 只返回选区替换文本；参数校验选区非空/不越界、指令 1–2,000 字、文档 ≤1,000,000 字；取消复用 `model/cancel`（传 `requestId`）
@@ -212,7 +220,7 @@
   不再把请求发给没配 key 的目录项并误报「还没有 API Key」；新增单测（core 162 → 163）
 - `scripts/golden.mjs`：live 模式下 `turnEnd.stopReason === 'error'` 会把 `error` 事件的 code/detail
   写进报告 `error` 字段（之前报告里只有「隐藏测试未通过」，看不到失败原因）
-- 如实说明：live 模式仍未产出任何分数——2026-12-31 用本机 key 试跑，真端点鉴权通过但账户余额为 0（HTTP 402）
+- 如实说明（截至该版本）：live 模式仍未产出任何分数——2026-12-31 用本机 key 试跑，真端点鉴权通过但账户余额为 0（HTTP 402）
 
 ### 新增（M2 · 黄金任务集 v1：给 Agent 效果一个可重复的分数）
 

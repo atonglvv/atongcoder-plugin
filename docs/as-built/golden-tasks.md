@@ -100,14 +100,24 @@ scripts/golden.mjs            # 跑分器
 | 模式 | 命令 | 模型 | 能说明什么 |
 |---|---|---|---|
 | replay | `pnpm golden:replay`（CI 里跑） | **脚本化假模型**：按 `solution.json` 下发 `write_file` | 只证明「链路 + 判分器」能跑通、隐藏测试抓得住缺陷。**不衡量模型能力** |
-| live | `pnpm golden:live`（本地手动，要密钥） | 真 provider（`GOLDEN_BASE_URL` / `GOLDEN_API_KEY` / `GOLDEN_MODEL`） | 真实成功率 / 步数 / token 成本；**目前还没有数据**（2026-12-31 试跑：请求到达 DeepSeek 并被鉴权接受，但账户余额为 0，接口返回 HTTP 402 `insufficient_balance_error`，0 步、无分数） |
+| live | `pnpm golden:live`（本地手动，要密钥） | 真 provider（`GOLDEN_BASE_URL` / `GOLDEN_API_KEY` / `GOLDEN_MODEL`） | 真实成功率 / 步数 / token 用量；**首次基线 2027-01-02：DeepSeek `deepseek-chat` 30/30（100%）**，详见 §5 |
 
 报告顶部会显式写明模式；replay 报告不汇总 token（假模型的数字没有意义）。
 
-## 5. 已经验证过的事（2026-12-31）
+## 5. 已经验证过的事（2027-01-02 更新）
 
 - `pnpm golden:replay`：**30/30** 通过，单文件任务 1 步、两个多文件任务 3 步（`write_file` 各写 1–3 个文件），
   `negativeControl` 全为 `failed-as-expected`，`visible` 全为 `{passed: true, tampered: false}`
+- **首次真模型 live 基线**（2027-01-02，DeepSeek `deepseek-chat`，`https://api.deepseek.com/v1`）：
+  **30/30（100%）**；报告 `golden/reports/live-2027-01-02T07-00-55-885Z.{json,md}`（本地忽略产物）。
+  203 次工具调用（平均 6.8 步/任务，最少 4、最多 14），总耗时 235.8 秒（平均 7.9 秒/任务）；
+  输入 667,524 tokens（缓存命中 526,336）/ 输出 50,537 tokens（合计 718,061；未做价格换算）。
+  步数最高：`add-join-path` 14 步、`fix-user-search-multi` 11 步、`fix-escape-html` 10 步。
+  本次 30 个任务 `negativeControl` 全为 `failed-as-expected`，`visible` 全为 `{passed: true, tampered: false}`。
+  工具分布：`read_file` 71、`run_terminal` 48、`write_file` 39、`get_diagnostics` 22、`list_dir` 21、`search_files` 2
+- `pnpm provider:live` 真 DeepSeek 往返通过（2027-01-02）：握手、provider 配置（`hasApiKey=true`，模型数 2）、
+  probe（`deepseek-chat`，270ms）、会话、16 块流式文本、usage（input 1597 / output 16）
+
 - **判分器会失败**（变异验证）：
   - 把 `paginate-last-page/solution.json` 的修复改回缺陷版本，该任务判 0/1、退出码 1；还原后通过
   - 往 solution 里加一次对 `test/arrays.test.js` 的写入（改考卷）→ 判分无效 0/1；去掉后通过
@@ -117,9 +127,9 @@ scripts/golden.mjs            # 跑分器
 
 ## 6. 现在**不能**说明什么（诚实清单）
 
-1. **没有真模型基线**。live 模式没有产出过任何分数：2026-12-31 用本机 `.cache/deepseek.key` 试跑单任务，
-   请求到达 `https://api.deepseek.com/v1` 并被鉴权接受，但账户余额为 0（HTTP 402），在 0 步就失败；
-   仓库里没有任何成功率/成本数字。路线图的「M2 黄金任务成功率 ≥60%」目前**无数据**。
+1. **基线只有单模型一次运行，不能外推**。2027-01-02 的 30/30 来自 `deepseek-chat` 一次完整运行，
+   没有重复运行方差、没有多模型对比，也没有换算费用；2026-12-31 的余额 0（HTTP 402）阻塞已在 2027-01-02 解除，
+   但这不改变下面第 2–7 条的评测局限。
    失败原因会被写进报告的 `error`（本轮顺带修了 live 报错看不见原因、以及自建端点同名模型被目录项抢走的问题）。
 2. **规模到 30 个但仍是人工小库**：任务都在零依赖 JS 小库上，30 个里有 2 个跨 2–3 个文件的联动修复，
    其余是单函数修补；**没有**大型多文件重构、真实项目依赖、真实 IDE 的 PSI/诊断反馈。

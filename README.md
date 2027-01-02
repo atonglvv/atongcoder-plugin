@@ -4,7 +4,7 @@
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-当前状态：**M1 可用 + M2 部分完成 + M3 内联指令已接入**（协议、Core、两个壳、Agent 工具循环、回滚点、L1 索引、可配置的 L2 语义索引、多提供方接入均已落地；M3 内联改写已接入 VS Code 与 JetBrains 壳，Core 用假模型测试，真 IDE 手测仍待补；MCP server 已用官方 MCP SDK 客户端走通真实 stdio 调用，VS Code 原生 Chat Provider 与只读 `LanguageModelTool` 已在真实 VS Code 扩展宿主验证；真实 Cursor/Claude Code 配置与原生 Chat 界面的 Agent 编排仍未手测；L2 只用本地假 embedding 端点验证，真实模型效果无数据）。
+当前状态：**M1 可用 + M2 部分完成 + M3 内联指令已接入**（协议、Core、两个壳、Agent 工具循环、回滚点、L1 索引、可配置的 L2 语义索引、多提供方接入均已落地；M3 内联改写已接入 VS Code 与 JetBrains 壳，Core 用假模型测试，真 IDE 手测仍待补；MCP server 已用官方 MCP SDK 客户端走通真实 stdio 调用，VS Code 原生 Chat Provider 与只读 `LanguageModelTool` 已在真实 VS Code 扩展宿主验证；真实 Cursor/Claude Code 配置与原生 Chat 界面的 Agent 编排仍未手测；L2 只用本地假 embedding 端点验证，真实模型效果无数据；黄金任务集已有首次真模型基线 30/30（deepseek-chat，小库评测壳））。
 
 设计文档、路线图、风险清单、架构决策记录都在 [`docs/`](docs/README.md)，本文件只讲**怎么跑起来**。
 
@@ -244,11 +244,14 @@ pnpm run probe dist/core/vibecoding-core-darwin-arm64
    Windows 分支只在单测里覆盖，没在 Windows 真跑。
 5. **JetBrains 侧 `fs/previewDiff` / `open/show` 未实现**（返回 `-32001`）：
    改动不另开窗口，直接在审批弹窗里给逐行 diff 预览。
-6. **黄金任务集 30 个任务，但没有真模型基线**（M2）：
-   `pnpm golden:replay` 在 CI 里跑（30/30），但它用的是**脚本化假模型**（按 `solution.json` 写入），
-   只证明链路与判分器不坏，**不代表 Agent 效果**；`pnpm golden:live` 需要 `GOLDEN_API_KEY` 等，
-   2026-12-31 试跑到达真端点但账户余额为 0（HTTP 402），**没有任何真实成功率/成本数字**。任务都在一个故意带缺陷的小 JS 库上，
-   评测壳自实现 fs/terminal、不走真 IDE 壳。详见 [`docs/as-built/golden-tasks.md`](docs/as-built/golden-tasks.md)。
+6. **黄金任务集已有首次真模型基线，但仍是小库评测**（M2）：
+   `pnpm golden:replay` 在 CI 里跑（30/30），它用的是**脚本化假模型**（按 `solution.json` 写入），
+   只证明链路与判分器不坏，**不代表 Agent 效果**。首次 `pnpm golden:live`（2027-01-02，DeepSeek `deepseek-chat`）
+   为 **30/30（100%）**：203 次工具调用（平均 6.8 步/任务，最多 14 步），输入 667,524 tokens
+   （缓存命中 526,336）/ 输出 50,537 tokens，总耗时 235.8 秒；负向对照 30/30 如期失败，可见测试未被篡改。
+   但任务都在一个故意带缺陷的小 JS 库上，评测壳自实现 fs/terminal、不走真 IDE 壳，`diagnostics/get` 恒为
+   `analyzed:0`、审批一律自动放行，**不能代表真实项目、真实 IDE 或真实审批路径的效果**。
+   详见 [`docs/as-built/golden-tasks.md`](docs/as-built/golden-tasks.md)。
 7. **代码索引默认是词法层（L1），配置 embedding 后才启用 L2 混合检索**：L1 用正则切符号 + BM25，
    没有真解析器（注释/字符串里的花括号会切歪）。配置 `embeddingModel` 后，Core 复用该提供方的
    baseUrl/apiKey 调 OpenAI 兼容的 `/embeddings`（VS Code 设置 `vibecoding.embeddingModel`、JetBrains
@@ -288,7 +291,7 @@ pnpm run probe dist/core/vibecoding-core-darwin-arm64
 3. ~~`terminal/run` 与诊断回灌~~ ✅ 两端都有实现与测试（**都还没在真 IDE 里手验**，见 §已知限制 1 与 4）。
 4. ~~JetBrains 侧回滚点~~ ✅ 双端已实现：影子 git 仓库在 IDE 系统目录，快照覆盖未保存缓冲区，
    回滚未打开文件走 VFS；回滚底层经隔离 IDEA 自动链路验证，回滚菜单仍缺真机人工点击（见 §已知限制 3）。
-5. 黄金任务集：跑出第一次 `pnpm golden:live` 真模型基线（30 个任务已补齐，含 2 个多文件联动）
+5. ~~黄金任务集：跑出第一次 `pnpm golden:live` 真模型基线~~ ✅ 2027-01-02：`deepseek-chat` 30/30（100%），203 步、718,061 tokens；下一步补更难任务、多模型对比与成本口径
    （成功率 / 步数 / token 成本），再把 live 报告纳入发布对比。
 
 ## 与其他文档的关系

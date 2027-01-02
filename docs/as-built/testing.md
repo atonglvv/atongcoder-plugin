@@ -65,12 +65,14 @@ pnpm verify          # = typecheck + build + plain:check + 所有测试 + VS Cod
 
 **真端点层**：`scripts/verify-live-provider.mjs`（`pnpm provider:live`）用真 key 打真端点，
 断言握手 → 配置 → probe → 一次短对话 → usage 非 0。它不进 `pnpm verify`（要钱、要联网、结果不确定），
-人工按需跑。2026-12-29 首次运行结果：鉴权与请求构造被真端点接受，但余额为 0 得到 HTTP 402
-（已据此新增 `PROVIDER_QUOTA` 错误码与 402 映射），**补全与 usage 仍未在真端点上验证过**。
+人工按需跑。2026-12-29 首次运行因余额 0 得到 HTTP 402（据此新增 `PROVIDER_QUOTA` 错误码与 402 映射）；
+**2027-01-02 重跑通过**：握手、配置、probe（270ms）、会话、16 块流式文本、usage（input 1597 / output 16）。
 
-**黄金任务集（M2 评测）**：`docs/as-built/golden-tasks.md`。现状（2026-12-31）：replay 30/30
+**黄金任务集（M2 评测）**：`docs/as-built/golden-tasks.md`。现状（2027-01-02）：replay 30/30
 （判分器做过三条变异验证：改坏 solution / 改考卷 / 改坏其它模块 → 均 0/1、退出码 1）；
-**live 模式试跑过但没有分数**：请求到达真 DeepSeek 端点并鉴权通过，账户余额 0（HTTP 402）。
+**首次 live 真模型基线 30/30（100%）**：`deepseek-chat`、203 步（均 6.8）、输入 667,524（缓存命中 526,336）/
+输出 50,537、总耗时 235.8s；负向对照 30/30 如期失败、可见测试 30/30 未篡改。仍只有单模型一次运行，
+且评测壳不走真 IDE、`diagnostics/get` 恒 `analyzed:0`、审批自动放行。
 
 `probe-binary.mjs` 现在做两段：握手 + **真模型往返**（脚本自己起本地假 SSE 端点，
 让二进制真的发 HTTP、解流、拿 usage）。第二段是为了在**编译后的运行时**里验证
