@@ -7,6 +7,16 @@
 
 ## [Unreleased]
 
+### 新增（L2 真实 embedding 实测 + 符号注释召回）
+
+- 2027-01-02 用本地 fastembed `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2`（384 维）经真实 OpenAI 兼容 HTTP `/embeddings` 接入编译后的真实 Core，实测 L2 全链路：当前仓库 171 文件/1250 符号，L1 冷建 143 ms、查询均值 0.75 ms；L2 冷建 22.6 s、查询均值 12.0 ms、1250 向量落盘 2.64 MB；重启构建 0.11 s 且 0 次文档重算；查询均值 12.5 ms
+- 语义质量（10 条中文自然语言查询）：L1 top1/top5 为 0/0；L2 为 2/3、MRR 0.22。实测发现符号切块未带紧邻声明上方的注释，修复后同模型 top5 从 1/10 提升到 3/10（MRR 0.11 → 0.22）；质量仍有限，已如实记录
+- 降级实测：embedding 端点不可达（`ECONNREFUSED`）时，构建仍成功（171 文件/1250 符号），`embedded:0`、`pending:1250`，`find_symbol` 返回 `mode:'keyword'` 并在 `semantic.error` 记录错误；词法查询仍命中
+- Core `chunker`/`cache`/`code-index`：符号块 `doc` 字段采集紧邻声明上方的连续注释，纳入 BM25 与 embedding 文本；不改变声明行号，存档校验允许可选 `doc`，旧缓存仍可加载；新增 2 项单测
+- 文档同步：README、AGENTS、架构、工具与权限、测试策略（§5.2.1）、仓库地图与路线图更新“L2 未在真实服务验证”的旧表述
+- 全量本地验证：`pnpm verify` 通过（protocol 41 / Core 238 / MCP 9 / VS Code 71 + 冒烟）
+- **验证边界**：只有本地模型、当前仓库、10 条人造中文查询；未验证云端 embedding 的计费/限流/延迟、大仓库、真实 IDE UI 端到端；临时实测脚本与模型放在忽略的 `.cache`，CI 仍只用假 embedding 端点
+
 ### 新增（黄金任务集首次真模型基线 + 真 provider 往返）
 
 - 2027-01-02 用 DeepSeek `deepseek-chat`（`https://api.deepseek.com/v1`）跑完整 30 个黄金任务：**30/30（100%）**；报告见 `golden/reports/live-2027-01-02T07-00-55-885Z.{json,md}`（本地忽略产物）

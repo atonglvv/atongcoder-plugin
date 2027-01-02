@@ -53,7 +53,8 @@ function validSymbol(v: unknown): v is SymbolChunk {
     (v['startLine'] as number) >= 1 &&
     Number.isSafeInteger(v['endLine']) &&
     (v['endLine'] as number) >= (v['startLine'] as number) &&
-    validText(v['text'], 2_000_000)
+    validText(v['text'], 2_000_000) &&
+    (v['doc'] === undefined || validText(v['doc'], 200_000))
   )
 }
 

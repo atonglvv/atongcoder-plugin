@@ -25,6 +25,8 @@ export interface SymbolChunk {
   endLine: number
   /** 块正文（受 maxChunkLines 截断） */
   text: string
+  /** 紧邻声明上方的注释（JSDoc/KDoc/行注释），只用于检索线索，不改变 startLine */
+  doc?: string
 }
 
 interface Decl {
@@ -211,6 +213,22 @@ function indentEnd(lines: readonly string[], startLine: number, maxLine: number)
   return last
 }
 
+/** 紧贴声明上方的连续注释行；空行或代码行会截断，避免把文件头注释算到第一个符号上 */
+function leadingComment(lines: readonly string[], startLine: number): string {
+  const out: string[] = []
+  let i = startLine - 1
+  while (i >= 0) {
+    const t = (lines[i] ?? '').trim()
+    if (t === '') break
+    const isComment =
+      t.startsWith('//') || t.startsWith('/*') || t.startsWith('*') || t.startsWith('*/') || t.startsWith('#')
+    if (!isComment) break
+    out.unshift(lines[i] ?? '')
+    i--
+  }
+  return out.join('\n').trim()
+}
+
 export interface OutlineOptions {
   /** 单块最多保留多少行正文（超出的部分截断，只留头） */
   maxChunkLines?: number
@@ -251,12 +269,14 @@ export function outline(path: string, text: string, opts: OutlineOptions = {}): 
     }
     if (end < start) end = start
     const sliced = lines.slice(start, Math.min(end + 1, start + maxChunkLines))
+    const doc = leadingComment(lines, start)
     chunks.push({
       name: decl.name,
       kind: decl.kind,
       startLine: start + 1,
       endLine: end + 1,
       text: sliced.join('\n'),
+      ...(doc === '' ? {} : { doc }),
     })
   }
   return chunks

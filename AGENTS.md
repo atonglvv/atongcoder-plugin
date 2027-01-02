@@ -18,7 +18,7 @@ stdio JSON-RPC 协议。团队项目，目标是从骨架长成正式产品。
 **黄金任务集 v1（30 个任务，`pnpm golden:replay` 进 CI；2027-01-02 首次 `golden:live` 真模型基线 30/30）** +
 **内联指令 Cmd/Ctrl+I（`inline/edit`：单次模型改写 → 壳侧 diff 预览 → 确认后应用）两端壳已接入**已接通；
 **VS Code 侧**"读 → 提议改 → 人批准 → 落盘 → 不满意就回滚"这条链端到端跑通（冒烟测试五轮真跑）。
-仍缺：真实 embedding 服务的 L2 端到端实测；JetBrains 侧写入与审批弹窗**没在真实 IDE 里人手点击过**（详见 §已知缺口）。
+仍缺：云端 embedding 服务的计费/限流实测，L2 本地真实模型端到端已验证（质量有限，见 `docs/as-built/testing.md` §5.2.1）；JetBrains 侧写入与审批弹窗**没在真实 IDE 里人手点击过**（详见 §已知缺口）。
 所以准确说法是"**VS Code 里能改代码（每次改动都要你点同意，改错能一键回滚），IDEA 里目前只能读**"。
 
 ## 2. 三条不能破的约束（破了就白做）
@@ -124,7 +124,7 @@ Gradle 跑不动时（沙箱/网络受限）：`scripts/check-kotlin.sh` 用 IDE
 | 多轮历史压缩（M2） | ✅ `packages/core/src/compaction.ts`：普通模型历史超窗口 65%（夹 8k–160k 字符）、小上下文模型（≤32k）按 35%（夹 4k–16k 字符）时，从最老完整轮次压成确定性摘要，最近 2 个完整轮次原样保留；绝不拆散 `assistant(tool_calls)` 与 `tool` 结果；小上下文还会把历史工具结果截到 500 字符并标注；摘要上限 6000 字符；摘要以 system 消息插在系统提示后；推 `compaction` 事件。可选 `summaryModel` 在压缩时用配置模型重写摘要，失败/未配置回退确定性摘要（路由用量暂不计入本轮汇总）。core 测试 210 条。**未在真模型上验证摘要质量，未做 planning 强模型路由** |
 | 内联指令（M3） | ✅ `inline/edit` 单次模型调用，不建会话、不调工具、不落盘；Core 只返回 LF 替换文本并清洗围栏，超 60k 选区/空输出/截断明确拒绝，支持 `model/cancel`。VS Code 用 `vscode.diff` 确认后 `WorkspaceEdit` 替换，JetBrains 用模态预览框确认后 `WriteCommandAction` 替换；应用前校验文档版本，换行风格沿用原文件。**Core 用假模型验证，两端壳只有纯逻辑断言与编译，真 IDE 与真模型未手测** |
 | 黄金任务集（M2 评测） | 🟡 v1：**30 个任务**（含 2 个多文件），夹具为零依赖 JS 小库；`pnpm golden:replay` 在 CI 里守 harness 与隐藏测试（30/30，负向对照全红，可见测试 24/24 门禁，判分器做过变异验证）。**2027-01-02 首次 `golden:live` 真模型基线：DeepSeek `deepseek-chat` 30/30（100%）**，203 步（均 6.8、最多 14）、输入 667,524（缓存命中 526,336）/ 输出 50,537、总耗时 235.8s；该次运行负向对照 30/30 如期失败、可见测试未篡改。评测壳自实现 fs/terminal，不走真 IDE 壳，`diagnostics/get` 恒 `analyzed:0`、审批自动放行；仍只代表小库，详见 [`docs/as-built/golden-tasks.md`](docs/as-built/golden-tasks.md) |
-| 代码索引（L1/L2） | L1 ✅：`fs/glob` 枚举 → `fs/read` 读文本 → 正则切符号块 + BM25 排序 + 符号表；`index/build` 可显式重建，进度经 `indexStatus` 事件（scanning/embedding/ready/failed）推到两端壳；`find_symbol` 始终可用（L1），配置后对查询做 L2 混合检索，`file_outline` 只列符号；`write_file` 成功后自动刷新该文件。L1 经壳 `storage/write` 落盘为 `index_l1_v1`（仅声明 `storage: true`），启动用 `fs/stat.version` 校准，损坏/旧版回退重建，300ms 防抖的 `editor/changed` 刷新；多窗口无跨进程锁。L2 ✅（可选）：`provider/configure.embeddingModel` 配置后复用提供方 baseUrl/apiKey 调 OpenAI 兼容 `/embeddings`，默认 `maxEmbeddingChunks=2000`、`batch=32`；向量按文件版本存 `index_l2_v1`，严格校验 provider/端点指纹/模型/维度/数量，按 provider/模型/端点变化与文件刷新淘汰；`find_symbol` 用 BM25 + 余弦混合排序并返回 `mode`/`semantic` 统计；缺 key、端点失败、无向量均退回 L1 且错误只记 `semantic.error`；**未配置时不发任何 embedding 请求**。`capabilities.semanticIndex=true` 表示支持能力，不代表已配置。**只用假 embedding 端点验证，未测真实服务** |
+| 代码索引（L1/L2） | L1 ✅：`fs/glob` 枚举 → `fs/read` 读文本 → 正则切符号块 + BM25 排序 + 符号表；`index/build` 可显式重建，进度经 `indexStatus` 事件（scanning/embedding/ready/failed）推到两端壳；`find_symbol` 始终可用（L1），配置后对查询做 L2 混合检索，`file_outline` 只列符号；`write_file` 成功后自动刷新该文件。L1 经壳 `storage/write` 落盘为 `index_l1_v1`（仅声明 `storage: true`），启动用 `fs/stat.version` 校准，损坏/旧版回退重建，300ms 防抖的 `editor/changed` 刷新；多窗口无跨进程锁。L2 ✅（可选）：`provider/configure.embeddingModel` 配置后复用提供方 baseUrl/apiKey 调 OpenAI 兼容 `/embeddings`，默认 `maxEmbeddingChunks=2000`、`batch=32`；向量按文件版本存 `index_l2_v1`，严格校验 provider/端点指纹/模型/维度/数量，按 provider/模型/端点变化与文件刷新淘汰；`find_symbol` 用 BM25 + 余弦混合排序并返回 `mode`/`semantic` 统计；缺 key、端点失败、无向量均退回 L1 且错误只记 `semantic.error`；**未配置时不发任何 embedding 请求**。`capabilities.semanticIndex=true` 表示支持能力，不代表已配置。符号块会把紧邻声明上方的注释纳入 BM25/embedding 文本（行号仍指向声明）。**已用本地真实 embedding 模型经 HTTP `/embeddings` 端到端实测**：1250 符号冷建 22.6s、重启复用 0.11s、断连降级 L1；中文语义查询 top1 2/10、top5 3/10（见 `docs/as-built/testing.md` §5.2.1）。云端计费/限流未测 |
 
 **写代码前先确认真实状态**，别基于"应该有"的假设扩展。协议里定义了 ≠ Core 注册了。
 
@@ -231,7 +231,7 @@ export PATH="$HOME/.local/bin:/opt/homebrew/bin:$HOME/.bun/bin:$PATH"
 7. M1：provider 接入 ✅ → 工具层（只读）✅ → VS Code 审批 UI + 渲染 ✅ → 写类工具 `write_file`
    ✅（VS Code 端到端可用）→ checkpoint / 回滚 ✅（两端）→
    ~~JetBrains 审批 UI + `fs/write`~~ ✅（回滚点已补）→ 代码索引 L1 ✅
-   （词法符号 + BM25；L2 可选 embedding 混合检索已补，真实服务未实测）→ ~~诊断回灌 1.6~~ ✅（两端壳都取了数，
+   （词法符号 + BM25；L2 可选 embedding 混合检索已补，已用本地真实模型实测）→ ~~诊断回灌 1.6~~ ✅（两端壳都取了数，
    真机未点）→ ~~`terminal/run`~~ ✅（两端壳都起进程，**真机未跑**；无 TTY）
    → 上下文构建器 ✅（选区/当前文件/诊断 + @文件/@文件夹 预算化注入；VS Code 采集有单测，JetBrains 仅编译通过）→ 多轮历史压缩 ✅（确定性摘要、保最近完整轮次、不拆工具配对；真模型质量未验证）→ 黄金任务集 v1 ✅（**30/30 个任务**，含 2 个多文件；判分器含可见测试门禁；replay 跑分进 CI；**2027-01-02 live 真模型基线 30/30**）
    → 仍缺：真机/真模型下的验收演示、更难任务/多模型对比与成本口径

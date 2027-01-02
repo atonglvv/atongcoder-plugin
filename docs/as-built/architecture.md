@@ -131,7 +131,7 @@ JetBrains 的写入与回滚都走 IDE API：写入和回滚已打开文件用 `
 
 ## 8. 当前不存在的部分（避免误以为有）
 
-- **索引有 L1 + 可选的 L2，但 L2 不是默认开启**：`index/build` 已注册，`find_symbol`/`file_outline` 走 `CodeIndex`；L1 是正则切块 + BM25，源码枚举用一次花括号 glob，两端壳在遍历阶段应用工作区 `.gitignore`，有 `storage` 能力时以 `index_l1_v1` 落盘，编辑后合并写（默认 1 秒），靠 `fs/stat.version` 校验和 `editor/changed` 刷新；L2 只在配置 `embeddingModel` 后启用，复用提供方端点调用 OpenAI 兼容 `/embeddings`，向量存独立的 `index_l2_v1`，与 BM25 做混合排序并在失败时降级 L1。缺失/损坏/配置不符缓存重建，多窗口无跨进程锁但旧存档下次加载会按版本校验收敛；`index/status` 仍未注册；**L2 未在真实 embedding 服务上验证**
+- **索引有 L1 + 可选的 L2，但 L2 不是默认开启**：`index/build` 已注册，`find_symbol`/`file_outline` 走 `CodeIndex`；L1 是正则切块 + BM25，源码枚举用一次花括号 glob，两端壳在遍历阶段应用工作区 `.gitignore`，有 `storage` 能力时以 `index_l1_v1` 落盘，编辑后合并写（默认 1 秒），靠 `fs/stat.version` 校验和 `editor/changed` 刷新；L2 只在配置 `embeddingModel` 后启用，复用提供方端点调用 OpenAI 兼容 `/embeddings`，向量存独立的 `index_l2_v1`，与 BM25 做混合排序并在失败时降级 L1。符号块还会带上紧邻声明上方的注释作为检索线索（不改变行号）。缺失/损坏/配置不符缓存重建，多窗口无跨进程锁但旧存档下次加载会按版本校验收敛；`index/status` 仍未注册；**L2 已用本地真实 embedding 模型完成端到端实测（171 文件/1250 符号，冷建 22.6s、重启复用 0.11s，断连降级 L1；本地模型与 10 条中文查询 top1 2/top5 3，云端与更大规模未测）**
 - **`permission/respond` 未注册**：外部应答审批仍未接；`session/load` 已由 Core 与两端壳接入（存档经壳 `storage/*` 落盘）
 - **JetBrains 写、终端、回滚点、内联改写已实现但未人工点过**：`fs/write`、`terminal/run`、`checkpoint/*`、`inline/edit` 都有实现与断言，回滚点另经隔离 IDEA 自动链路验证；审批弹窗、终端、回滚菜单与内联改写预览尚未在真 IDE 里人工操作 |
 - **VS Code 内联改写同样未在真 IDE/真模型手测**：`vibecoding.inlineEdit` 的 `vscode.diff` 预览、确认框与 `WorkspaceEdit` 应用只有请求构造/EOL/版本保护纯逻辑测试，需真扩展宿主手测

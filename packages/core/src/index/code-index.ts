@@ -432,6 +432,7 @@ export class CodeIndex {
       const id = `${path}#${c.name}#${c.startLine}`
       // 存档里的块正文从声明行开始；首行就是给模型看的声明原文
       const head = (c.text.split('\n')[0] ?? '').trim()
+      const text = c.doc === undefined || c.doc === '' ? c.text : `${c.doc}\n${c.text}`
       this.entries.set(id, {
         path,
         name: c.name,
@@ -440,9 +441,9 @@ export class CodeIndex {
         endLine: c.endLine,
         score: 0,
         line: head,
-        text: c.text,
+        text,
       })
-      this.bm25.add({ id, tokens: tokenize(`${c.name} ${path} ${c.text}`) })
+      this.bm25.add({ id, tokens: tokenize(`${c.name} ${path} ${text}`) })
     }
   }
 

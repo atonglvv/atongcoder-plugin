@@ -18,7 +18,7 @@ pnpm verify          # = typecheck + build + plain:check + 所有测试 + VS Cod
 | 1 | `pnpm typecheck` | 全仓 `tsc --noEmit`，严格模式 |
 | 2 | `pnpm build` | protocol → core → mcp → vscode 依次构建（**顺序不能反**） |
 | 3 | `pnpm plain:check` | Core 零原生模块护栏 |
-| 4 | `pnpm -r test` | protocol 41 项 + core 236 项 + MCP 9 项 + VS Code 壳 71 项 |
+| 4 | `pnpm -r test` | protocol 41 项 + core 238 项 + MCP 9 项 + VS Code 壳 71 项 |
 | 5 | `pnpm smoke` | VS Code 无头冒烟（真实起进程） |
 
 > 第 2 步的顺序是踩过的坑：`core` 依赖 `protocol/dist`，
@@ -39,8 +39,8 @@ pnpm verify          # = typecheck + build + plain:check + 所有测试 + VS Cod
 | 单元：上下文构建器 | `packages/core/test/context.test.ts` | 6 | `@文件`/`@文件夹/`（含引号路径、忽略代码块与邮箱）解析、模型窗口预算夹取、优先级与去重、超限头尾裁剪与省略标记、预算耗尽记 `skipped`、无上下文直通 |
 | 单元：Anthropic 适配 | `packages/core/test/anthropic.test.ts` | 5 | `/v1/messages` 路径拼接、system 顶层提取、tool_use/tool_result 翻译与连续 user 合并、工具定义 `input_schema`、SSE 事件（文本/思考/工具参数分片/usage/stop_reason）解析、401 错误映射 |
 | 单元：历史压缩 | `packages/core/test/compaction.test.ts` | 9 | 窗口预算夹取（含小上下文 35%/4k–16k）、预算内不动、超预算丢最老完整轮次并生成摘要、工具调用与结果不拆散、最近单元保留、摘要上限与省略标记、`summarySystemMessage` 与消息字符估算、小上下文工具结果截短并标注、被压消息/增量摘要返回 |
-| 单元：代码索引 | `packages/core/test/index.test.ts` | 32 | 标识符切分、BM25 排序与增量、符号切块行号、`CodeIndex` 构建/刷新/截断/进度、存档往返与版本未变不触发 Core 重读/切块、新增/变更/删除校准、连续编辑合并写、多窗口旧存档按版本校准收敛、损坏/旧版回退、读写失败降级、截断与超大文件计数回滚 |
-| 单元：L2 语义索引 | `packages/core/test/index-semantic.test.ts` | 14 | HTTP embedding 客户端路径/鉴权/索引重排/维度校验/错误中的密钥擦除/端点指纹；Float32 编解码与存档严格拒绝；未配置不发请求；配置后混合检索召回词法零命中；L1/L2 缓存分别复用且不重复生成文档向量；provider/model 变化失效；坏存档重建；运行时失败降级与统计；文件刷新淘汰；maxEmbeddingChunks 待生成；setEmbedding 清空状态 |
+| 单元：代码索引 | `packages/core/test/index.test.ts` | 33 | 标识符切分、BM25 排序与增量、符号切块行号、紧邻声明上方的注释进入检索文本但行号不变、`CodeIndex` 构建/刷新/截断/进度、存档往返与版本未变不触发 Core 重读/切块、新增/变更/删除校准、连续编辑合并写、多窗口旧存档按版本校准收敛、损坏/旧版回退、读写失败降级、截断与超大文件计数回滚 |
+| 单元：L2 语义索引 | `packages/core/test/index-semantic.test.ts` | 15 | HTTP embedding 客户端路径/鉴权/索引重排/维度校验/错误中的密钥擦除/端点指纹；Float32 编解码与存档严格拒绝；未配置不发请求；配置后混合检索召回词法零命中；L1/L2 缓存分别复用且不重复生成文档向量；provider/model 变化失效；坏存档重建；运行时失败降级与统计；文件刷新淘汰；maxEmbeddingChunks 待生成；setEmbedding 清空状态；符号注释进入向量文本且行号不变 |
 | 单元：权限 / 审批往返 / 工具 / 回滚 | `packages/core/test/{permission,permission-broker,tools,checkpoint}.test.ts` | 31 / 6 / 36 / 8 | 路径逃逸与模式、审批超时拒绝、工具经壳执行与拒绝零 IPC、诊断过滤与截断、`run_terminal` 审批/越界/超时/截断、快照幂等 |
 | 单元：终端输出截断 | `packages/core/test/terminal-output.test.ts` | 10 | 头 25%/尾 75% 预算、永不超上限、多字节不留 `U+FFFD`、正好等于上限不算截断、退化只留尾 |
 | 契约：零原生模块 | `packages/core/scripts/check-plain.ts` | 规则集 | Core 里没有 fs/child_process/IDE API 依赖 |
@@ -161,11 +161,35 @@ diff 预览、审批策略抽成不碰 IDE API 的 `WritePlan` / `ApprovalPolicy
 
 ### 5.2 2026-12-31 新增的真实链路验证（仍不在 CI 内）
 
+> 另见 2027-01-02 的 **L2 真实 embedding 实测**（不仅是壳链路，见下方补充）。
+
 | 验证 | 事实 | 边界 |
 |---|---|---|
 | MCP server + 官方 MCP 客户端 | `packages/mcp/test/client.test.mjs` 已纳入 `pnpm test`：用 `@modelcontextprotocol/sdk` 的 `Client` + `StdioClientTransport` 真实 fork `packages/mcp/dist/index.js`，走通 `initialize` → `tools/list` → `tools/call`，只读拒绝写入、`--allow-write` 乐观锁、符号链接越界 | **未在 Cursor / Claude Code 客户端配置里验证** |
 | VS Code 真扩展宿主 | 在隔离 profile 安装本地 VSIX（VS Code 1.116.0），真实 `vscode.lm` API：`selectChatModels` 列出 `vibecoding:openai-compatible:real-vscode-model`；`model.sendRequest` 流式返回文本且请求带 6 个工具定义；模型返回 `read_file` 工具调用时 Provider 产出 `LanguageModelToolCallPart`；`vscode.lm.tools` 可见 6 个只读工具，`vscode.lm.invokeTool('vibecoding_read_file', ...)` 经 Core 读文件成功、越界路径被拒 | **原生 Chat 界面的 Agent 自动编排与工具结果回灌未验证**（测试宿主无可用 Chat Agent，干净 profile 下 `workbench.action.chat.open` 不发起模型请求）；真实外部模型端点未验证 |
 | JetBrains 真 IDEA 隔离自测（回滚点） | 在隔离配置的 IDEA 2026.1.4 中启动当前 `buildPlugin` 产物 + 临时 StartupActivity 验证插件；14 项全部通过：`fs/write` 进未保存缓冲区、快照含未保存内容、`checkpoint/list` 的 settle 统计、merge 恢复、冲突不覆盖、hard 覆盖、Agent 新建文件回滚删除、回滚进 undo 栈、真实 Core 握手后转发 `checkpoint/list` | **没人工点审批弹窗/回滚菜单**；仅 macOS arm64；临时验证插件不随产品发布，不能替代 CI 回归 |
+
+### 5.2.1 L2 真实 embedding 实测（2027-01-02，macOS arm64，不入 CI）
+
+**环境**：DeepSeek 的 chat 凭据不提供 `/embeddings`（实测 HTTP 404），因此用本地 fastembed
+`sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2`（384 维）经真实的 OpenAI 兼容
+HTTP `/embeddings` 服务接入；由临时壳脚本拉起编译后的真实 Core 二进制（`dist/core/vibecoding-core-darwin-arm64`），
+不是单测里的假 embedding 端点，也不是云端服务。仓库为当前工作树（171 个文件、1250 个符号、7784 个词法 token）。
+
+| 阶段 | 构建耗时 | 文档向量 | 查询耗时（10 条） | top1 / top5 / MRR | 说明 |
+|---|---|---|---|---|---|
+| 仅 L1（未配 embedding） | 143 ms | 0 | 0.75 ms 平均 | 0 / 0 / 0.00 | 中文自然语言问句与英文符号名无词法命中 |
+| L2 冷建（首次） | 22,631 ms | 1250 | 11.97 ms 平均 | 2 / 3 / 0.22 | 真实 embedding 服务累计 60 次调用、1270 条文本、22.4 s（含查询）；每批 32 |
+| L2 重启复用 | 109 ms | 1250（0 次重算） | 12.46 ms 平均 | 2 / 3 / 0.22 | `index_l2_v1` 存档 171 文件/1250 向量/384 维（2.64 MB），L1 存档 1.16 MB |
+| L2 端点不可达降级 | 144 ms | 0（pending 1250） | 2.83 ms 平均（2 条） | 1 / 1 / 0.50 | 构建仍成功（171 文件/1250 符号）；`find_symbol` 返回 `mode: keyword` 与 `semantic.error=ECONNREFUSED`；词法命中 `truncateOutput` |
+
+**质量结论与改进**：10 条查询是中文自然语言改写、目标为具体符号/路径；L1 全部无命中，L2 命中 3 条 top5。
+同模型修复前 top1/top5 为 1/1（MRR 0.11），说明符号块漏掉紧邻声明上方的注释是实际召回缺陷；修复后
+注释进入 BM25/embedding 文本（行号仍指向声明），top5 升到 3（MRR 0.22）。仍偏低，不能把该结果当成通用语义检索质量保证。
+
+**验证边界**：只验证了本地模型、当前仓库和 10 条人造查询；没有云端 embedding 的计费/限流/延迟、大仓库、
+真实 IDE UI 端到端；临时实测脚本与模型文件均在忽略的 `.cache`，不随仓库发布。CI 仍只用假端点与本机模型，
+不要求下载模型或外部网络。
 
 ### 5.3 仍未覆盖
 

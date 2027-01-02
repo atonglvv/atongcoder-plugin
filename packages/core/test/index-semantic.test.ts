@@ -293,6 +293,19 @@ describe('CodeIndex：L2 混合检索、缓存与降级', () => {
     expect(result.hits[0]?.lexicalScore).toBe(0)
   })
 
+  it('紧邻声明上方的注释会进入词法与向量文本，但不改变符号行号', async () => {
+    const files = {
+      'src/doc.ts': ['/** 把账单退款并结算 */', 'export function settleInvoice(): void {', '  return', '}'].join('\n'),
+    }
+    const embed = fakeEmbedding()
+    const index = new CodeIndex(fakeSource(files).source, { embedding: embed.provider })
+    await index.build()
+    expect(embed.calls[0]?.[0]).toContain('把账单退款并结算')
+    const result = await index.searchSymbols('把账单退款并结算')
+    expect(result.hits[0]).toMatchObject({ name: 'settleInvoice', line: 'export function settleInvoice(): void {' })
+    expect(result.hits[0]?.startLine).toBe(2)
+  })
+
   it('L2 存档与 L1 分开：重启后同 provider/model 复用向量，不重算文档 embedding', async () => {
     const files = project()
     const l1Store = memoryStore()

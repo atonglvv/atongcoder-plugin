@@ -110,6 +110,27 @@ describe('chunker：符号块切分', () => {
     expect(byName.get('parseUser')).toMatchObject({ kind: 'function', startLine: 17, endLine: 19 })
   })
 
+  it('符号块记录紧邻声明上方的注释，空行会截断，文件头不算到符号上', () => {
+    const src = [
+      '/** 文件头说明 */', // 1
+      '', // 2
+      '/**', // 3
+      ' * 按预算压缩历史并保留最近消息', // 4
+      ' */', // 5
+      'export function compactHistory() {', // 6
+      '  return 1', // 7
+      '}', // 8
+      '', // 9
+      'export function noDoc() {}', // 10
+    ].join('\n')
+    const chunks = outline('src/compaction.ts', src)
+    const compact = chunks.find((c) => c.name === 'compactHistory')
+    expect(compact).toMatchObject({ startLine: 6 })
+    expect(compact?.doc).toContain('按预算压缩历史并保留最近消息')
+    expect(compact?.doc).not.toContain('文件头说明')
+    expect(chunks.find((c) => c.name === 'noDoc')?.doc).toBeUndefined()
+  })
+
   it('花括号里嵌套的对象不会提前截断块', () => {
     const src = ['function a() {', '  const o = { x: { y: 1 } }', '  return o', '}'].join('\n')
     expect(outline('a.ts', src)[0]).toMatchObject({ name: 'a', startLine: 1, endLine: 4 })

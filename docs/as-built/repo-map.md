@@ -42,7 +42,7 @@ vibecoding/
 | `src/terminal-output.ts` | 70 | 终端输出的**展示级**截断（头 25% + 尾 75%，按字节且不切多字节字符，标记计入预算） |
 | `src/permission.ts` + `permission-broker.ts` | 约 400 | 纯函数式判定 + `request/permission` 往返（超时/非法一律拒绝） |
 | `src/index/*.ts` | 1966 | L1/L2 代码索引：`tokenize` / `bm25` / `chunker` / `code-index`（索引、刷新、混合检索与缓存队列）/ `cache`（L1 存档校验）/ `embedding`（OpenAI 兼容 `/embeddings` 客户端、错误脱敏、端点指纹）/ `vector-cache`（`index_l2_v1` 向量存档编解码与校验）；均经 `IndexStore` 接壳 storage，无原生模块 |
-| `src/index/cache.ts` | 103 | L1 索引存档 `IndexArchive v1` 严格解析：版本/长度/符号类型/行号/路径唯一性校验，损坏或旧版返回 `null` 触发重建 |
+| `src/index/cache.ts` | 103 | L1 索引存档 `IndexArchive v1` 严格解析：版本/长度/符号类型/行号/可选注释/路径唯一性校验，损坏或旧版返回 `null` 触发重建 |
 | `src/index/embedding.ts` | 146 | 可选 embedding provider 抽象与 HTTP 实现：OpenAI 兼容 `/embeddings`、可选 Bearer 鉴权、数量/维度/有限值校验、错误信息脱敏 |
 | `src/index/vector-cache.ts` | 122 | L2 向量存档 `VectorArchive v1` 校验：provider/端点指纹/模型/维度、文件版本、数量上限与唯一性、Float32 小端 base64 |
 | `src/provider/anthropic.ts` | — | Anthropic 原生 Messages API 流式客户端（tool_use/tool_result 翻译、SSE 事件、错误映射） |
@@ -54,8 +54,8 @@ vibecoding/
 | `src/version.ts` | 1 | 版本号单一来源（`--version` 与握手都用它） |
 | `scripts/pack.ts` | 191 | `TARGETS` 表（5 平台）→ `bun build --compile`，先确保 protocol 已构建 |
 | `scripts/check-plain.ts` | 154 | `plain:check`：扫 Core 源码禁止出现 fs/child_process/vscode/com.intellij 等符号 |
-| `test/e2e.test.ts` | — | 40 项端到端测试（真实 spawn 子进程 + 真 SSE + 假壳；含索引缓存跨重启复用、编辑通知刷新回写） |
-| `test/index.test.ts` | 560 | 32 项索引单测（切分/BM25/切块/增量刷新/截断/进度/磁盘缓存与版本校准/合并写/多窗口收敛/失败降级） |
+| `test/e2e.test.ts` | — | 43 项端到端测试（真实 spawn 子进程 + 真 SSE + 假壳；含索引缓存跨重启复用、编辑通知刷新回写） |
+| `test/index.test.ts` | — | 33 项索引单测（切分/BM25/切块/增量刷新/截断/进度/磁盘缓存与版本校准/合并写/多窗口收敛/失败降级；符号块附带紧邻注释并保持声明行号） |
 
 ### packages/mcp（独立 MCP server）
 

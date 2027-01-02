@@ -4,7 +4,7 @@
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-当前状态：**M1 可用 + M2 部分完成 + M3 内联指令已接入**（协议、Core、两个壳、Agent 工具循环、回滚点、L1 索引、可配置的 L2 语义索引、多提供方接入均已落地；M3 内联改写已接入 VS Code 与 JetBrains 壳，Core 用假模型测试，真 IDE 手测仍待补；MCP server 已用官方 MCP SDK 客户端走通真实 stdio 调用，VS Code 原生 Chat Provider 与只读 `LanguageModelTool` 已在真实 VS Code 扩展宿主验证；真实 Cursor/Claude Code 配置与原生 Chat 界面的 Agent 编排仍未手测；L2 只用本地假 embedding 端点验证，真实模型效果无数据；黄金任务集已有首次真模型基线 30/30（deepseek-chat，小库评测壳））。
+当前状态：**M1 可用 + M2 部分完成 + M3 内联指令已接入**（协议、Core、两个壳、Agent 工具循环、回滚点、L1 索引、可配置的 L2 语义索引、多提供方接入均已落地；M3 内联改写已接入 VS Code 与 JetBrains 壳，Core 用假模型测试，真 IDE 手测仍待补；MCP server 已用官方 MCP SDK 客户端走通真实 stdio 调用，VS Code 原生 Chat Provider 与只读 `LanguageModelTool` 已在真实 VS Code 扩展宿主验证；真实 Cursor/Claude Code 配置与原生 Chat 界面的 Agent 编排仍未手测；L2 已用本地真实 embedding 模型走通 Core 端到端（真实 HTTP `/embeddings`、1250 向量落盘/重启复用、断连降级 L1），中文语义查询质量有限（10 条 top1 2、top5 3）；黄金任务集已有首次真模型基线 30/30（deepseek-chat，小库评测壳））。
 
 设计文档、路线图、风险清单、架构决策记录都在 [`docs/`](docs/README.md)，本文件只讲**怎么跑起来**。
 
@@ -204,8 +204,8 @@ pnpm run probe dist/core/vibecoding-core-darwin-arm64
 | 帧格式（含逐字节半包、多字节字符、超长帧防护） | ✅ 14 项测试通过 | `packages/protocol/src/framing.test.ts` |
 | 协议契约 fixture | ✅ 27 项测试通过 | `packages/protocol/src/fixtures.test.ts` |
 | Core 端到端（握手 / 会话 / 反向调用 / 工具循环 / 错误路径 / 退出） | ✅ 41 项测试通过 | `packages/core/test/e2e.test.ts` |
-| 代码索引 L1（切分 / BM25 / 符号表 / 增量 / 截断 / 缓存 / 编辑校准 / 多窗口收敛） | ✅ 32 项测试通过 | `packages/core/test/index.test.ts` |
-| L2 语义索引（embedding 客户端 / 向量缓存校验 / 混合检索 / 配置与失败降级） | ✅ Core 14 项单测 + 1 项假 embedding 端点 e2e + 17 项 JetBrains 配置校验；**没有真实 embedding 服务实测** | `packages/core/test/index-semantic.test.ts`、`packages/core/test/e2e.test.ts`、`extensions/jetbrains/tools/ProviderConfigCheck.kt` |
+| 代码索引 L1（切分 / BM25 / 符号表 / 增量 / 截断 / 缓存 / 编辑校准 / 多窗口收敛） | ✅ 33 项测试通过 | `packages/core/test/index.test.ts` |
+| L2 语义索引（embedding 客户端 / 向量缓存校验 / 混合检索 / 配置与失败降级） | ✅ Core 15 项单测 + 1 项假 embedding 端点 e2e + 17 项 JetBrains 配置校验；**已用本地真实 embedding 模型完成端到端实测**（10 条中文查询 top1 2、top5 3；详见 `docs/as-built/testing.md` §5.2.1） | `packages/core/test/index-semantic.test.ts`、`packages/core/test/e2e.test.ts`、`extensions/jetbrains/tools/ProviderConfigCheck.kt` |
 | L1 索引落盘与编辑刷新 | ✅ Core 9 项缓存/校准单测 + 1 项跨进程 e2e + VS Code 冒烟；JetBrains 仅编译 | `packages/core/test/index.test.ts`、`packages/core/test/e2e.test.ts`、`extensions/vscode/test/smoke.mjs` |
 | 跑命令（`run_terminal` + `terminal/run`） | ✅ Core 9 例 + e2e 1 例 + 两端壳 16/19 例逻辑测试；**真 IDE 未验证，无 TTY** | `packages/core/test/{tools,terminal-output}.test.ts`、`extensions/vscode/test/terminal.test.mjs`、`extensions/jetbrains/tools/TerminalCheck.kt` |
 | 诊断回灌（`get_diagnostics` + 写完自动补查） | ✅ Core 7 例 + 两端壳 12/11 例逻辑测试；**真 IDE 未验证** | `packages/core/test/tools.test.ts`、`extensions/vscode/test/diagnostics.test.mjs`、`extensions/jetbrains/tools/DiagnosticsCheck.kt` |
@@ -260,8 +260,10 @@ pnpm run probe dist/core/vibecoding-core-darwin-arm64
    Anthropic 原生端点没有该接口，缺 key 或请求失败时如实记到 `semantic.error` 并退回 L1。
    向量走独立的版本化存档 `index_l2_v1`（provider/端点指纹/模型/维度/文件版本），与 L1 缓存互不连坐；
    缺失、损坏或配置变化会丢弃重建，缓存失败不阻断索引与对话。混合检索按 BM25 + 余弦相似度排序，
-   工具结果返回 `mode: keyword|hybrid` 与语义统计。**验证边界**：单测/e2e 只用本地假 embedding 端点，
-   没有真实 embedding 服务的效果、延迟或限流实测，JetBrains 的设置项只过编译与配置校验。
+   工具结果返回 `mode: keyword|hybrid` 与语义统计。**验证边界**：单测/e2e 仍用本地假 embedding 端点保证 CI 独立；
+   另用本地 fastembed `paraphrase-multilingual-MiniLM-L12-v2`（384 维）经真实 HTTP `/embeddings` 实测 Core：
+   171 文件/1250 符号冷建 22.6s、重启复用 0.11s；断连时构建仍成功并降级 L1。**没有云端 embedding 服务的
+   计费/限流/大规模数据**，10 条中文语义查询 top1 2、top5 3，效果有限；JetBrains 设置项只过编译与配置校验。
    源码枚举合并成一次花括号 `fs/glob`（不再按扩展名扫全树）；两端壳都在自己的遍历阶段读根/嵌套
    `.gitignore` 并跳过常见依赖/构建目录，再应用 glob 上限。明确不支持全局 gitignore、`.git/info/exclude`
    与 IDE exclusion；VS Code 侧 `files.exclude` / `search.exclude` 不再参与索引/检索枚举。
@@ -286,8 +288,8 @@ pnpm run probe dist/core/vibecoding-core-darwin-arm64
    这些底层已有断言或隔离 IDE 自动验证，但交互本身还没人工看过效果（见 §已知限制 1、3、4）。
 2. 代码索引：L1（纯 JS 切分 + BM25 + 符号表）✅，`find_symbol` / `file_outline`、`index/build`、进度事件、
    `index_l1_v1` 磁盘缓存与 `editor/changed` 编辑刷新均已接入；L2 语义索引 ✅（可选 OpenAI 兼容 embedding、
-   `index_l2_v1` 向量缓存、BM25 + 余弦混合检索、能力门控与失败降级）。**L2 只有本地假端点验证**，
-   下一步用真实 embedding 服务做端到端与效果/延迟实测，并补真 IDEA 编辑刷新手验。
+   `index_l2_v1` 向量缓存、BM25 + 余弦混合检索、能力门控与失败降级）。**L2 已用本地真实 embedding 模型
+   完成端到端实测**（效果/延迟见 `docs/as-built/testing.md` §5.2.1；云端服务未测），下一步补真 IDEA 编辑刷新手验。
 3. ~~`terminal/run` 与诊断回灌~~ ✅ 两端都有实现与测试（**都还没在真 IDE 里手验**，见 §已知限制 1 与 4）。
 4. ~~JetBrains 侧回滚点~~ ✅ 双端已实现：影子 git 仓库在 IDE 系统目录，快照覆盖未保存缓冲区，
    回滚未打开文件走 VFS；回滚底层经隔离 IDEA 自动链路验证，回滚菜单仍缺真机人工点击（见 §已知限制 3）。
