@@ -95,7 +95,8 @@ vibecoding/
 | `.../CoreConnection.kt` | 起进程、握手、请求配对、`fs/*` / `diagnostics/get` / `terminal/run` / `request/permission` / `checkpoint/*` / `storage/*` 实现、其余 op 返回 `-32001` |
 | `.../Terminal.kt` | 213 | 终端纯逻辑：`buildCommand`（posix / win32）、`truncate`（按码点字节）、`detectInteractive`（启发式）、`resolveCwd`（canonical，拒越界/不存在）、`Outcome.toWire` |
 | `.../TerminalSafety.kt` | 约 280 | 终端安全的 Kotlin 镜像：凭据环境变量识别与清洗、敏感路径命令静态扫描（引号/转义/大括号/隐藏 glob/`id_*`）、输出脱敏（常见形态与已知敏感环境值） |
-| `.../TerminalGateway.kt` | 173 | `ProcessBuilder` + 两个 daemon 读线程 + `BoundedSink`、`destroy()`→2s→`destroyForcibly()`、stdin 立即 close |
+| `.../TerminalGateway.kt` | 173 | `ProcessBuilder` + 两个 daemon 读线程 + `BoundedSink`、`destroy()`→2s→`destroyForcibly()`、stdin 立即 close；由终端 worker 调用 |
+| `.../RequestExecutor.kt` | 新 | 单线程 daemon worker：把 `terminal/run` 的阻塞等待移出 Core 读帧线程，`shutdownNow()` 中断并拒绝新任务 |
 | `.../ChatPanel.kt` | — | `VibecodingToolWindowFactory` + JCEF 面板 + 输入输出 + 回滚点选择/确认；首次发消息尝试恢复 `PropertiesComponent` 会话 id 并回显历史 |
 | `.../SensitivePaths.kt` | — | 与 TS 策略逐条镜像的 Kotlin 敏感路径判定；导出 checkpoint glob |
 | `.../EditorGateway.kt` | — | 文件读写（缓冲区优先、`WriteCommandAction` 进 undo 栈）、未保存缓冲区枚举、回滚写回/删除；`resolve` 按工作区根规范化并拒敏感路径（含 canonical path） |

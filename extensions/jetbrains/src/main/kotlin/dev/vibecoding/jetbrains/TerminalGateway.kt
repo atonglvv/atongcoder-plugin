@@ -8,10 +8,9 @@ import java.util.concurrent.TimeUnit
  * JetBrains 侧的 `terminal/run`：真的起进程、抽干输出、处理超时。
  *
  * 线程模型（重要）：
- *   - [handleEditorOp] 在 CoreConnection 的 `vibecoding-core-reader` 线程上被调用，
- *     **不是 EDT**。所以这里阻塞等待进程结束不会冻结 IDE UI；
- *     但也意味着一次长命令会占住读帧线程，期间 Core 发来的其它请求/事件会排队。
- *     这是当前壳的已知局限（没有给每条 op 起独立线程池），不要因此把等待挪进 EDT 或写动作。
+ *   - [run] 由 CoreConnection 的单线程 `vibecoding-terminal` worker 调用，**不是 EDT**，
+ *     也不在读帧线程上：长命令等待进程结束不会冻结 IDE UI，也不会占住 Core 读帧循环。
+ *     终端命令之间仍然串行；不要把等待挪进 EDT 或写动作。
  *   - 进程不碰 IDE API，只做 `ProcessBuilder`，不需要 `runReadAction`/`invokeAndWait`。
  *
  * 已知局限（不要当已支持）：
@@ -87,7 +86,7 @@ class TerminalGateway(
                 }
             }
         } catch (e: InterruptedException) {
-            // 读帧线程被中断（Core 关闭）：别留下孤儿进程
+            // worker 被中断（Core 关闭/停止）：别留下孤儿进程
             runCatching { proc.destroyForcibly() }
             Thread.currentThread().interrupt()
             throw IllegalStateException("terminal/run 被中断，命令已强制结束")

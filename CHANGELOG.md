@@ -7,6 +7,14 @@
 
 ## [Unreleased]
 
+### 新增（JetBrains 终端异步化）
+
+- JetBrains 壳新增 `SerialRequestExecutor`：`terminal/run` 由专用单线程 daemon worker 执行，Core 读帧线程只负责提交；长命令等待期间其它 editor op / 事件仍可继续处理，终端命令之间保持串行，避免堆积子进程
+- `CoreConnection.stop()` 与读帧循环结束都会 `shutdownNow()` 终端 worker；阻塞等待被中断后 `TerminalGateway` 会强杀子进程，避免 Core 断开后留下孤儿进程；worker 关闭后拒绝新的终端请求并回 `-32001`
+- 新增 `tools/RequestExecutorCheck.kt`（4 项）：提交立即返回不阻塞调用线程、任务异常不杀 worker、关闭时中断并拒绝新任务、任务按提交顺序串行
+- 文档与注释同步：README、工具与权限、测试策略、仓库地图、路线图，以及 `TerminalGateway`/`CoreConnection` 的线程模型说明
+- **验证边界**：仍没有在真 IDE 里跑过长命令；worker 只保证终端等待不占住读帧循环，不改变无 TTY、非沙箱、超时强杀等既有边界
+
 ### 新增（终端输出脱敏）
 
 - 新增 `packages/protocol/src/terminal-redaction.ts`：`redactTerminalOutput()` 覆盖私钥块、URL 密码、`Authorization`/`Proxy-Authorization`、`Bearer`、常见键值凭据（`password=`/`api_key=`/`token=`/`client_secret` 等，支持 JSON 引号）、JWT 与常见 token 前缀（`sk-`/`ghp_`/`glpat-`/`xoxb-`/`AKIA` 等），并支持调用方传入的已知凭据值（去重、长度 ≥ 8、长值优先）；输出替换为 `[REDACTED]` / `[REDACTED PRIVATE KEY]`，结果幂等；`terminal-safety.ts` 新增 `sensitiveEnvironmentValues()`

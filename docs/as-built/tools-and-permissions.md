@@ -378,7 +378,8 @@ API key 加入已知秘密；壳侧只有在能拿到原始环境值时才做值
 - **没在真 IDE / 真项目里跑过**：只有纯逻辑单测 + 编译/打包证据
 - `interactiveDetected` 是启发式，会漏报也会误报；不是 TTY 检测
 - 命令**不进** IDE 的集成终端：用户看不到历史、拿不到集成终端的环境差异；
-  JetBrains 侧一次长命令会**占住读帧线程**（期间其它 editor op 排队），没有线程池
+  JetBrains 侧终端命令在专用的单线程 worker 上执行，读帧循环不再被长命令占住；
+  终端命令之间仍串行，避免并发堆积子进程
 - JetBrains 输出按 UTF-8 解码，Windows 的 GBK 控制台输出会乱码；
   截断尾部可能落在多字节序列中间（此时 `truncated=true`，展示级截断在 Core 再做一次）
 - Windows 的 `cmd` 转义只在单测里覆盖了形态，没在 Windows 真跑

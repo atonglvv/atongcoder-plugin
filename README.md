@@ -246,7 +246,7 @@ pnpm run probe dist/core/vibecoding-core-darwin-arm64
    不是沙箱（变量拼接、编码、别名、脚本/外部程序仍可能绕过）。终端输出会先脱敏、再截断：壳侧抹掉已知敏感环境变量的值，
    Core 再按常见凭据形态（认证头、URL 密码、`password=`/`api_key=`、私钥块、JWT、常见 token 前缀）替换为 `[REDACTED]`；
    已知模型服务商 API key 也作为字面值参与脱敏。脱敏不是 DLP，不保证覆盖任意编码或自定义格式，命令仍可能通过磁盘文件
-   泄露未识别的秘密。JetBrains 侧一次长命令会占住读帧线程。
+   泄露未识别的秘密。JetBrains 侧终端命令在专用 worker 上执行，不占住读帧循环，但命令之间仍串行。
    Windows 分支只在单测里覆盖，没在 Windows 真跑。
 5. **JetBrains 侧 `fs/previewDiff` / `open/show` 未实现**（返回 `-32001`）：
    改动不另开窗口，直接在审批弹窗里给逐行 diff 预览。

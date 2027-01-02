@@ -8,8 +8,9 @@
 #   - exitCode 为 null 被写成 0 → Agent 以为命令成功跑过
 #   - cwd 越界 → 命令能改工作区外的文件
 #
-# 只覆盖 Terminal.kt（纯函数）。真起进程、超时、杀进程的 TerminalGateway 依赖
-# 线程与 OS 进程，靠 scripts/check-kotlin.sh 保证能编译，行为未在此验证。
+# 覆盖 Terminal.kt（纯函数）与 SerialRequestExecutor（异步调度）。
+# 真起进程、超时、杀进程的 TerminalGateway 依赖 OS 进程与 IDE API，靠
+# scripts/check-kotlin.sh 保证能编译，行为未在此验证。
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -42,7 +43,10 @@ trap 'rm -rf "$OUT"' EXIT
   "$ROOT"/extensions/jetbrains/src/main/kotlin/dev/vibecoding/jetbrains/SensitivePaths.kt \
   "$ROOT"/extensions/jetbrains/src/main/kotlin/dev/vibecoding/jetbrains/TerminalSafety.kt \
   "$ROOT"/extensions/jetbrains/src/main/kotlin/dev/vibecoding/jetbrains/Terminal.kt \
-  "$ROOT"/extensions/jetbrains/tools/TerminalCheck.kt
+  "$ROOT"/extensions/jetbrains/src/main/kotlin/dev/vibecoding/jetbrains/RequestExecutor.kt \
+  "$ROOT"/extensions/jetbrains/tools/TerminalCheck.kt \
+  "$ROOT"/extensions/jetbrains/tools/RequestExecutorCheck.kt
 
 KTLIB="$(dirname "$KOTLINC")/../lib/kotlin-stdlib.jar"
 "$JAVA_BIN" -cp "$OUT:$KTLIB" dev.vibecoding.jetbrains.TerminalCheckKt
+"$JAVA_BIN" -cp "$OUT:$KTLIB" dev.vibecoding.jetbrains.RequestExecutorCheckKt

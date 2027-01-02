@@ -31,10 +31,11 @@ class CoreConnection(
     private val diagnostics = DiagnosticsGateway(projectProvider, editor)
 
     /**
-     * `terminal/run`：真起进程。等待发生在读帧线程（见 TerminalGateway 的线程模型说明），
-     * 不会阻塞 EDT；但一次长命令会占住读帧线程，期间其它 editor op 排队。
+     * `terminal/run`：真起进程。执行放在专用单线程 worker 上，读帧线程只负责提交，
+     * 长命令等待期间其它 editor op / 事件仍可继续处理；命令之间串行，避免堆积进程。
      */
     private val terminal = TerminalGateway(editor, onLog)
+    private val terminalExecutor = SerialRequestExecutor("vibecoding-terminal", onLog)
     private val checkpointStores = ConcurrentHashMap<String, CheckpointStore>()
     private val nextId = AtomicLong(1)
     private val pending = ConcurrentHashMap<Long, CompletableFuture<JsonNode>>()
@@ -150,6 +151,8 @@ class CoreConnection(
 
     fun stop() {
         closed = true
+        // 先中断正在等待的终端命令；TerminalGateway 收到中断会强杀子进程
+        terminalExecutor.shutdownNow()
         val proc = process ?: return
         process = null
         try {
@@ -186,6 +189,8 @@ class CoreConnection(
         } finally {
             onLog("Core 连接结束")
             closed = true
+            // Core 已断开，继续等某个 terminal/run 没有意义（且可能留下子进程）
+            terminalExecutor.shutdownNow()
         }
     }
 
@@ -231,6 +236,20 @@ class CoreConnection(
             "request/editor" -> {
                 val params = node.get("params")
                 val op = params?.path("op")?.asText().orEmpty()
+                if (op == "terminal/run") {
+                    // 终端可能阻塞到超时，不能占着读帧线程；其余 op 仍同步处理
+                    val accepted = terminalExecutor.submit {
+                        try {
+                            respondResult(idNode, handleEditorOp(op, params))
+                        } catch (e: Exception) {
+                            respondError(idNode, -32001, e.message ?: "终端操作失败")
+                        }
+                    }
+                    if (!accepted) {
+                        respondError(idNode, -32001, "终端执行器已停止（Core 连接已关闭）")
+                    }
+                    return
+                }
                 try {
                     val result = handleEditorOp(op, params)
                     respondResult(idNode, result)
@@ -624,7 +643,7 @@ class CoreConnection(
         /** 与协议默认值一致（TerminalResult 的 timeoutMs 默认 120s） */
         private const val DEFAULT_TERMINAL_TIMEOUT_MS = 120_000L
 
-        /** 上限 10 分钟：再长就该让 Agent 拆成多条命令，否则读帧线程被一条命令占满 */
+        /** 上限 10 分钟：再长就该让 Agent 拆成多条命令，避免单条命令长期占用唯一的终端 worker */
         private const val MAX_TERMINAL_TIMEOUT_MS = 600_000L
 
         /** 与协议默认值一致（默认 64KiB） */
