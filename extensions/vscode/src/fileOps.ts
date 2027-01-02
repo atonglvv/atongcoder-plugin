@@ -5,7 +5,13 @@
 //      而不是"装个 VS Code 手工点一下看起来没问题"
 //   ② 测试用真实的临时目录 + node:fs 充当 host，测的是真逻辑，不是 mock 的期望值
 
-import type { FsListEntry, FsListResult, FsSearchMatch, FsSearchResult } from '@vibecoding/protocol'
+import {
+  sensitivePathReason,
+  type FsListEntry,
+  type FsListResult,
+  type FsSearchMatch,
+  type FsSearchResult,
+} from '@vibecoding/protocol'
 
 import { GitIgnore } from './gitignore.js'
 
@@ -83,11 +89,13 @@ export async function listDirectory(host: FileOpsHost, input: ListInput): Promis
         return
       }
       if (ALWAYS_SKIP.has(child.name)) continue
+      const rel = joinRel(dir, child.name)
+      // 敏感路径即使 includeHidden=true 也不列出（.env / 私钥 / 凭据目录）
+      if (sensitivePathReason(rel) !== undefined) continue
       if (isHidden(child.name) && !input.includeHidden) {
         hiddenSkipped += 1
         continue
       }
-      const rel = joinRel(dir, child.name)
       const entry: FsListEntry = { path: rel, isDirectory: child.isDirectory }
       if (!child.isDirectory && child.size !== undefined) entry.size = child.size
       entries.push(entry)
@@ -145,9 +153,11 @@ async function walkWorkspaceFiles(
 
     for (const child of children) {
       if (truncated) return
+      const childRel = joinRel(rel, child.name)
+      // 敏感路径先于隐藏/忽略规则排除：不进入索引、全文检索与 glob，不消耗 limit 名额
+      if (sensitivePathReason(childRel) !== undefined) continue
       if (isHidden(child.name) && !options.includeHidden) continue
       if (ALWAYS_SKIP.has(child.name) || SKIP_DIRS.has(child.name)) continue
-      const childRel = joinRel(rel, child.name)
       if (localIgnore.isIgnored(childRel, child.isDirectory)) continue
       if (child.isDirectory) {
         await walk(childRel, childRel, localIgnore)

@@ -9,8 +9,9 @@ import java.io.File
  *   Kotlin 侧没有单测框架，把逻辑做成纯函数是唯一能"真跑一遍"的方式
  *   （见 tools/FileOpsCheck.kt 与 scripts/check-file-ops.sh）。
  *
- * 列目录默认跳过隐藏项（.env、.git 之类会把结果塞满），
- * 而检索按 grep 语义**会**搜隐藏文件——搜 .env / .github 是常见需求。
+ * 列目录默认跳过隐藏项（.git 之类会把结果塞满），检索按 grep 语义会搜普通隐藏文件；
+ * 但 `.env`、私钥、凭据目录等**敏感路径**在列目录、检索与 glob 中一律排除，
+ * 与 Core / MCP / VS Code 使用同一份默认规则（见 [SensitivePaths]）。
  *
  * `fs/glob` 与 `fs/search` 都会读取根目录和嵌套 `.gitignore` 并跳过常见构建/依赖目录。
  *
@@ -71,9 +72,11 @@ object FileOps {
             for (child in children.sortedBy { it.name }) {
                 if (truncated) return
                 val name = child.name
+                val childRel = if (rel.isEmpty()) name else "$rel/$name"
+                if (SensitivePaths.isSensitive(childRel)) continue
+                if (java.nio.file.Files.isSymbolicLink(child.toPath())) continue
                 if (name.startsWith(".")) continue
                 if (ALWAYS_SKIP.contains(name) || SKIP_DIRS.contains(name)) continue
-                val childRel = if (rel.isEmpty()) name else "$rel/$name"
                 if (localIgnore.isIgnored(childRel, child.isDirectory)) continue
                 if (child.isDirectory) {
                     walk(child, childRel, localIgnore)
@@ -111,11 +114,13 @@ object FileOps {
                 }
                 val name = child.name
                 if (ALWAYS_SKIP.contains(name)) continue
+                val childRel = if (rel.isEmpty()) name else "$rel/$name"
+                if (SensitivePaths.isSensitive(childRel)) continue
+                if (java.nio.file.Files.isSymbolicLink(child.toPath())) continue
                 if (name.startsWith(".") && !includeHidden) {
                     hiddenSkipped += 1
                     continue
                 }
-                val childRel = if (rel.isEmpty()) name else "$rel/$name"
                 entries.add(Entry(childRel, child.isDirectory, if (child.isDirectory) null else child.length()))
                 if (child.isDirectory && depthLeft > 1) walk(child, childRel, depthLeft - 1)
             }
@@ -181,8 +186,10 @@ object FileOps {
             for (child in children.sortedBy { it.name }) {
                 if (truncated) return
                 val name = child.name
-                if (ALWAYS_SKIP.contains(name) || SKIP_DIRS.contains(name)) continue
                 val childRel = if (rel.isEmpty()) name else "$rel/$name"
+                if (SensitivePaths.isSensitive(childRel)) continue
+                if (java.nio.file.Files.isSymbolicLink(child.toPath())) continue
+                if (ALWAYS_SKIP.contains(name) || SKIP_DIRS.contains(name)) continue
                 if (localIgnore.isIgnored(childRel, child.isDirectory)) continue
                 if (child.isDirectory) {
                     walk(child, childRel, localIgnore)
@@ -198,6 +205,7 @@ object FileOps {
     }
 
     private fun resolve(root: File, path: String): File {
+        SensitivePaths.reason(path)?.let { reason -> throw IllegalArgumentException("敏感路径禁止访问：$path（$reason）") }
         if (path.isEmpty() || path == ".") return root
         val direct = File(path)
         if (direct.isAbsolute) return direct

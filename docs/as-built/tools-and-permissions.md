@@ -14,20 +14,22 @@
 **"改错了能撤回"也接上了**：每轮第一次写入之前，壳侧用**独立影子 git 仓库**
 （真 git，不碰用户 `.git`）记一份快照，本轮结束再记"写完之后"；
 命令 `Vibecoding: 回滚到某个版本` 能把 Agent 动过的文件恢复回去，
-用户手改过的文件只报冲突、不覆盖。证据是 11 例真 git 单测 + 冒烟里的真回滚。
+用户手改过的文件只报冲突、不覆盖。证据是 12 例真 git 单测 + 冒烟里的真回滚。
 
 JetBrains 侧现在也有写能力了：`request/permission` 弹原生审批框（允许一次 / 本轮同类都允许 /
 改参数 / 拒绝，带 diff 预览），`fs/write` 走 `Document.setText` + `WriteCommandAction`，
 **写入进 IDEA 的 undo 栈**，用户 Ctrl+Z 撤得回来。JetBrains 也已经补齐回滚点：影子仓库在 IDE 系统目录，
 快照把未保存缓冲区内容覆盖进 index，回滚已打开文件走 `Document.setText` 进 undo 栈、未打开文件走 VFS。
-两端都声明 `capabilities.checkpoint = true`。证据：14 例真 git 断言 + 隔离 IDEA 自动链路 14 项通过；
+两端都声明 `capabilities.checkpoint = true`。证据：15 例真 git 断言 + 隔离 IDEA 自动链路 14 项通过；
 **尚未在真 IDE 里人工点审批弹窗或回滚菜单**。
 
 ## 2. 已经存在的代码
 
 | 位置 | 内容 |
 |---|---|
+| `packages/protocol/src/sensitive-paths.ts` | 敏感路径统一策略：目录段、精确文件名、后缀与模式（大小写不敏感、归一化分隔符与 `..`）；导出 checkpoint 用 glob |
 | `packages/protocol/src/index.ts` | `EditorOp`：`fs/list`、`fs/search`、`fs/glob`、`terminal/run`、`diagnostics/get`、`checkpoint/create\|settle\|list\|restore`；`CheckpointInfo`（含 `settled`）/ `CheckpointRestoreResult`；`TerminalResult`；`ToolName` / `ToolSpec.mutates`；八个工具的参数 schema（含 `RunTerminalArgs`）；事件 `checkpoint` / `indexStatus`；方法 `index/build` |
+| `packages/protocol/src/sensitive-paths.test.ts` | 33 项规则断言：应拒绝的常见秘密文件/目录、不应误杀普通文件、大小写/分隔符/`..` 归一 |
 | `packages/core/src/permission.ts` | `PermissionEngine`（纯函数式判定）、`normalizePath`、`resolveWorkspacePath` |
 | `packages/core/src/tools.ts` | `TOOL_CATALOG`（8 个工具，risk 唯一来源）、`ToolLayer`、`gateToolCall`（审批循环）、`prepareWrite`（读现状算 diff + 乐观锁）、`diffStats`、`severityRank`（诊断排序/过滤）、`describe()`（一行摘要） |
 | `packages/core/src/editor-gateway.ts` | `fsList()` / `fsSearch()` / `fsGlob()` / `diagnostics()` / `runTerminal()` 反向调用封装 |
@@ -61,11 +63,13 @@ JetBrains 侧现在也有写能力了：`request/permission` 弹原生审批框�
 | # | 条件 | 结果 |
 |---|---|---|
 | ① | 路径逃逸工作区根（`..`、绝对路径越界、`/repo-evil` 这类前缀陷阱） | **deny** `path-escape` |
-| ①' | 终端 `cwd` 逃出工作区根（含相对与绝对写法） | **deny** `cwd-escape` |
-| ② | 终端命令命中黑名单（`rm -rf /`、`git reset --hard`、`curl … \| sh` …） | **deny** `command:*` |
-| ③ | 写入 `.git/` 内任何位置 | **deny** `write:git-internals` |
+| ①′ | 敏感路径：`.env*`、私钥、凭据目录、`.git`/`.ssh` 等（见 §3.1） | **deny** `sensitive:*`（yolo 与审批都不能放行） |
+| ①″ | `paths` 数组中任一诊断路径逃出工作区 | **deny** `path-escape` |
+| ①‴ | 终端 `cwd` 逃出工作区根（含相对与绝对写法） | **deny** `cwd-escape` |
+| ② | 终端命令命中黑名单（`rm -rf /`、`git reset --hard`、`curl … \| sh` …），或直接引用敏感路径 token | **deny** `command:*` / `command:sensitive-path` |
+| ③ | 写入 `.git/` 内任何位置 | **deny** `write:git-internals`（敏感路径规则已更早拦截） |
 | ④ | `destructive` | **ask**（`forceAskReason`，mode 不参与判断） |
-| ⑤ | 敏感目标：`.env*`、私钥、`.github/workflows/*`、lockfile | **ask**（yolo 也要问） |
+| ⑤ | 仍需询问的目标：`.github/workflows/*`、lockfile | **ask**（yolo 也要问） |
 | ⑥ | `plan` 模式下非只读操作 | **deny** `plan-mode` |
 | ⑦ | 本轮已"同类放行"（`approveTurn`，键为 `tool:risk`） | **allow** |
 | ⑧ | 只读 / `yolo` 下非 destructive | **allow**；其余 **ask** |
@@ -76,13 +80,46 @@ JetBrains 侧现在也有写能力了：`request/permission` 弹原生审批框�
 - 换轮**立即**清空上一轮的批量放行——`evaluate` 里比较 `turnId`，而不是等到下次放行才清。
   这个 bug 是测试先抓到的：旧的实现里上一轮的放行会悄悄延续到下一轮
 
+### 3.1 敏感路径硬拒绝（在所有审批与 mode 之前）
+
+策略在 `packages/protocol/src/sensitive-paths.ts` 里集中定义，Core、MCP、VS Code 壳、JetBrains 壳共用
+同一组规则（Kotlin 逐条镜像，双方测试用同一组代表性路径防漂移）。**默认拒绝**，只看路径、不嗅探内容：
+
+- 目录段：`.git`、`.hg`、`.svn`、`.ssh`、`.aws`、`.azure`、`.gnupg`、`.kube`、`.docker`、`.terraform`、
+  `.1password`、`.bitwarden`、`.password-store`、`.config/gcloud`、`.config/gh`
+- 精确文件名：`.env`、`.envrc`、`.npmrc`、`.pypirc`、`.netrc`、`.git-credentials`、`.htpasswd`、`.pgpass`、
+  `.my.cnf`、`credentials.json`、`secrets.json`、`auth.json`、`token.json`
+- 后缀：`.pem`、`.key`、`.p12`、`.pfx`、`.jks`、`.keystore`、`.p8`、`.ppk`、`.kdbx`
+- 模式（大小写不敏感）：`.env.*`、`id_rsa`/`id_dsa`/`id_ecdsa`/`id_ed25519`（含 `.pub`）、`service-account*.json`
+
+覆盖范围：
+
+- Core 权限引擎：`args.path`、`args.cwd`、`args.paths` 统一判 `deny`；`ToolLayer` 在生成写入 diff **之前**
+  先做权限预检，因此拒绝时不会先 `fs/stat`/`fs/read` 敏感文件；终端命令里的敏感路径 token 做尽力扫描并拒绝
+- Core 编辑器网关：`stat/read/write/list/glob/search` 输入与 `diagnostics` 路径拒绝；列表/检索结果再过滤
+- Core 上下文：活动文件/选区、`@` 引用与 `@folder` 不采集敏感路径；索引：发现阶段过滤、单文件读写拒绝、
+  旧缓存/存档中的敏感条目在刷新/恢复时清除且不读内容
+- MCP server：路径词法校验 + realpath/最近父目录 realpath 校验，读取/列目录/检索/写入与符号链接均拒绝
+- VS Code 壳：`coreClient.ts` 对每个 `request/editor` 操作做词法路径 + realpath/最近父目录 realpath 检查，
+  `fileOps.ts` 在隐藏/忽略/条数计数前过滤，自动上下文遇到敏感活动文件返回空
+- JetBrains 壳：`EditorGateway` 按工作区根规范化并检查真实路径；`FileOps` 过滤并跳过符号链接；
+  `PromptContext` 不采集敏感活动文件
+- 回滚点：两端快照都带敏感 glob exclude，未保存缓冲区与旧快照回滚路径再按规则过滤，
+  防止 `git add -A` 把未忽略的 `.env`/私钥复制进 globalStorage，或旧快照把敏感文件写回
+
+**边界必须说清**：终端不是沙箱，只能识别命令行里直接出现的敏感路径 token；脚本、变量展开、别名或
+外部程序间接读取敏感文件不会被这套规则拦住。路径规则是保守黑名单，不是内容扫描器，也不覆盖任意自定义
+凭据目录；`.env.example` 也会被一并拒绝。用户在 IDE 里手动打开/编辑这些文件不受限制——限制的是
+Agent/MCP 的访问面。
+
 ## 4. 失败关闭（fail closed）
 
 `gateToolCall` 需要审批但**没有审批通道**（壳还没实现 `request/permission`）时，
 直接 `deny`，理由写明"没有审批通道，已拒绝执行"。
 宁可 Agent 卡住，也不能因为 UI 没接上就默默放行——那等于权限系统只存在于文档里。
 
-`ToolLayer` 在判定为 deny 时**一次 IPC 都不发**（测试用假壳记账断言 `calls.length === 0`）。
+`ToolLayer` 在判定为 deny 时**一次 IPC 都不发**（测试用假壳记账断言 `calls.length === 0`）；
+权限预检先于写入 diff 准备，避免为了算 diff 先读敏感文件。
 权限不是 UI 装饰，它是物理闸门。
 
 用户审批选择 `edit`（改参数再执行）时，改后的参数**重新过一遍 `evaluate`**：
@@ -168,6 +205,7 @@ JetBrains `CheckpointStore.kt` + `IdeCheckpointHost.kt`）。Core 不碰文件�
 - 影子仓库若被配到工作区内部（`globalStorage` 在仓库里就会这样），`git add` 会显式
   排除它自己，否则 `write-tree` 会报 `invalid object ...hooks/applypatch-msg.sample`
 - 关掉 `core.autocrlf`：否则内容比对被换行转换弄脏
+- **敏感文件不进快照**：`git add -A` 带 `:(exclude,glob)...` 排除敏感目录/文件；未保存缓冲区与旧快照回滚也按同一规则过滤，绝不把 `.env`/私钥复制进 globalStorage 或写回工作区
 
 **两次提交**：`refs/vibecoding/before/<turnId>-<毫秒>`（动手之前）与
 `refs/vibecoding/after/<同一 id>`（`settle` 时补记）。只有 before 一份是不够的：
@@ -347,7 +385,7 @@ Core 只发 `terminal/run`，进程起在壳那边（Core 不许 `child_process`
   ① 只回滚 Agent 这一轮动过的文件，不是"整仓时间旅行"（不做 git reset，也不碰未跟踪文件之外的改动）；
   ② 冲突目前只能"报告出来让你自己处理"，没有逐文件挑拣的 UI；
   ③ 二进制文件不直接恢复，即使 `hard` 也只报冲突；
-  ④ VS Code 回滚在冒烟里用真 git 验证；JetBrains 底层经隔离 IDEA 自动链路 14 项验证，
+  ④ VS Code 回滚在冒烟里用真 git 验证；JetBrains 底层经 15 项真 git 断言 + 隔离 IDEA 自动链路 14 项验证，
      但**回滚命令/菜单没有真机 IDE 里的人手点击验证**
 - ⚠️ `approveTurn`（本轮同类都放行）在 VS Code 面板里可用，但**没有测试覆盖它的持续效果**：
   测试只证明"这条决策被正确转成 `PermissionDecision`"，
@@ -357,6 +395,9 @@ Core 只发 `terminal/run`，进程起在壳那边（Core 不许 `child_process`
 - ⚠️ **诊断回灌没有真机验证**：两端壳的取数都只验证了"纯逻辑单测 + 编译/打包通过"，
   没有在真项目里跑过一次真实的 `diagnostics/get`。轮询窗口（VS Code 3×150ms）、
   IDEA 的 daemon 时序是否够用**没有任何真实数据**；刚写完立刻查可能拿到旧高亮（见 §4.6）
+- ⚠️ **敏感路径拒绝不是终端沙箱**：Core 只对命令行中直接出现的敏感路径 token 做尽力扫描；脚本、变量展开、
+  别名或外部程序间接读取不会被拦截。规则是保守路径黑名单，不做内容嗅探，也不覆盖任意自定义凭据路径；
+  用户在 IDE 里手动打开/编辑敏感文件仍不受限制（见 §3.1）
 - ⚠️ 两端 `.gitignore` 只是工作区最小实现：不支持全局 gitignore、`.git/info/exclude`、IDE exclusion，也不支持在被忽略目录内用 `!` 捞回文件（见 §5.1）
 - ⚠️ **代码索引默认是词法层，L2 语义检索需要额外配置且效果有限**：未配置 embedding 模型时
   同义词、自然语言问句（"哪里在扣款"）命中率靠关键词；配置后也要提供方端点真的兼容
@@ -376,20 +417,21 @@ Core 只发 `terminal/run`，进程起在壳那边（Core 不许 `child_process`
 | | VS Code | JetBrains |
 |---|---|---|
 | 列目录 | `workspace.fs.readDirectory` + 自写递归 | `java.io.File.listFiles` + 自写递归 |
-| 检索候选 | 自写递归，读根/嵌套 `.gitignore` + 内置跳过目录（隐藏文件仍可搜，`.git` 不搜） | 自写递归，读根/嵌套 `.gitignore` + 内置跳过目录（隐藏文件仍可搜，`.git` 不搜） |
+| 检索候选 | 自写递归，读根/嵌套 `.gitignore` + 内置跳过目录；敏感路径在隐藏/忽略/计数前排除，普通隐藏文件仍可搜 | 自写递归，读根/嵌套 `.gitignore` + 内置跳过目录；敏感路径在隐藏/忽略/计数前排除，普通隐藏文件仍可搜；跳过符号链接 |
 | 文件枚举 `fs/glob` | 自写遍历，读根/嵌套 `.gitignore` + 内置跳过目录，支持 `**`/`*`/`?`/花括号；`\` 归一成 `/`，去重排序；大小写敏感 | 自写 glob（`**`/`*`/`?`/花括号，大小写不敏感，跳过 `node_modules`/`build`/`dist`/`.gradle`/`.idea`/`vendor`/`target` 与点开头目录）；**截断时返回的是遍历序前缀，不是全局字典序前 N** |
 | `request/permission` | 面板审批卡片（允许一次 / 本轮同类都允许 / 改参数 / 拒绝），面板不可见时回落原生 modal；`read` 自动放行 | 原生 `DialogWrapper` 弹窗（同上四选一，带 diff 预览）；`read` 自动放行，弹窗起不来时 fail closed |
 | `fs/write` | ✅ `WorkspaceEdit` 或 `writeFile` + `baseVersion` 校验 + `conflict` | ✅ `Document.setText` + `WriteCommandAction`（进 undo 栈），`appliedVia: "psi"`，版本口径 `sha256:<hex>` |
 | `checkpoint/*` | ✅ 影子 git 仓库：`create` / `settle` / `list` / `restore`（命令「回滚到某个版本」） | ✅ 影子仓库在 IDE 系统目录；快照覆盖未保存缓冲区，回滚已打开文件进 undo 栈、未打开走 VFS；菜单「回滚到某个版本…」；二进制文件只报冲突 |
-| 逻辑单测 | `extensions/vscode/test/file-ops.test.mjs`（16 例，真实临时目录宿主；`pnpm --filter vibecoding-vscode test` 共 66 例） | `extensions/jetbrains/tools/FileOpsCheck.kt`（23 项，真实临时目录） |
-| 写/审批逻辑单测 | `extensions/vscode/test/*.test.mjs`（含乐观锁与冲突） | `extensions/jetbrains/tools/WritePlanCheck.kt`（17 例：版本口径、换行归一、乐观锁、diff 预览、审批策略）；`tools/CheckpointCheck.kt`（14 例真 git 回滚点断言） |
+| 逻辑单测 | `extensions/vscode/test/file-ops.test.mjs`（17 例，真实临时目录宿主；`pnpm --filter vibecoding-vscode test` 共 74 例） | `extensions/jetbrains/tools/FileOpsCheck.kt`（27 项，真实临时目录，含敏感路径与符号链接） |
+| 写/审批逻辑单测 | `extensions/vscode/test/*.test.mjs`（含乐观锁与冲突） | `extensions/jetbrains/tools/WritePlanCheck.kt`（17 例：版本口径、换行归一、乐观锁、diff 预览、审批策略）；`tools/CheckpointCheck.kt`（15 例真 git 回滚点断言，含敏感文件排除与旧快照过滤） |
 | 命令 | `pnpm --filter vibecoding-vscode test` | `bash scripts/check-file-ops.sh`、`bash scripts/check-write-plan.sh`、`bash scripts/check-checkpoints.sh`（`pnpm check:jb` 内含） |
 
 两端刻意保持的行为约定：
 
+- 列目录/检索/glob：敏感路径永不返回（`includeHidden` 也不）；普通隐藏文件在 `includeHidden`/grep 语义下仍可见；
 - 列目录：目录排在文件前；`.git` / `.hg` / `.svn` **永不展开**（`includeHidden` 也不）；
   隐藏项默认跳过但计入 `hiddenSkipped`；到 `limit` 截断并置 `truncated`
-- 检索：按 grep 语义**会**命中隐藏文件（搜 `.env`、`.github` 是常态）；
+- 检索：按 grep 语义**会**命中普通隐藏文件（如 `.github`），但敏感路径（含 `.env`）一律排除；
   跳过二进制（头部含 NUL）、单文件 >2MB 跳过、最多扫 2000 个文件；
   行号与列号从 1 开始；正则写错直接报错，不静默返回空
 - 上限写死在同一组常量里（VS Code 侧 `fileOps.ts`，JetBrains 侧 `FileOps.kt`），
@@ -434,7 +476,7 @@ Core 只发 `terminal/run`，进程起在壳那边（Core 不许 `child_process`
   `paths` 为空直接失败且不发 IPC、写完自动回灌带上 errors/warnings、
   未声明能力时完全不发 `diagnostics/get`、诊断查询抛错不影响写入成功
 - `packages/protocol/src/framing.test.ts`：新 op 的默认值与边界、工具入参 schema
-- `extensions/vscode/test/file-ops.test.mjs`（16 例）与
+- `extensions/vscode/test/file-ops.test.mjs`（17 例）与
   `extensions/jetbrains/tools/FileOpsCheck.kt`（23 例）：两端列目录/检索/glob 的真逻辑，含 `.gitignore` 与花括号
 - `extensions/vscode/test/diagnostics.test.mjs`（12 例，假 host）与
   `extensions/jetbrains/tools/DiagnosticsCheck.kt`（11 例，纯 kotlinc 编译运行）：

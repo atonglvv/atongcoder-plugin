@@ -157,6 +157,51 @@ private fun create(store: CheckpointStore, turnId: String = "T1", label: String 
     store.create(CheckpointCreateInput(turnId, label))
 
 fun main() {
+    check("敏感文件不进快照（含未保存缓冲区），旧快照也不回滚它们") {
+        withFixture("sensitive") { f ->
+            f.host.writeDisk(".env", "SECRET=disk\n")
+            f.host.writeDisk(".ssh/id_rsa", "KEY\n")
+            f.host.writeDisk("a.txt", "one\n")
+            f.host.openBuffer(".env", "SECRET=buffer\n")
+            val info = create(f.store)
+            val ref = "refs/vibecoding/before/${info.id}"
+            assertEquals(null, f.host.show(ref, ".env"), ".env 不应进入快照")
+            assertEquals(null, f.host.show(ref, ".ssh/id_rsa"), ".ssh 不应进入快照")
+            assertEquals("one\n", f.host.show(ref, "a.txt"), "普通文件仍应进入快照")
+
+            // 模拟旧版本留下的、已经包含敏感文件的快照
+            val base = listOf("--git-dir", f.host.gitDir.path, "--work-tree", f.root.path)
+            val add = f.host.runGit(base + listOf("add", "-A", "--", "."), emptyMap(), null)
+            assertTrue(add.code == 0, "旧快照 git add 失败：${add.stderr}")
+            val tree = f.host.runGit(base + listOf("write-tree"), emptyMap(), null)
+            assertTrue(tree.code == 0, "旧快照 write-tree 失败：${tree.stderr}")
+            val commit = f.host.runGit(
+                base + listOf("commit-tree", tree.stdout.trim(), "-m", "legacy"),
+                mapOf(
+                    "GIT_AUTHOR_NAME" to "vibecoding",
+                    "GIT_AUTHOR_EMAIL" to "checkpoint@vibecoding.local",
+                    "GIT_COMMITTER_NAME" to "vibecoding",
+                    "GIT_COMMITTER_EMAIL" to "checkpoint@vibecoding.local",
+                ),
+                null,
+            )
+            assertTrue(commit.code == 0, "旧快照 commit-tree 失败：${commit.stderr}")
+            val update = f.host.runGit(
+                base + listOf("update-ref", "refs/vibecoding/before/legacy-1", commit.stdout.trim()),
+                emptyMap(),
+                null,
+            )
+            assertTrue(update.code == 0, "旧快照 update-ref 失败：${update.stderr}")
+
+            f.host.writeDisk(".env", "SECRET=new\n")
+            val res = f.store.restore("legacy-1", "hard")
+            assertEquals(emptyList<String>(), res.restored, "敏感路径不应恢复")
+            assertEquals(emptyList<String>(), res.conflicts.map { it.path }, "敏感路径不应出现在冲突")
+            assertEquals("SECRET=new\n", File(f.root, ".env").readText(), "磁盘 .env 不应被改动")
+            assertEquals("SECRET=buffer\n", f.host.readWorkingFile(".env"), "缓冲区 .env 不应被改动")
+        }
+    }
+
     check("create 建 before 快照并返回可列出的 checkpoint") {
         withFixture("create") { f ->
             f.host.writeDisk("a.txt", "one\n")

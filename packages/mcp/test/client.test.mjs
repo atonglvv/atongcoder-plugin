@@ -58,6 +58,58 @@ test('官方 MCP SDK Client：initialize → tools/list → 只读 tools/call', 
   }
 })
 
+
+test('官方 MCP SDK Client：敏感文件读取/列目录/检索/写入全部拒绝，普通隐藏文件仍可用', async () => {
+  const root = workspace()
+  mkdirSync(join(root, '.ssh'))
+  mkdirSync(join(root, '.hidden'))
+  writeFileSync(join(root, '.env'), 'API_KEY=SECRET_VALUE\n')
+  writeFileSync(join(root, '.ssh/id_rsa'), 'SECRET_KEY\n')
+  writeFileSync(join(root, '.hidden/note.txt'), 'ordinary hidden SECRET_VALUE\n')
+  writeFileSync(join(root, 'src/credentials.json'), '{"token":"SECRET_VALUE"}\n')
+  writeFileSync(join(root, 'src/.env.local'), 'SECRET_VALUE\n')
+  symlinkSync(join(root, '.env'), join(root, 'src/secret-link.ts'))
+  const client = await connect(root, true)
+  try {
+    for (const path of ['.env', 'src/.env.local', '.ssh/id_rsa', 'src/credentials.json', 'src/secret-link.ts']) {
+      const res = await client.callTool({ name: 'read_file', arguments: { path } })
+      assert.equal(res.isError, true, `应拒绝读取 ${path}`)
+      assert.match(res.content[0].text, /敏感路径|路径越界/)
+    }
+
+    const list = await client.callTool({ name: 'list_dir', arguments: { path: '.', includeHidden: true } })
+    assert.match(list.content[0].text, /src\//)
+    assert.match(list.content[0].text, /\.hidden\//)
+    assert.doesNotMatch(list.content[0].text, /\.env/)
+    assert.doesNotMatch(list.content[0].text, /\.ssh/)
+    const listSensitive = await client.callTool({ name: 'list_dir', arguments: { path: '.ssh' } })
+    assert.equal(listSensitive.isError, true)
+    assert.match(listSensitive.content[0].text, /敏感路径/)
+
+    const search = await client.callTool({
+      name: 'search_files',
+      arguments: { query: 'SECRET_VALUE', includeHidden: true, maxResults: 100 },
+    })
+    assert.match(search.content[0].text, /\.hidden\/note\.txt/)
+    assert.doesNotMatch(search.content[0].text, /\.env/)
+    assert.doesNotMatch(search.content[0].text, /\.ssh/)
+    assert.doesNotMatch(search.content[0].text, /credentials\.json/)
+    assert.doesNotMatch(search.content[0].text, /secret-link/)
+
+    const before = readFileSync(join(root, '.env'), 'utf8')
+    const write = await client.callTool({
+      name: 'write_file',
+      arguments: { path: '.env', content: 'PWNED\n', baseVersion: 'sha256:missing' },
+    })
+    assert.equal(write.isError, true)
+    assert.match(write.content[0].text, /敏感路径/)
+    assert.equal(readFileSync(join(root, '.env'), 'utf8'), before)
+  } finally {
+    await client.close()
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
 test('官方 MCP SDK Client：--allow-write 乐观锁与符号链接越界', async () => {
   const root = workspace()
   const outside = workspace()

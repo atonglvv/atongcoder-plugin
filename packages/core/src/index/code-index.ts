@@ -9,6 +9,8 @@
 //     校准；壳未声明 storage 时纯内存运行，不假装已经持久化
 //   • 忠实记录跳过/截断（skippedLarge / truncatedFiles），不假装覆盖全量
 
+import { sensitivePathReason } from '@vibecoding/protocol'
+
 import { Bm25Index } from './bm25.js'
 import { INDEX_ARCHIVE_VERSION, parseIndexArchive, type IndexArchive } from './cache.js'
 import { INDEXABLE_EXTENSIONS, langOf, outline, type SymbolChunk, type SymbolKind } from './chunker.js'
@@ -378,11 +380,15 @@ export class CodeIndex {
   /** 一次扩展开列，去重排序后交给调用方；被截断的事实保留到 stats。 */
   private async discover(): Promise<{ all: string[]; truncatedGlob: boolean }> {
     const res = await this.source.glob(INDEX_GLOB, this.opts.globLimit)
-    const discovered = new Set(res.files.map(normalizePath))
+    // 壳漏过滤也不能让敏感文件进入索引；被排除的不计入文件数
+    const discovered = new Set(
+      res.files.map(normalizePath).filter((p) => sensitivePathReason(p) === undefined),
+    )
     return { all: [...discovered].sort(), truncatedGlob: res.truncated }
   }
 
   private async indexFile(path: string): Promise<void> {
+    if (sensitivePathReason(path) !== undefined) return
     let read: { text: string; version: string; truncated?: boolean }
     try {
       read = await this.source.read(path)
@@ -397,6 +403,7 @@ export class CodeIndex {
     path: string,
     read: { text: string; version: string; truncated?: boolean },
   ): void {
+    if (sensitivePathReason(path) !== undefined) return
     let chunks = outline(path, read.text)
 
     // 没有识别到声明的文件：退化成整文件块（文件名/路径本身也是检索线索）
@@ -423,6 +430,8 @@ export class CodeIndex {
   }
 
   private installFile(path: string, record: FileRecord): void {
+    // 旧存档或漏过滤的壳可能带来敏感路径：这里统一拒绝安装（只更新内存，不读取文件）
+    if (sensitivePathReason(path) !== undefined) return
     // 只替换 L1；旧向量留给 L2 同步时按文件版本复用/淘汰，避免 force 重建就重算全部 embedding
     this.dropFile(path, false)
     this.files.set(path, record)
@@ -481,6 +490,15 @@ export class CodeIndex {
     force: boolean,
   ): Promise<{ updated: boolean; changed: boolean }> {
     const before = this.files.get(path)
+    if (sensitivePathReason(path) !== undefined) {
+      // 旧索引可能残留敏感文件：文件编辑事件到来时顺手清理，不读正文
+      if (before !== undefined) {
+        this.dropFile(path)
+        this.syncStats()
+        return { updated: true, changed: true }
+      }
+      return { updated: false, changed: false }
+    }
     try {
       const read = await this.source.read(path)
       if (
@@ -507,10 +525,17 @@ export class CodeIndex {
   /** 加载缓存后的校准：列目录、只对变更文件读取，删除已消失的文件。 */
   async reconcile(): Promise<{ changed: boolean }> {
     const { all, truncatedGlob } = await this.discover()
+    let changed = false
+    // 旧版本索引可能包含敏感路径；即使目录枚举被截断也必须先清掉
+    for (const p of [...this.files.keys()]) {
+      if (sensitivePathReason(p) !== undefined) {
+        this.dropFile(p)
+        changed = true
+      }
+    }
     const listed = all.slice(0, this.opts.maxFiles)
     const truncated = truncatedGlob || all.length > listed.length
     const listedSet = new Set(listed)
-    let changed = false
 
     if (!truncated) {
       for (const p of [...this.files.keys()]) {
@@ -842,6 +867,7 @@ export class CodeIndex {
     if (archive === null) return false
     this.reset()
     for (const f of archive.files) {
+      if (sensitivePathReason(f.path) !== undefined) continue
       this.installFile(f.path, {
         version: f.version,
         symbols: f.symbols,
@@ -1142,6 +1168,8 @@ export class CodeIndex {
   /** 单文件符号大纲：已索引就直接给；没索引过则现读一次（不打扰构建流程） */
   async outlineOf(path: string): Promise<{ path: string; symbols: SymbolChunk[]; indexed: boolean }> {
     const p = normalizePath(path)
+    const reason = sensitivePathReason(p)
+    if (reason !== undefined) throw new Error(`敏感路径禁止访问：${p}（${reason}）`)
     const record = this.files.get(p)
     if (record !== undefined) return { path: p, symbols: record.symbols, indexed: true }
     const read = await this.source.read(p)

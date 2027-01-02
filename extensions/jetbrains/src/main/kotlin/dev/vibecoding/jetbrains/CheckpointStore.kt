@@ -93,7 +93,8 @@ private val IDENTITY = mapOf(
     "GIT_COMMITTER_EMAIL" to "checkpoint@vibecoding.local",
 )
 
-private val EXCLUDES = listOf(":(exclude).vibecoding")
+private val EXCLUDES = listOf(":(exclude).vibecoding") +
+    SensitivePaths.checkpointGlobs().map { ":(exclude,glob)$it" }
 
 class CheckpointStore(private val host: CheckpointHost) {
 
@@ -132,7 +133,7 @@ class CheckpointStore(private val host: CheckpointHost) {
         git(listOf("add", "-A", "--") + excludes())
         for (override in host.bufferedOverrides()) {
             val path = override.path.replace('\\', '/').trimStart('/')
-            if (path.isEmpty() || path == ".git" || path.startsWith(".git/")) continue
+            if (path.isEmpty() || SensitivePaths.isSensitive(path)) continue
             val mode = if (override.mode == "100755") "100755" else "100644"
             val sha = git(listOf("hash-object", "-w", "--stdin"), stdin = override.content).trim()
             git(listOf("update-index", "--add", "--cacheinfo", "$mode,$sha,$path"))
@@ -229,7 +230,8 @@ class CheckpointStore(private val host: CheckpointHost) {
             val parts = line.split('\t', limit = 3)
             if (parts.size < 3) continue
             val path = parts[2]
-            if (path.isEmpty()) continue
+            // 旧快照可能录过敏感文件：回滚也绝不读写它们
+            if (path.isEmpty() || SensitivePaths.isSensitive(path)) continue
             if (parts[0] == "-" || parts[1] == "-") binary += path else changed += path
         }
         if (changed.isEmpty() && binary.isEmpty()) {

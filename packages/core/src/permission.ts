@@ -10,7 +10,7 @@
 //   ② 路径必须落在工作区根内，且词法解析后再比较（`a/../../etc/passwd` 不给过）
 //   ③ 拒绝要给出可展示的理由，不能只是 false
 
-import { mustAlwaysAsk, type Risk, type ToolName } from '@vibecoding/protocol'
+import { mustAlwaysAsk, sensitivePathReason, type Risk, type ToolName } from '@vibecoding/protocol'
 
 /** 执行模式：计划先行 / 逐步确认 / 全自动（ADR-0003） */
 export type PermissionMode = 'plan' | 'act' | 'yolo'
@@ -40,11 +40,22 @@ const DENY_WRITE_PATTERNS: ReadonlyArray<readonly [string, RegExp]> = [
 
 /** 命中就单独询问（即使 yolo）：用户几乎不会希望 Agent 悄悄改这些 */
 const ASK_PATTERNS: ReadonlyArray<readonly [string, RegExp]> = [
-  ['env-file', /(^|\/)\.env(\.[^/]*)?$/],
-  ['private-key', /(^|\/)(id_rsa|id_ed25519)(\.pub)?$|\.(pem|p12|pfx)$/],
   ['ci-workflow', /(^|\/)\.github\/workflows\//],
   ['lockfile', /(^|\/)(pnpm-lock\.yaml|package-lock\.json|yarn\.lock|Cargo\.lock)$/],
 ]
+
+/** 终端命令里是否直接提到敏感路径；这是尽力而为的防线，不是 shell 沙箱。 */
+function commandMentionsSensitivePath(command: string): boolean {
+  if (/(^|[\s"'=])(?:\.env\*|\.ssh\*|\.aws\*)/i.test(command)) return true
+  const tokens = command.split(/[\s"'`=|&;<>()[\]{},]+/).filter(Boolean)
+  for (const token of tokens) {
+    if (sensitivePathReason(token) !== undefined) return true
+    // 去掉参数尾部标点，避免 `cat .env;` / `cat .env)` 这类写法漏网
+    const clean = token.replace(/[.,:;!?]+$/, '')
+    if (clean !== token && sensitivePathReason(clean) !== undefined) return true
+  }
+  return false
+}
 
 /** 终端命令黑名单：命中直接拒绝，不给"改一改再试"的机会 */
 const DENY_COMMANDS: ReadonlyArray<readonly [string, RegExp]> = [
@@ -191,6 +202,42 @@ export class PermissionEngine {
       }
     }
 
+    // ①'' 敏感路径：环境变量、私钥、凭据目录与 VCS 内部元数据统一拒绝。
+    // 必须早于「敏感目标询问」与 mode 判断——yolo 也不能放行，没有审批豁免。
+    const sensitiveHits: string[] = []
+    const checkSensitive = (value: unknown): void => {
+      if (typeof value !== 'string' || value.trim() === '') return
+      const reason = sensitivePathReason(value)
+      if (reason !== undefined) sensitiveHits.push(`sensitive:${reason}`)
+    }
+    checkSensitive(args.path)
+    checkSensitive(args.cwd)
+    if (Array.isArray(args.paths)) {
+      for (const item of args.paths) checkSensitive(item)
+    }
+    if (sensitiveHits.length > 0) {
+      return {
+        action: 'deny',
+        ruleHits: [...new Set(sensitiveHits)],
+        reason: `敏感路径禁止访问：${[...new Set(sensitiveHits)].map((h) => h.slice('sensitive:'.length)).join('; ')}`,
+      }
+    }
+
+    // 诊断的 paths 数组也必须逐个留在工作区内（不能借诊断接口探测外部路径）
+    if (Array.isArray(args.paths)) {
+      for (const item of args.paths) {
+        if (typeof item !== 'string') continue
+        const resolved = resolveWorkspacePath(item, this.roots)
+        if (!resolved.ok) {
+          return {
+            action: 'deny',
+            ruleHits: ['path-escape'],
+            reason: resolved.reason ?? '路径不在工作区内',
+          }
+        }
+      }
+    }
+
     // ①' 终端的工作目录同样必须在工作区内：cwd 逃出去等于绕过路径限制去跑命令
     if (typeof args.cwd === 'string' && args.cwd.trim() !== '') {
       const resolvedCwd = resolveWorkspacePath(args.cwd, this.roots)
@@ -210,6 +257,13 @@ export class PermissionEngine {
       )
       if (hits.length > 0) {
         return { action: 'deny', ruleHits: hits, reason: `命令命中黑名单：${hits.join(', ')}` }
+      }
+      if (commandMentionsSensitivePath(args.command)) {
+        return {
+          action: 'deny',
+          ruleHits: ['command:sensitive-path'],
+          reason: '命令直接引用了敏感路径，已拒绝执行（敏感路径不参与读取/检索/索引）',
+        }
       }
     }
 

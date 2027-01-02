@@ -28,6 +28,7 @@ trap 'rm -rf "$OUT"' EXIT
 
 "$KOTLINC" \
   -d "$OUT" \
+  "$ROOT"/extensions/jetbrains/src/main/kotlin/dev/vibecoding/jetbrains/SensitivePaths.kt \
   "$ROOT"/extensions/jetbrains/src/main/kotlin/dev/vibecoding/jetbrains/CheckpointStore.kt \
   "$ROOT"/extensions/jetbrains/tools/CheckpointCheck.kt
 

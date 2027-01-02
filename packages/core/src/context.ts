@@ -11,7 +11,7 @@
 // 这里只通过注入的 ContextGateway 读文件/列目录——Core 依然不许碰 fs。
 // 截断一律显式标注「已截断 + 省略了多少字符」，绝不让模型以为看到的是全文。
 
-import type { ContextItem } from '@vibecoding/protocol'
+import { sensitivePathReason, type ContextItem } from '@vibecoding/protocol'
 
 import { renderContextPart } from './prompt.js'
 
@@ -176,6 +176,14 @@ export async function buildContext(input: {
   const shellItems = order.flatMap((k) => items.filter((it) => it.kind === k))
 
   for (const item of shellItems) {
+    // 敏感文件（.env / 私钥 / 凭据目录）连壳送来的当前文件/选区/诊断也不接收
+    if (
+      (item.kind === 'selection' || item.kind === 'file' || item.kind === 'diagnostics') &&
+      sensitivePathReason(item.path) !== undefined
+    ) {
+      skipped.push({ kind: item.kind, path: item.path, reason: '敏感路径已排除' })
+      continue
+    }
     const cap = Math.min(PER_ITEM_CAP[item.kind], remaining())
     if (cap < 320) {
       skipped.push({
@@ -212,6 +220,11 @@ export async function buildContext(input: {
   for (const ref of refs) {
     const isFolder = ref.endsWith('/')
     const norm = ref.replace(/^\.\//, '')
+    const sensitiveReason = sensitivePathReason(norm)
+    if (sensitiveReason !== undefined) {
+      skipped.push({ kind: isFolder ? 'at-folder' : 'at-file', path: norm, reason: `敏感路径已排除（${sensitiveReason}）` })
+      continue
+    }
     if (seenPaths.has(norm)) {
       skipped.push({ kind: isFolder ? 'at-folder' : 'at-file', path: norm, reason: '重复路径' })
       continue
@@ -225,7 +238,7 @@ export async function buildContext(input: {
       let files: string[] = []
       try {
         const res = await gateway.glob(`${norm}**/*`, 100)
-        files = res.files
+        files = res.files.filter((f) => sensitivePathReason(f) === undefined)
         if (res.truncated) {
           skipped.push({ kind: 'at-folder', path: norm, reason: '目录文件超过 100 个，只展开前 100 个' })
         }
@@ -286,7 +299,11 @@ export async function buildContext(input: {
 
   const message = rendered.length === 0 ? text : [text, '', '--- 附加上下文 ---', ...rendered].join('\n')
   return {
-    items,
+    // 敏感项只进 skipped 说明，不通过 items 再泄露给调用方/事件流
+    items: items.filter((item) => {
+      if (item.kind === 'note' || item.kind === 'terminalOutput') return true
+      return sensitivePathReason(item.path) === undefined
+    }),
     message,
     stats: { budgetChars, usedChars: used, items: stats, skipped, references: refs },
   }
@@ -300,6 +317,11 @@ async function readForContext(
   | { text: string; eol: '\n' | '\r\n'; version?: string; dirty?: boolean }
   | undefined
 > {
+  const reason = sensitivePathReason(path)
+  if (reason !== undefined) {
+    skipped.push({ kind: 'at-file', path, reason: `敏感路径已排除（${reason}）` })
+    return undefined
+  }
   try {
     const res = await gateway.readFile(path)
     return res

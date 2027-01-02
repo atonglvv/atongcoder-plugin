@@ -330,3 +330,49 @@ test('影子仓库落在工作区内部时不会把自己吞进快照（globalSt
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('快照排除敏感文件，旧快照回滚也不读写敏感文件', async () => {
+  const box = sandbox()
+  try {
+    const store = makeStore(box)
+    write(box.workTree, '.env', 'SECRET=old\n')
+    write(box.workTree, '.ssh/id_rsa', 'PRIVATE KEY\n')
+    write(box.workTree, 'src/a.ts', 'v1\n')
+    const ckpt = await store.create({ turnId: 'turn-secret', label: 'before' })
+
+    const tree = runGit(box.workTree, [
+      '--git-dir', box.gitDir, '--work-tree', box.workTree,
+      'ls-tree', '-r', '--name-only', ckpt.before,
+    ])
+    assert.equal(tree.code, 0, tree.stderr)
+    const names = tree.stdout.split('\n').filter(Boolean)
+    assert.ok(names.includes('src/a.ts'))
+    assert.ok(!names.includes('.env'), '.env 不应进入快照')
+    assert.ok(!names.includes('.ssh/id_rsa'), '.ssh 不应进入快照')
+
+    // 模拟旧版本留下的含敏感文件的快照
+    const oldId = 'legacy-1'
+    const base = ['--git-dir', box.gitDir, '--work-tree', box.workTree]
+    const add = runGit(box.workTree, [...base, 'add', '-A', '--', '.'])
+    assert.equal(add.code, 0, add.stderr)
+    const treeId = runGit(box.workTree, [...base, 'write-tree']).stdout.trim()
+    const commit = runGit(box.workTree, [...base, 'commit-tree', treeId, '-m', 'old'], {
+      GIT_AUTHOR_NAME: 'vibecoding',
+      GIT_AUTHOR_EMAIL: 'checkpoint@vibecoding.local',
+      GIT_COMMITTER_NAME: 'vibecoding',
+      GIT_COMMITTER_EMAIL: 'checkpoint@vibecoding.local',
+    })
+    assert.equal(commit.code, 0, commit.stderr)
+    const sha = commit.stdout.trim()
+    assert.equal(runGit(box.workTree, [...base, 'update-ref', `refs/vibecoding/before/${oldId}`, sha]).code, 0)
+
+    // 当前 .env 被改掉；hard 回滚旧快照也不能把它改回去
+    write(box.workTree, '.env', 'SECRET=new\n')
+    const res = await store.restore(oldId, 'hard')
+    assert.deepEqual(res.restored, [])
+    assert.deepEqual(res.conflicts, [])
+    assert.equal(read(box.workTree, '.env'), 'SECRET=new\n')
+  } finally {
+    rmSync(box.root, { recursive: true, force: true })
+  }
+})

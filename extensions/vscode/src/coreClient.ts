@@ -6,12 +6,13 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
-import { isAbsolute, join, relative, resolve } from 'node:path'
+import { mkdir, readFile, realpath, rename, writeFile } from 'node:fs/promises'
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 
 import {
   FrameDecoder,
   Methods,
+  sensitivePathReason,
   RpcErrorCodes,
   encodeFrame,
   type DiagnosticItem,
@@ -431,7 +432,57 @@ export class CoreClient {
 
   // ── request/editor 实现 ───────────────────────────────
 
+  /** 壳侧最后一道敏感路径防线：即使 Core 被绕过，也不让敏感文件进入读取/写入/诊断。 */
+  private async assertNotSensitivePath(path: string): Promise<void> {
+    const deny = (reason: string): never => {
+      throw new Error(`敏感路径禁止访问：${path}（${reason}）`)
+    }
+    const lexical = sensitivePathReason(path)
+    if (lexical !== undefined) deny(lexical)
+    const absolute = this.uri(path).fsPath
+    let real: string | undefined
+    try {
+      real = await realpath(absolute)
+    } catch {
+      // 新文件/尚未存在的目标：解析最近的父目录，防止经符号链接父目录写入敏感目录
+      try {
+        real = join(await realpath(dirname(absolute)), basename(absolute))
+      } catch {
+        // 路径不存在时按词法结果处理
+      }
+    }
+    if (real !== undefined) {
+      const rel = relative(this.workspaceRoot(), real)
+      const target = rel.startsWith('..') || isAbsolute(rel) ? real : rel.split('\\').join('/')
+      const resolved = sensitivePathReason(target)
+      if (resolved !== undefined) deny(resolved)
+      const byAbsolute = sensitivePathReason(real)
+      if (byAbsolute !== undefined) deny(byAbsolute)
+    }
+  }
+
+  private async assertEditorOpAllowed(op: EditorOp): Promise<void> {
+    switch (op.op) {
+      case 'fs/stat':
+      case 'fs/read':
+      case 'fs/write':
+      case 'open/show':
+      case 'fs/list':
+        await this.assertNotSensitivePath(op.path)
+        return
+      case 'diagnostics/get':
+        for (const path of op.paths) await this.assertNotSensitivePath(path)
+        return
+      case 'terminal/run':
+        if (op.cwd !== undefined && op.cwd !== '') await this.assertNotSensitivePath(op.cwd)
+        return
+      default:
+        return
+    }
+  }
+
   private async handleEditorOp(op: EditorOp): Promise<unknown> {
+    await this.assertEditorOpAllowed(op)
     switch (op.op) {
       case 'fs/stat':
         return this.fsStat(op.path)

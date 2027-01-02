@@ -32,6 +32,7 @@ trap 'rm -rf "$OUT"' EXIT
 # FileOps 不依赖 IDE API，只需要 Kotlin 标准库
 "$KOTLINC" \
   -d "$OUT" \
+  "$ROOT"/extensions/jetbrains/src/main/kotlin/dev/vibecoding/jetbrains/SensitivePaths.kt \
   "$ROOT"/extensions/jetbrains/src/main/kotlin/dev/vibecoding/jetbrains/FileOps.kt \
   "$ROOT"/extensions/jetbrains/src/main/kotlin/dev/vibecoding/jetbrains/GitIgnore.kt \
   "$ROOT"/extensions/jetbrains/tools/FileOpsCheck.kt

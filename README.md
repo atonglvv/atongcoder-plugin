@@ -4,7 +4,7 @@
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-当前状态：**M1 可用 + M2 部分完成 + M3 内联指令已接入**（协议、Core、两个壳、Agent 工具循环、回滚点、L1 索引、可配置的 L2 语义索引、多提供方接入均已落地；M3 内联改写已接入 VS Code 与 JetBrains 壳，Core 用假模型测试，真 IDE 手测仍待补；MCP server 已用官方 MCP SDK 客户端走通真实 stdio 调用，VS Code 原生 Chat Provider 与只读 `LanguageModelTool` 已在真实 VS Code 扩展宿主验证；真实 Cursor/Claude Code 配置与原生 Chat 界面的 Agent 编排仍未手测；L2 已用本地真实 embedding 模型走通 Core 端到端（真实 HTTP `/embeddings`、1250 向量落盘/重启复用、断连降级 L1），中文语义查询质量有限（10 条 top1 2、top5 3）；黄金任务集已有首次真模型基线 30/30（deepseek-chat，小库评测壳））。
+当前状态：**M1 可用 + M2 部分完成 + M3 内联指令已接入**（协议、Core、两个壳、Agent 工具循环、回滚点、L1 索引、可配置的 L2 语义索引、多提供方接入均已落地；M3 内联改写已接入 VS Code 与 JetBrains 壳，Core 用假模型测试，真 IDE 手测仍待补；MCP server 已用官方 MCP SDK 客户端走通真实 stdio 调用，VS Code 原生 Chat Provider 与只读 `LanguageModelTool` 已在真实 VS Code 扩展宿主验证；真实 Cursor/Claude Code 配置与原生 Chat 界面的 Agent 编排仍未手测；L2 已用本地真实 embedding 模型走通 Core 端到端（真实 HTTP `/embeddings`、1250 向量落盘/重启复用、断连降级 L1），中文语义查询质量有限（10 条 top1 2、top5 3）；黄金任务集已有首次真模型基线 30/30（deepseek-chat，小库评测壳）；`.env`、私钥、云凭据目录与 VCS 元数据等敏感路径已在 Core / MCP / 双端壳统一硬拒绝，yolo 与审批都不能放行）。
 
 设计文档、路线图、风险清单、架构决策记录都在 [`docs/`](docs/README.md)，本文件只讲**怎么跑起来**。
 
@@ -85,7 +85,7 @@ MCP 客户端配置里用 `command: "node"`、`args: ["<仓库绝对路径>/pack
 按 fail-closed 不暴露），也不读取 IDE 未保存 buffer。
 **已验证**：用官方 `@modelcontextprotocol/sdk` 的 `Client` + `StdioClientTransport` 连接真实启动的
 `packages/mcp/dist/index.js`，走通 `initialize` → `tools/list` → `tools/call`（只读三工具、越界拒绝）
-以及 `--allow-write` 下缺 `baseVersion` 拒绝、错版本冲突、正确版本写入。
+以及 `--allow-write` 下缺 `baseVersion` 拒绝、错版本冲突、正确版本写入；敏感路径的读/列/搜/写与符号链接绕过均被拒绝。
 **尚未验证**：Cursor / Claude Code 等客户端里的实际配置与交互（本机未安装对应客户端）。
 
 ### VS Code 原生 Chat 模型接入
@@ -203,8 +203,9 @@ pnpm run probe dist/core/vibecoding-core-darwin-arm64
 |---|---|---|
 | 帧格式（含逐字节半包、多字节字符、超长帧防护） | ✅ 14 项测试通过 | `packages/protocol/src/framing.test.ts` |
 | 协议契约 fixture | ✅ 27 项测试通过 | `packages/protocol/src/fixtures.test.ts` |
-| Core 端到端（握手 / 会话 / 反向调用 / 工具循环 / 错误路径 / 退出） | ✅ 41 项测试通过 | `packages/core/test/e2e.test.ts` |
-| 代码索引 L1（切分 / BM25 / 符号表 / 增量 / 截断 / 缓存 / 编辑校准 / 多窗口收敛） | ✅ 33 项测试通过 | `packages/core/test/index.test.ts` |
+| 敏感路径规则 | ✅ protocol 33 项规则单测 + Core/MCP/双端壳拒绝用例（含真实路径解析与符号链接） | `packages/protocol/src/sensitive-paths.test.ts`、`packages/core/test/{permission,tools,context,index}.test.ts`、`packages/mcp/test/client.test.mjs`、双端壳测试 |
+| Core 端到端（握手 / 会话 / 反向调用 / 工具循环 / 错误路径 / 退出） | ✅ 43 项测试通过 | `packages/core/test/e2e.test.ts` |
+| 代码索引 L1（切分 / BM25 / 符号表 / 增量 / 截断 / 缓存 / 编辑校准 / 多窗口收敛） | ✅ 34 项测试通过 | `packages/core/test/index.test.ts` |
 | L2 语义索引（embedding 客户端 / 向量缓存校验 / 混合检索 / 配置与失败降级） | ✅ Core 15 项单测 + 1 项假 embedding 端点 e2e + 17 项 JetBrains 配置校验；**已用本地真实 embedding 模型完成端到端实测**（10 条中文查询 top1 2、top5 3；详见 `docs/as-built/testing.md` §5.2.1） | `packages/core/test/index-semantic.test.ts`、`packages/core/test/e2e.test.ts`、`extensions/jetbrains/tools/ProviderConfigCheck.kt` |
 | L1 索引落盘与编辑刷新 | ✅ Core 9 项缓存/校准单测 + 1 项跨进程 e2e + VS Code 冒烟；JetBrains 仅编译 | `packages/core/test/index.test.ts`、`packages/core/test/e2e.test.ts`、`extensions/vscode/test/smoke.mjs` |
 | 跑命令（`run_terminal` + `terminal/run`） | ✅ Core 9 例 + e2e 1 例 + 两端壳 16/19 例逻辑测试；**真 IDE 未验证，无 TTY** | `packages/core/test/{tools,terminal-output}.test.ts`、`extensions/vscode/test/terminal.test.mjs`、`extensions/jetbrains/tools/TerminalCheck.kt` |
@@ -215,7 +216,7 @@ pnpm run probe dist/core/vibecoding-core-darwin-arm64
 | VS Code 壳全链路 | ✅ 无头冒烟 22 项断言全部通过，退出码 0，无孤儿进程 | `extensions/vscode/test/smoke.mjs` |
 | Core 零原生模块护栏 | ✅ 通过 | `pnpm plain:check` |
 | 五平台交叉编译 | ✅ 产物均能生成（含 linux-arm64，133–155MB/个） | `pnpm core:pack` |
-| JetBrains 壳 | ✅ CI 打包通过（`kotlinc` 对真实 IDEA jar 全量编译 + `buildPlugin`），产物 `jetbrains-plugin` 可下载 | CI `jetbrains` job + `scripts/check-kotlin.sh`、`check-file-ops.sh`、`check-write-plan.sh` |
+| JetBrains 壳 | ✅ CI 打包通过（`kotlinc` 对真实 IDEA jar 全量编译 + `buildPlugin`），产物 `jetbrains-plugin` 可下载；本地 `pnpm check:jb` 通过 | CI `jetbrains` job + `scripts/check-kotlin.sh`、`check-file-ops.sh`（27 项，含敏感路径与符号链接）、`check-checkpoints.sh`（15 项，含敏感文件不进快照/旧快照不回滚）、`check-write-plan.sh` |
 | Windows / Linux 运行 | ✅ 真机跑通 `--version` + 握手 | CI `smoke-binary` job（三平台矩阵） |
 
 ## 已知缺口（都记录在案，不是遗漏）

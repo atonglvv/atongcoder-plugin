@@ -4,7 +4,7 @@
 // 靠 fs 网关展开），也不做预算截断（Core 按模型窗口统一做）。
 // 逻辑做成纯函数 + 注入 host，Node 单测能用假 host 覆盖；VS Code API 只在 chatPanel 里接。
 
-import type { ContextItem, DiagnosticItem } from '@vibecoding/protocol'
+import { sensitivePathReason, type ContextItem, type DiagnosticItem } from '@vibecoding/protocol'
 
 /** 当前活动编辑器快照（行号已经是 1-based，与协议一致） */
 export interface ActiveEditorSnapshot {
@@ -32,6 +32,8 @@ export async function collectPromptContext(host: PromptContextHost): Promise<Con
 
   const out: ContextItem[] = []
   const path = editor.path.split('\\').join('/')
+  // .env / 私钥等敏感文件即使正开着，也不自动作为选区、正文或诊断发给模型
+  if (sensitivePathReason(path) !== undefined) return []
 
   if (editor.selection !== undefined && editor.selection.text.length > 0) {
     out.push({

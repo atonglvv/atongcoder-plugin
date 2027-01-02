@@ -48,6 +48,8 @@ object PromptContext {
                 return@runReadAction
             }
             if (rel == ".." || rel.startsWith("../")) return@runReadAction
+            // 敏感文件即使当前打开着，也不把选区/正文/路径发给模型
+            if (SensitivePaths.isSensitive(rel)) return@runReadAction
             path = rel
             text = doc.text
             eol = if (text.contains("\r\n")) "\r\n" else "\n"

@@ -62,3 +62,25 @@ test('超过 200k 字符的巨文件不整份塞进上下文', async () => {
   })
   assert.deepEqual(out, [])
 })
+
+test('敏感文件即使当前打开，也不采集选区/正文/诊断', async () => {
+  for (const path of ['.env', 'config/.env.local', '.ssh/id_rsa', 'certs/server.pem', 'src\\credentials.json']) {
+    let diagnosticsCalled = false
+    const out = await collectPromptContext({
+      active: () => ({
+        path,
+        text: 'TOKEN=secret',
+        eol: '\n',
+        dirty: false,
+        version: '1',
+        selection: { text: 'TOKEN=secret', startLine: 1, endLine: 1 },
+      }),
+      diagnostics: async () => {
+        diagnosticsCalled = true
+        return []
+      },
+    })
+    assert.deepEqual(out, [], `敏感路径不应采集：${path}`)
+    assert.equal(diagnosticsCalled, false, `敏感路径不应请求诊断：${path}`)
+  }
+})

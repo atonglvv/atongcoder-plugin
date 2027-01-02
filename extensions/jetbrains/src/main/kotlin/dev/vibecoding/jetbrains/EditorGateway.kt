@@ -48,9 +48,19 @@ class EditorGateway(
      * 真机上表现为"文件明明存在却报不存在"（VS Code 侧踩过同一个坑）。
      */
     fun resolve(path: String): File {
-        val f = File(path)
-        if (f.isAbsolute) return f
-        return File(workspaceRoot(), path)
+        val f = if (File(path).isAbsolute) File(path) else File(workspaceRoot(), path)
+        // 词法路径 + 真实路径双重检查：根目录内指向 .env / .ssh 的软链也不能读
+        SensitivePaths.reason(path)?.let { throw IllegalArgumentException("敏感路径禁止访问：$path（$it）") }
+        val rootCanonical = runCatching { workspaceRoot().canonicalFile }.getOrNull()
+        val canonical = runCatching { f.canonicalFile }.getOrNull()
+        val target = if (canonical != null && rootCanonical != null) {
+            val rootPath = rootCanonical.path
+            if (canonical.path == rootPath) "" else if (canonical.path.startsWith(rootPath + File.separator)) {
+                canonical.path.substring(rootPath.length + 1)
+            } else canonical.path
+        } else path
+        SensitivePaths.reason(target)?.let { throw IllegalArgumentException("敏感路径禁止访问：$path（$it）") }
+        return f
     }
 
     fun stat(path: String): ObjectNode {

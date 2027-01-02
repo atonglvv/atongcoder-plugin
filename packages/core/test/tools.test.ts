@@ -155,13 +155,13 @@ describe('gateToolCall：审批往返', () => {
       approver,
       tool: 'read_file',
       risk: 'write',
-      args: { path: '.env' }, // 敏感目标：即使 yolo 也要问
+      args: { path: '.github/workflows/ci.yml' }, // 非敏感但需单独确认的目标
       turnId: 't1',
       callId: 'c1',
     })
     expect(gate.kind).toBe('go')
     expect(seen).toHaveLength(1)
-    expect(seen[0].ruleHits.some((h) => h.includes('env-file'))).toBe(true)
+    expect(seen[0].ruleHits.some((h) => h.includes('ci-workflow'))).toBe(true)
   })
 
   it('用户拒绝时不执行，理由是用户给的', async () => {
@@ -491,7 +491,7 @@ describe('write_file：diff 先给人看，再谈落盘', () => {
   })
 
   it('写进 .git/ 是硬拒（连审批都不弹）', async () => {
-    const { tools, requests } = writeLayer({}, 'yolo', approve)
+    const { tools, requests, shell } = writeLayer({}, 'yolo', approve)
     const out = await tools.invoke({
       tool: 'write_file',
       args: { path: '.git/config', content: 'x' },
@@ -500,6 +500,20 @@ describe('write_file：diff 先给人看，再谈落盘', () => {
     })
     expect(out.status).toBe('denied')
     expect(requests).toHaveLength(0)
+    expect(shell.calls).toHaveLength(0)
+  })
+
+  it('敏感文件在准备 diff 前就拒绝，一次 IPC 都不发', async () => {
+    const { tools, requests, shell } = writeLayer({}, 'yolo', approve)
+    const out = await tools.invoke({
+      tool: 'write_file',
+      args: { path: 'config/.env.local', content: 'x' },
+      turnId: 't1',
+      callId: 'c1',
+    })
+    expect(out.status).toBe('denied')
+    expect(requests).toHaveLength(0)
+    expect(shell.calls).toHaveLength(0)
   })
 })
 

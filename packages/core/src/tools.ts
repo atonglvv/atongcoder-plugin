@@ -309,6 +309,24 @@ export class ToolLayer {
       }
     }
 
+    // 硬拒绝（路径逃逸 / 敏感路径等）必须在任何预读之前生效：
+    // 否则 write_file 为准备 diff 会先 stat/read 敏感文件。
+    const preflight = this.permission.evaluate({
+      tool: input.tool,
+      risk,
+      args,
+      turnId: input.turnId,
+    })
+    if (preflight.action === 'deny') {
+      return {
+        status: 'denied',
+        preview: preview(preflight.reason),
+        reason: preflight.reason,
+        ruleHits: preflight.ruleHits,
+        risk,
+      }
+    }
+
     // 写类工具：先读出当前内容算 diff，连同审批请求一起给用户看。
     // 这一步发生在"问人"之前——用户看不见要改什么，就只会在盲签。
     let prep: WritePrep | undefined

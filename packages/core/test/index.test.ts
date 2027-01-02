@@ -487,6 +487,45 @@ describe('CodeIndex：磁盘缓存与编辑校准', () => {
     expect(windowC.findSymbols('fromWindowB')[0]?.name).toBe('fromWindowB')
   })
 
+
+  it('敏感文件不枚举/不读取，编辑事件与旧缓存残留会被清理', async () => {
+    const files = {
+      ...project(),
+      '.env.ts': 'export function obsidianSecret(): void {}\n',
+      'src/.env.local.ts': 'export function anotherSecret(): void {}\n',
+    }
+    const src = fakeSource(files)
+    const index = new CodeIndex(src.source)
+    const stats = await index.build()
+    expect(stats.files).toBe(3)
+    expect(src.reads).not.toContain('.env.ts')
+    expect(src.reads).not.toContain('src/.env.local.ts')
+    expect(index.findSymbols('obsidianSecret')).toEqual([])
+    expect(index.findSymbols('anotherSecret')).toEqual([])
+
+    const readsBefore = src.reads.length
+    await expect(index.refresh('.env.ts')).resolves.toEqual({ updated: false })
+    expect(src.reads.length).toBe(readsBefore)
+
+    // 模拟旧版本留下的恶意缓存条目：恢复时必须丢弃
+    const store = memoryStore()
+    await new CodeIndex(fakeSource(project()).source, { store: store.store }).build()
+    const archive = JSON.parse(store.content!) as { files: Array<Record<string, unknown>> }
+    archive.files.push({
+      path: '.env.ts',
+      version: 'v:old',
+      symbols: [
+        { name: 'leakedSecret', kind: 'function', startLine: 1, endLine: 1, text: 'EMBEDDED_SECRET' },
+      ],
+      truncated: false,
+      skippedLarge: false,
+    })
+    const restored = new CodeIndex(fakeSource(files).source, { store: memoryStore(JSON.stringify(archive)).store })
+    await restored.ensureBuilt()
+    expect(restored.findSymbols('leakedSecret')).toEqual([])
+    expect(restored.stats.files).toBe(3)
+  })
+
   it('缓存损坏或版本过旧时整体拒绝并回退重建', async () => {
     for (const bad of ['{not json', JSON.stringify({ version: 999, files: [] })]) {
       const files = project()

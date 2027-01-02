@@ -33,6 +33,10 @@ fun main() {
         File(root, "src/deep").mkdirs()
         File(root, ".git/objects").mkdirs()
         File(root, ".hidden").mkdirs()
+        File(root, ".ssh").mkdirs()
+        File(root, ".config/gcloud").mkdirs()
+        File(root, "certs").mkdirs()
+        File(root, "config").mkdirs()
         File(root, "src/a.ts").writeText("const alpha = 1\n// TODO: beta\nconst gamma = 2\n")
         File(root, "src/deep/b.ts").writeText("TODO: deep\n")
         File(root, "README.md").writeText("# readme TODO\n")
@@ -46,6 +50,38 @@ fun main() {
         File(root, "node_modules/pkg/x.ts").writeText("export const x = 1\n")
         File(root, "build/out.ts").writeText("export const out = 1\n")
         File(root, "empty").mkdirs()
+        // 敏感路径夹具：全部带 TODO，但任何列举/检索/glob 都不能返回它们
+        File(root, ".env").writeText("API_KEY=secret\nTODO secret\n")
+        File(root, ".env.ts").writeText("export const secret = 'TODO'\n")
+        File(root, ".ssh/id_rsa").writeText("TODO private key\n")
+        File(root, ".config/gcloud/credentials.json").writeText("{\"TODO\": true}\n")
+        File(root, "certs/server.pem").writeText("TODO pem\n")
+        File(root, "config/.npmrc").writeText("//registry.npmjs.org/:_authToken=TODO\n")
+        File(root, "src/credentials.json").writeText("{\"TODO\": true}\n")
+        File(root, "src/service-account-prod.json").writeText("{\"TODO\": true}\n")
+
+        check("敏感路径策略：代表性路径与 TS 侧一致") {
+            val blocked = listOf(
+                ".env", "config/.env.local", "apps/web/.env.production", ".envrc",
+                ".ssh/config", "home/.ssh/id_rsa", "keys/id_ed25519", "certs/server.pem",
+                "certs/server.key", "deploy/app.p12", "secrets/credentials.json",
+                "config/.npmrc", ".aws/credentials", ".kube/config", ".docker/config.json",
+                ".config/gcloud/application_default_credentials.json", ".config/gh/hosts.yml",
+                ".git/config", ".git-credentials", "certs/keystore.jks",
+                "deploy/service-account-prod.json", "config\\.SSH\\id_rsa",
+            )
+            for (path in blocked) {
+                assertTrue(SensitivePaths.isSensitive(path), "应拦截 $path")
+            }
+            val allowed = listOf(
+                "src/env.ts", "src/environment.ts", "docs/.environment.md",
+                "src/credentials.ts", "config/application.yml", ".github/workflows/ci.yml",
+                "pnpm-lock.yaml", "README.md",
+            )
+            for (path in allowed) {
+                assertTrue(!SensitivePaths.isSensitive(path), "应放行 $path")
+            }
+        }
 
         check("列目录：一层不含孙辈，目录在前") {
             val r = FileOps.list(root, "src", 1, 100, false)
@@ -60,19 +96,35 @@ fun main() {
 
         check("列目录：隐藏项计数，.git 永不展开") {
             val r = FileOps.list(root, "", 1, 100, false)
-            assertEquals(1, r.hiddenSkipped, "hiddenSkipped")
+            assertEquals(2, r.hiddenSkipped, "hiddenSkipped（.hidden 与 .config）")
             assertTrue(r.entries.none { it.path == ".git" }, ".git 不应出现")
             assertTrue(r.entries.none { it.path == ".hidden" }, ".hidden 默认不出现")
+            assertTrue(r.entries.none { it.path == ".env" }, ".env 不应出现")
+            assertTrue(r.entries.none { it.path == ".ssh" }, ".ssh 不应出现")
 
             val shown = FileOps.list(root, "", 1, 100, true)
             assertTrue(shown.entries.any { it.path == ".hidden" }, "includeHidden 时应出现 .hidden")
             assertTrue(shown.entries.none { it.path == ".git" }, ".git 仍不应出现")
+            assertTrue(shown.entries.none { it.path == ".env" }, ".env 仍不应出现")
+            assertTrue(shown.entries.none { it.path == ".ssh" }, ".ssh 仍不应出现")
+            assertTrue(shown.entries.none { it.path == "config/.npmrc" }, ".npmrc 不应出现")
+            val config = FileOps.list(root, ".config", 3, 100, true)
+            assertTrue(config.entries.none { it.path == ".config/gcloud" || it.path.contains("credentials") }, "gcloud 不应展开")
         }
 
         check("列目录：达到 limit 截断") {
             val r = FileOps.list(root, "", 3, 2, false)
             assertEquals(2, r.entries.size, "条目数")
             assertEquals(true, r.truncated, "truncated")
+        }
+
+        check("列目录：直接访问敏感目录被拒绝") {
+            try {
+                FileOps.list(root, ".ssh", 3, 100, true)
+                throw AssertionError("应当抛异常")
+            } catch (e: IllegalArgumentException) {
+                assertTrue(e.message!!.contains("敏感路径"), "错误信息应说明敏感路径")
+            }
         }
 
         check("列目录：路径不存在返回空") {
@@ -130,8 +182,8 @@ fun main() {
         check("检索：行号与列号、每行多处命中") {
             val r = FileOps.search(root, "TODO", false, false, null, 100)
             val hits = r.matches.map { "${it.path}:${it.line}:${it.column}" }
-            // 检索按 grep 语义会命中隐藏文件（.env / .github 之类恰恰是常搜目标）；
-            // 列目录默认不展开隐藏项——两者刻意不同
+            // 检索会搜普通隐藏文件（.hidden 仍命中），但 .env / 私钥 / 凭据目录一律排除；
+            // 列目录默认不展开隐藏项——两者在普通隐藏文件上刻意不同
             assertEquals(
                 listOf(".hidden/secret.txt:1:1", "README.md:1:10", "src/a.ts:2:4", "src/deep/b.ts:1:1"),
                 hits,
@@ -149,6 +201,35 @@ fun main() {
         check("检索：跳过二进制") {
             val r = FileOps.search(root, "TODO", false, false, null, 100)
             assertTrue(r.matches.none { it.path.endsWith(".bin") }, ".bin 不应命中")
+        }
+
+        check("检索/glob：敏感路径不命中") {
+            val hits = FileOps.search(root, "TODO", false, false, null, 100).matches.map { it.path }
+            assertTrue(hits.contains(".hidden/secret.txt"), "普通隐藏文件仍应命中")
+            val sensitive = listOf(
+                ".env", ".env.ts", ".ssh/id_rsa", ".config/gcloud/credentials.json",
+                "certs/server.pem", "config/.npmrc", "src/credentials.json",
+                "src/service-account-prod.json",
+            )
+            for (path in sensitive) {
+                assertTrue(hits.none { it == path }, "检索不应命中 $path")
+                assertTrue(FileOps.glob(root, "**/*", 500).files.none { it == path }, "glob 不应返回 $path")
+            }
+        }
+
+        check("符号链接不跟随（指向敏感文件的软链也不读）") {
+            val link = File(root, "src/secret-link.ts")
+            try {
+                Files.createSymbolicLink(link.toPath(), File(root, ".env").toPath())
+                val hits = FileOps.search(root, "TODO", false, false, null, 100).matches.map { it.path }
+                assertTrue(hits.none { it == "src/secret-link.ts" }, "软链不应被检索")
+                assertTrue(FileOps.glob(root, "**/*.ts", 500).files.none { it == "src/secret-link.ts" }, "软链不应进 glob")
+                assertTrue(FileOps.list(root, "src", 1, 100, true).entries.none { it.path == "src/secret-link.ts" }, "软链不应列出")
+            } catch (_: UnsupportedOperationException) {
+                // 某些平台/文件系统不支持软链：跳过该项，不假装覆盖
+            } finally {
+                link.delete()
+            }
         }
 
         check("检索：上限截断") {
@@ -267,5 +348,5 @@ fun main() {
         println("❌ FileOps 校验失败：$failures 项")
         kotlin.system.exitProcess(1)
     }
-    println("✅ FileOps 校验通过（23 项）")
+    println("✅ FileOps 校验通过（全部）")
 }

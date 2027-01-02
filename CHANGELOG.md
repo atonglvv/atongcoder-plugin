@@ -7,6 +7,18 @@
 
 ## [Unreleased]
 
+### 新增（敏感路径统一硬拒绝）
+
+- 新增 `packages/protocol/src/sensitive-paths.ts`：统一敏感目录段、精确文件名、后缀与模式策略（`.env*`、私钥、`.ssh`/`.aws`/`.gnupg`/云凭据目录、VCS 元数据、`credentials.json` 等），大小写不敏感并归一化分隔符与 `..`；导出 checkpoint 用 glob；33 项规则单测
+- Core 权限引擎在审批与 mode 之前硬拒绝 `args.path`/`args.cwd`/`args.paths` 中的敏感路径，yolo 与审批均不能放行；`ToolLayer` 预检先于写入 diff 准备，拒绝时不发 `fs/stat`/`fs/read` 或任何 IPC；终端命令做直接敏感 token 尽力扫描
+- Core 编辑器网关、上下文、L1/L2 索引全链路拒绝读写/枚举/检索/采集敏感路径，并清除旧缓存/存档中的敏感条目；MCP server 在词法、realpath 与最近父目录 realpath 三层校验，拒绝读取/列表/检索/写入及符号链接绕过
+- VS Code 壳在 `request/editor` 入口做词法/realpath 检查，文件枚举、自动上下文与回滚点同步过滤；JetBrains 壳新增 `SensitivePaths.kt` 镜像策略，`EditorGateway`/`FileOps`/`PromptContext` 使用 canonical path 与符号链接跳过
+- 双端回滚点用敏感 glob exclude，未保存缓冲区和旧快照回滚路径再过滤，防止 `.env`/私钥被复制到 globalStorage 或写回工作区
+- 测试：protocol 33 项；Core 权限/工具/上下文/索引新增断言；MCP 真实 stdio 1 项；VS Code 文件枚举/上下文/回滚点 3 项；JetBrains FileOps 4 项 + 回滚点 1 项（真实 git）
+- 文档同步：README、CHANGELOG、工具与权限、架构、测试策略、仓库地图、路线图
+- **验证边界**：终端不是沙箱，脚本/变量展开/别名/外部程序间接读取不会被拦截；规则是保守路径黑名单，不做内容嗅探，不覆盖任意自定义凭据目录；用户在 IDE 里手动编辑敏感文件仍不受限制
+- 全量本地验证：`pnpm verify` 通过（protocol 74 / Core 249 / MCP 10 / VS Code 74 + 冒烟）；`pnpm check:jb` 通过（Kotlin 编译 88 个 class + FileOps 27 项 / Checkpoint 15 项等）；`pnpm golden:replay` 30/30
+
 ### 新增（L2 真实 embedding 实测 + 符号注释召回）
 
 - 2027-01-02 用本地 fastembed `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2`（384 维）经真实 OpenAI 兼容 HTTP `/embeddings` 接入编译后的真实 Core，实测 L2 全链路：当前仓库 171 文件/1250 符号，L1 冷建 143 ms、查询均值 0.75 ms；L2 冷建 22.6 s、查询均值 12.0 ms、1250 向量落盘 2.64 MB；重启构建 0.11 s 且 0 次文档重算；查询均值 12.5 ms

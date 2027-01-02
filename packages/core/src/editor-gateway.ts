@@ -10,6 +10,7 @@
 import {
   Methods,
   RpcErrorCodes,
+  sensitivePathReason,
   type CheckpointInfo,
   type CheckpointRestoreResult,
   type EditorOp,
@@ -30,11 +31,21 @@ import { RpcError, type Peer } from './rpc.js'
 export class EditorGateway {
   constructor(private readonly peer: Peer) {}
 
+  /** Core 侧最后一道敏感路径闸门：任何 fs 请求发出前都先拒绝敏感路径。 */
+  private assertNotSensitive(path: string): void {
+    const reason = sensitivePathReason(path)
+    if (reason !== undefined) {
+      throw new Error(`敏感路径禁止访问：${path}（${reason}）`)
+    }
+  }
+
   async fsStat(path: string): Promise<FsStatResult> {
+    this.assertNotSensitive(path)
     return (await this.invoke({ op: 'fs/stat', path })) as FsStatResult
   }
 
   async fsRead(path: string, prefer: 'buffer' | 'disk' = 'buffer'): Promise<FsReadResult> {
+    this.assertNotSensitive(path)
     return (await this.invoke({ op: 'fs/read', path, prefer })) as FsReadResult
   }
 
@@ -44,6 +55,7 @@ export class EditorGateway {
     baseVersion: string
     eol: '\n' | '\r\n'
   }): Promise<FsWriteResult> {
+    this.assertNotSensitive(input.path)
     return (await this.invoke({ op: 'fs/write', ...input })) as FsWriteResult
   }
 
@@ -53,7 +65,13 @@ export class EditorGateway {
     limit: number
     includeHidden: boolean
   }): Promise<FsListResult> {
-    return (await this.invoke({ op: 'fs/list', ...input })) as FsListResult
+    this.assertNotSensitive(input.path)
+    const res = (await this.invoke({ op: 'fs/list', ...input })) as FsListResult
+    // 壳若漏了过滤，Core 也不把敏感条目交给模型
+    return {
+      ...res,
+      entries: res.entries.filter((entry) => sensitivePathReason(entry.path) === undefined),
+    }
   }
 
   /**
@@ -62,6 +80,7 @@ export class EditorGateway {
    * 壳分析不了的文件不计入 analyzed，不会被当成"0 问题"。
    */
   async diagnostics(paths: string[]): Promise<DiagnosticsResult> {
+    for (const path of paths) this.assertNotSensitive(path)
     return (await this.invoke({ op: 'diagnostics/get', paths })) as DiagnosticsResult
   }
 
@@ -80,7 +99,9 @@ export class EditorGateway {
 
   /** 按 glob 列工作区文件：索引枚举文件用（壳负责尊重 .gitignore / IDE 排除规则） */
   async fsGlob(pattern: string, limit: number): Promise<FsGlobResult> {
-    return (await this.invoke({ op: 'fs/glob', pattern, limit })) as FsGlobResult
+    const res = (await this.invoke({ op: 'fs/glob', pattern, limit })) as FsGlobResult
+    // 过滤后再交给索引/上下文：被截断的事实原样保留，不把敏感文件算进结果
+    return { ...res, files: res.files.filter((file) => sensitivePathReason(file) === undefined) }
   }
 
   async fsSearch(input: {
@@ -90,7 +111,7 @@ export class EditorGateway {
     glob?: string
     maxResults: number
   }): Promise<FsSearchResult> {
-    return (await this.invoke({
+    const res = (await this.invoke({
       op: 'fs/search',
       query: input.query,
       isRegex: input.isRegex,
@@ -98,6 +119,7 @@ export class EditorGateway {
       ...(input.glob === undefined ? {} : { glob: input.glob }),
       maxResults: input.maxResults,
     })) as FsSearchResult
+    return { ...res, matches: res.matches.filter((m) => sensitivePathReason(m.path) === undefined) }
   }
 
   async terminalRun(input: {

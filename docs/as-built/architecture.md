@@ -61,6 +61,11 @@ Core 里**没有 fs、没有 child_process**（`plain:check` 强制）。它要�
 不是"给我一个 fs 模块"。这样壳才能用 IDE 自己的能力实现——VS Code 用 `workspace.fs`
 （含未保存的 buffer），JetBrains 将来用 PSI + `WriteCommandAction`（进 undo 栈）。
 
+敏感路径策略（`packages/protocol/src/sensitive-paths.ts`）是这套语义操作之上的统一硬闸门：Core 权限预检、
+编辑器网关、上下文/索引、MCP server、双端壳的 `request/editor` 实现与回滚点都使用同一组规则；
+壳在检查词法路径之外还解析 realpath/最近父目录（VS Code）或 canonical path（JetBrains），防止符号链接绕过。
+该规则不依赖审批或 `yolo` 模式；终端只做直接 token 的尽力扫描，不是 shell 沙箱。
+
 ## 4. 能力协商：说不到的不许假装做到
 
 `initialize` 双向交换能力位，**每一端都必须如实声明**：
@@ -77,10 +82,10 @@ Core 里**没有 fs、没有 child_process**（`plain:check` 强制）。它要�
 
 | 组件 | 有 | 明确没有 |
 |---|---|---|
-| `packages/protocol` | 帧编解码、zod schema、枚举、方法名、错误码 | 任何 I/O、任何业务逻辑（纯数据） |
+| `packages/protocol` | 帧编解码、zod schema、枚举、方法名、错误码、敏感路径纯策略与其 checkpoint glob | 任何 I/O、任何业务逻辑（纯数据） |
 | `packages/core` | 帧收发、方法分发、会话记账与存档、能力声明、编辑器网关、**provider 抽象与 OpenAI 兼容/Anthropic 原生流式客户端**、Agent 工具循环、上下文/压缩、L1 词法索引（含缓存校验与落盘队列）、checkpoint 转发、`model/complete`/`model/cancel`、`inline/edit`（提示词裁剪与输出清洗） | 密钥持久化（无 fs 权限，刻意做不到）、工具执行、checkpoint/会话/索引存档实际落盘（只能经壳 `storage/*`） |
-| `extensions/vscode` | 按需启动 Core（懒启动且幂等）、握手、`fs/*` 与 `open/show` 实现、`fs/stat` 版本与打开缓冲区一致、`editor/changed` 300ms 防抖通知、Webview 面板、冒烟测试、**从设置 + SecretStorage 取 provider 配置并下发**、**`LanguageModelChatProvider`（把 Core 模型暴露给 VS Code 原生 Chat）**、**6 个只读 `LanguageModelTool`（经 `tool/invoke` 调到工作区）**、**内联指令 `vibecoding.inlineEdit`（`vscode.diff` 预览 + 确认后 `WorkspaceEdit` 应用）** | Agent 逻辑（不放在壳里）、密钥落盘到设置文件（只进钥匙串）、写入/终端工具注册（写与执行仍走 VS Code 原生 Chat 自己的路径） |
-| `extensions/jetbrains` | JCEF 面板、启动 Core、握手、`fs/stat` 版本与可见缓冲区一致、`editor/changed` 300ms 防抖通知、`fs/read`、`fs/write`（`WriteCommandAction` + `Document.setText`，进 undo 栈、乐观锁）、`fs/list`、`fs/search`、`fs/glob`、`terminal/run`、`diagnostics/get`、`request/permission` 原生审批框、`checkpoint/*`（影子 git 仓库，覆盖未保存缓冲区）、**设置页 + 钥匙串 + provider 配置下发**、**内联指令 `Vibecoding.InlineEdit`（模态预览框确认 + `WriteCommandAction` 替换）** | `fs/previewDiff`、`open/show`；二进制文件不直接回滚 |
+| `extensions/vscode` | 按需启动 Core（懒启动且幂等）、握手、`fs/*` 与 `open/show` 实现（入口先做敏感路径词法/realpath 检查）、`fs/stat` 版本与打开缓冲区一致、`editor/changed` 300ms 防抖通知、Webview 面板、冒烟测试、**从设置 + SecretStorage 取 provider 配置并下发**、**`LanguageModelChatProvider`（把 Core 模型暴露给 VS Code 原生 Chat）**、**6 个只读 `LanguageModelTool`（经 `tool/invoke` 调到工作区）**、**内联指令 `vibecoding.inlineEdit`（`vscode.diff` 预览 + 确认后 `WorkspaceEdit` 应用）** | Agent 逻辑（不放在壳里）、密钥落盘到设置文件（只进钥匙串）、写入/终端工具注册（写与执行仍走 VS Code 原生 Chat 自己的路径） |
+| `extensions/jetbrains` | JCEF 面板、启动 Core、握手、敏感路径 canonical 检查、`fs/stat` 版本与可见缓冲区一致、`editor/changed` 300ms 防抖通知、`fs/read`、`fs/write`（`WriteCommandAction` + `Document.setText`，进 undo 栈、乐观锁）、`fs/list`、`fs/search`、`fs/glob`、`terminal/run`、`diagnostics/get`、`request/permission` 原生审批框、`checkpoint/*`（影子 git 仓库，覆盖未保存缓冲区）、**设置页 + 钥匙串 + provider 配置下发**、**内联指令 `Vibecoding.InlineEdit`（模态预览框确认 + `WriteCommandAction` 替换）** | `fs/previewDiff`、`open/show`；二进制文件不直接回滚 |
 
 JetBrains 的写入与回滚都走 IDE API：写入和回滚已打开文件用 `WriteCommandAction` + `Document.setText`
 保住 undo 栈，回滚未打开文件走 VFS；不会绕过 IDE 直接覆盖用户文件。

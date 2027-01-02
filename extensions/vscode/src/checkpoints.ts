@@ -16,7 +16,12 @@
 //     after  = Agent 写完后的状态（判断"用户有没有在之后手动接手"的基准）
 //   回滚时：当前内容 == after ⇒ 没人碰过，安全回滚；否则进 conflicts，交回用户。
 
-import type { CheckpointInfo, CheckpointRestoreResult } from '@vibecoding/protocol'
+import {
+  SENSITIVE_CHECKPOINT_GLOBS,
+  sensitivePathReason,
+  type CheckpointInfo,
+  type CheckpointRestoreResult,
+} from '@vibecoding/protocol'
 
 /** 壳提供的最小能力面（VS Code 实现见 coreClient.ts） */
 export interface CheckpointHost {
@@ -45,8 +50,11 @@ export interface CreateCheckpointInput {
 /** git 的空树对象：没有父提交时拿它当"从无到有"的对照物 */
 const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
 
-/** 影子仓库里永远排除的路径（工具自己的缓存目录，不值得进快照） */
-const EXCLUDES = [':(exclude).vibecoding']
+/** 影子仓库里永远排除的路径（工具缓存目录不配进快照；敏感文件绝不复制到 globalStorage） */
+const EXCLUDES = [
+  ':(exclude).vibecoding',
+  ...SENSITIVE_CHECKPOINT_GLOBS.map((glob) => `:(exclude,glob)${glob}`),
+]
 
 const IDENTITY = {
   GIT_AUTHOR_NAME: 'vibecoding',
@@ -179,7 +187,8 @@ export class CheckpointStore {
     const changed = paths
       .split('\n')
       .map((l) => l.trim())
-      .filter((l) => l !== '')
+      // 旧快照可能录过敏感文件：回滚也绝不读写它们（它们不应出现在新快照里）
+      .filter((l) => l !== '' && sensitivePathReason(l) === undefined)
     if (changed.length === 0) return { ok: true, restored: [], conflicts: [] }
 
     const conflicts: { path: string; ours: string; theirs: string }[] = []

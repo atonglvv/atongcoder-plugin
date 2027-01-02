@@ -367,3 +367,51 @@ test('glob/search：.gitignore 根/嵌套规则、取反、花括号与内置跳
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('敏感路径：列目录/检索/glob 全部排除，普通隐藏文件仍可用', async () => {
+  const root = await makeTree()
+  try {
+    await mkdir(join(root, '.ssh'), { recursive: true })
+    await mkdir(join(root, '.config/gcloud'), { recursive: true })
+    await writeFile(join(root, '.env'), 'API_KEY=SECRET\nTODO secret\n')
+    await writeFile(join(root, '.env.local'), 'TODO secret\n')
+    await writeFile(join(root, '.ssh/id_rsa'), 'TODO secret\n')
+    await writeFile(join(root, '.config/gcloud/credentials.json'), 'TODO secret\n')
+    await writeFile(join(root, 'src/credentials.json'), 'TODO secret\n')
+    await writeFile(join(root, 'certs.pem'), 'TODO secret\n')
+    await writeFile(join(root, 'src/.env.development'), 'TODO secret\n')
+    await writeFile(join(root, 'src/.env.development.ts'), 'export const SECRET = "TODO"\n')
+
+    const listed = await listDirectory(hostFor(root), {
+      path: '',
+      depth: 3,
+      limit: 200,
+      includeHidden: true,
+    })
+    const listPaths = listed.entries.map((e) => e.path)
+    assert.ok(listPaths.includes('.hidden'), '普通隐藏目录仍应出现')
+    for (const path of ['.env', '.env.local', '.ssh', 'src/credentials.json', 'certs.pem', 'src/.env.development']) {
+      assert.ok(!listPaths.includes(path), `敏感项不应列出：${path}`)
+    }
+    assert.ok(!listPaths.includes('.config/gcloud'), '敏感目录不应展开')
+
+    const hits = await searchFiles(hostFor(root), {
+      query: 'TODO',
+      includeHidden: true,
+      maxResults: 200,
+    })
+    const hitPaths = hits.matches.map((m) => m.path)
+    assert.ok(hitPaths.includes('.hidden/secret.txt'), '普通隐藏文件仍应被检索')
+    for (const path of ['.env', '.env.local', '.ssh/id_rsa', '.config/gcloud/credentials.json', 'src/credentials.json', 'certs.pem', 'src/.env.development', 'src/.env.development.ts']) {
+      assert.ok(!hitPaths.includes(path), `敏感文件不应命中：${path}`)
+    }
+
+    const globbed = await globFiles(hostFor(root), '**/*.ts', 500)
+    for (const path of ['.env', '.env.local', '.ssh/id_rsa', 'src/credentials.json', 'certs.pem', 'src/.env.development', 'src/.env.development.ts']) {
+      assert.ok(!globbed.files.includes(path), `敏感文件不应进 glob：${path}`)
+    }
+    assert.ok(globbed.files.includes('src/a.ts'))
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

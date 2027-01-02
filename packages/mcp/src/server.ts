@@ -21,6 +21,8 @@ import {
 } from 'node:fs'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 
+import { sensitivePathReason } from '@vibecoding/protocol'
+
 export const MCP_SERVER_VERSION = '0.1.0'
 const SUPPORTED_PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-19', '2024-11-05']
 const MAX_READ_BYTES = 2_000_000
@@ -70,18 +72,29 @@ export class McpServer {
     this.allowWrite = options.allowWrite === true
   }
 
-  /** 解析工作区内的路径；已存在的路径额外做 realpath，防符号链接逃逸 */
+  private denySensitive(path: string, label: string): void {
+    const reason = sensitivePathReason(path)
+    if (reason !== undefined) {
+      throw new ToolError(`敏感路径禁止访问：${label}（${reason}）`)
+    }
+  }
+
+  /** 解析工作区内的路径；已存在的路径额外做 realpath，防符号链接逃逸与敏感路径绕过 */
   private resolvePath(input: string): string {
     const lexical = isAbsolute(input) ? resolve(input) : resolve(this.root, input)
     if (!isWithin(this.root, lexical)) {
       throw new ToolError(`路径越界：${input}（必须位于工作区 ${this.root} 内）`)
     }
+    this.denySensitive(relative(this.root, lexical).split(sep).join('/'), input)
+    this.denySensitive(lexical, input)
     let real: string
     try {
       real = realpathSync(lexical)
       if (!isWithin(this.root, real)) {
         throw new ToolError(`路径越界（符号链接指向工作区外）：${input}`)
       }
+      this.denySensitive(relative(this.root, real).split(sep).join('/'), input)
+      this.denySensitive(real, input)
       return real
     } catch (err) {
       if (err instanceof ToolError) throw err
@@ -93,6 +106,8 @@ export class McpServer {
           if (!isWithin(this.root, parentReal)) {
             throw new ToolError(`路径越界（父目录符号链接指向工作区外）：${input}`)
           }
+          this.denySensitive(relative(this.root, parentReal).split(sep).join('/'), input)
+          this.denySensitive(parentReal, input)
           break
         } catch (e) {
           if (e instanceof ToolError) throw e
@@ -134,7 +149,7 @@ export class McpServer {
       {
         name: 'search_files',
         description:
-          '在工作区内按正则搜索文本文件（跳过 .git/node_modules/dist 等目录），返回 path:line: 文本。',
+          '在工作区内按正则搜索文本文件（跳过 .git/node_modules/dist 及敏感路径），返回 path:line: 文本。',
         inputSchema: {
           type: 'object',
           properties: {
@@ -278,10 +293,13 @@ export class McpServer {
     const path = this.resolvePath(typeof args['path'] === 'string' ? args['path'] : '.')
     const stat = statSync(path)
     if (!stat.isDirectory()) throw new ToolError('list_dir 只能列目录')
-    const entries = readdirSync(path, { withFileTypes: true }).sort((a, b) => {
-      if (a.isDirectory() !== b.isDirectory()) return a.isDirectory() ? -1 : 1
-      return a.name.localeCompare(b.name)
-    })
+    const dirRel = relative(this.root, path).split(sep).join('/')
+    const entries = readdirSync(path, { withFileTypes: true })
+      .filter((e) => sensitivePathReason(dirRel === '' ? e.name : `${dirRel}/${e.name}`) === undefined)
+      .sort((a, b) => {
+        if (a.isDirectory() !== b.isDirectory()) return a.isDirectory() ? -1 : 1
+        return a.name.localeCompare(b.name)
+      })
     const lines = entries.slice(0, 500).map((e) => (e.isDirectory() ? `${e.name}/` : e.name))
     if (entries.length > 500) lines.push(`…（共 ${entries.length} 项，已截断到 500）`)
     return lines.join('\n')
@@ -332,6 +350,8 @@ export class McpServer {
         if (results.length >= maxResults) return
         if (entry.isSymbolicLink()) continue
         const full = join(dir, entry.name)
+        const rel = relative(this.root, full).split(sep).join('/')
+        if (sensitivePathReason(rel) !== undefined) continue
         if (entry.isDirectory()) {
           if (IGNORED_DIRS.has(entry.name)) continue
           if (!isWithin(this.root, full)) continue

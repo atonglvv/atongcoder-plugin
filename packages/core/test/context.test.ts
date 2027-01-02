@@ -137,6 +137,54 @@ describe('buildContext', () => {
     expect(res.stats.usedChars).toBeLessThanOrEqual(1_000)
   })
 
+
+  it('敏感路径不进入上下文：选区/当前文件/@引用/@文件夹全部排除', async () => {
+    let reads = 0
+    const g: ContextGateway = {
+      readFile: async (path) => {
+        reads += 1
+        return {
+          text: path === 'src/lib/a.ts' ? 'normal-content' : `SECRET:${path}`,
+          eol: '\n',
+          version: 'v1',
+          dirty: false,
+        }
+      },
+      glob: async () => ({
+        files: ['src/lib/a.ts', 'src/lib/.env.local', 'src/lib/credentials.json'],
+        truncated: false,
+      }),
+    }
+    const res = await buildContext({
+      text: '检查 @.env @.ssh/id_rsa @src/lib/',
+      items: [
+        selection('.env', 'TOKEN=top-secret'),
+        { kind: 'file', path: 'config/.env.local', text: 'ANOTHER_SECRET', eol: '\n', version: 'v1', dirty: false },
+        {
+          kind: 'diagnostics',
+          path: '.ssh/id_rsa',
+          items: [{ severity: 'error', line: 1, message: '敏感诊断' }],
+        },
+      ],
+      gateway: g,
+      budgetChars: 5_000,
+    })
+    expect(res.message).not.toContain('top-secret')
+    expect(res.message).not.toContain('ANOTHER_SECRET')
+    expect(res.message).not.toContain('SECRET:')
+    expect(res.message).toContain('normal-content')
+    expect(res.message).not.toContain('【选区】.env')
+    expect(res.message).not.toContain('【文件】config/.env.local')
+    expect(res.message).not.toContain('【诊断】.ssh')
+    expect(res.message).not.toContain('【文件】src/lib/.env.local')
+    expect(res.message).not.toContain('【文件】src/lib/credentials.json')
+    expect(res.message).toContain('【文件】src/lib/a.ts')
+    expect(res.stats.references).toContain('src/lib/')
+    expect(res.stats.skipped.some((s) => s.reason.startsWith('敏感路径已排除'))).toBe(true)
+    // 只允许读通过过滤后的普通文件
+    expect(reads).toBe(1)
+  })
+
   it('没有任何上下文时消息就是原文', async () => {
     const res = await buildContext({
       text: '只是聊天',

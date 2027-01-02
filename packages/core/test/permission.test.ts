@@ -95,7 +95,7 @@ describe('PermissionEngine：路径', () => {
     }
   })
 
-  it('写 .git/ 一律拒绝', () => {
+  it('写 .git/ 一律拒绝（命中敏感路径策略）', () => {
     const v = engine('yolo').evaluate({
       tool: 'write_file',
       risk: 'write',
@@ -103,13 +103,60 @@ describe('PermissionEngine：路径', () => {
       turnId: 't1',
     })
     expect(v.action).toBe('deny')
-    if (v.action === 'deny') expect(v.ruleHits).toContain('write:git-internals')
+    if (v.action === 'deny') {
+      expect(v.ruleHits.some((h) => h.startsWith('sensitive:'))).toBe(true)
+      expect(v.reason).toContain('.git')
+    }
   })
 })
 
 describe('PermissionEngine：敏感目标', () => {
-  it.each(['.env', 'config/.env.local', '.github/workflows/ci.yml', 'pnpm-lock.yaml'])(
-    '即使 yolo 也要单独问一次：%s',
+  it.each(['.env', 'config/.env.local', '.ssh/id_rsa', '.aws/credentials', '.config/gcloud/x.json'])(
+    '敏感路径在 yolo 下也直接拒绝：%s',
+    (path) => {
+      const v = engine('yolo').evaluate({
+        tool: 'write_file',
+        risk: 'write',
+        args: { path },
+        turnId: 't1',
+      })
+      expect(v.action).toBe('deny')
+      if (v.action === 'deny') {
+        expect(v.ruleHits.some((h) => h.startsWith('sensitive:'))).toBe(true)
+        expect(v.reason).toContain('敏感路径禁止访问')
+      }
+    },
+  )
+
+  it.each(['.env', 'config/.env.local', '.ssh/id_rsa', 'certs/server.pem'])(
+    '读取同样直接拒绝：%s',
+    (path) => {
+      const v = engine('yolo').evaluate({
+        tool: 'read_file',
+        risk: 'read',
+        args: { path },
+        turnId: 't1',
+      })
+      expect(v.action).toBe('deny')
+      if (v.action === 'deny') expect(v.ruleHits.some((h) => h.startsWith('sensitive:'))).toBe(true)
+    },
+  )
+
+  it('终端命令引用敏感路径时拒绝，不依赖审批', () => {
+    for (const command of ['cat .env', 'sed -n 1p config/.env.local', 'cat ~/.ssh/id_rsa', 'cat .env*']) {
+      const v = engine('yolo').evaluate({
+        tool: 'run_terminal',
+        risk: 'execute',
+        args: { command },
+        turnId: 't1',
+      })
+      expect(v.action).toBe('deny')
+      if (v.action === 'deny') expect(v.ruleHits).toContain('command:sensitive-path')
+    }
+  })
+
+  it.each(['.github/workflows/ci.yml', 'pnpm-lock.yaml'])(
+    '非敏感但需要确认的目标仍单独问：%s',
     (path) => {
       const v = engine('yolo').evaluate({
         tool: 'write_file',
