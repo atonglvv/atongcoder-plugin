@@ -20,6 +20,9 @@ coverage/
 !.env.example
 *.pem
 *.key
+# 仅用于测试的 localhost 自签证书与私钥（不是真实凭据）
+!packages/core/test/fixtures/localhost-cert.pem
+!packages/core/test/fixtures/localhost-key.pem
 *.p12
 *.jks
 .npmrc
