@@ -249,7 +249,7 @@ pnpm run probe dist/core/vibecoding-core-darwin-arm64
 | 跨进程会话恢复 | ✅ Core e2e 跨进程 + VS Code 壳冒烟重启恢复；JetBrains 仅纯逻辑/编译 | `packages/core/test/e2e.test.ts`、`extensions/vscode/test/smoke.mjs`、`extensions/jetbrains/tools/SessionStorageCheck.kt` |
 | VS Code 壳全链路 | ✅ 无头冒烟 23 项断言全部通过，退出码 0，无孤儿进程；模型请求经真实 CONNECT 代理与自签 HTTPS | `extensions/vscode/test/smoke.mjs` |
 | Core 零原生模块护栏 | ✅ 通过 | `pnpm plain:check` |
-| 协议/核心单测总数 | ✅ protocol 143 / Core 287 / MCP 17 / VS Code 91 / JetBrains 配置检查 24 | `pnpm verify`、`pnpm check:jb` |
+| 协议/核心单测总数 | ✅ protocol 143 / Core 287 / MCP 18 / VS Code 91 / JetBrains 配置检查 24 | `pnpm verify`、`pnpm check:jb` |
 | 五平台交叉编译 | ✅ 产物均能生成（含 linux-arm64，133–155MB/个） | `pnpm core:pack` |
 | JetBrains 壳 | ✅ CI 打包通过（`kotlinc` 对真实 IDEA jar 全量编译 + `buildPlugin`），产物 `jetbrains-plugin` 可下载；本地 `pnpm check:jb` 通过 | CI `jetbrains` job + `scripts/check-kotlin.sh`、`check-file-ops.sh`（27 项，含敏感路径与符号链接）、`check-checkpoints.sh`（15 项，含敏感文件不进快照/旧快照不回滚）、`check-write-plan.sh` |
 | Windows / Linux 运行 | ✅ 真机跑通 `--version` + 握手 | CI `smoke-binary` job（三平台矩阵） |

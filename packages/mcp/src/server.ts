@@ -124,8 +124,8 @@ export class McpServer {
     return path === this.policyPath || path === this.policyRealPath
   }
 
-  private denySensitive(path: string, label: string): void {
-    const reason = sensitivePathReason(path, this.policy?.sensitivePaths)
+  private denySensitive(path: string, label: string, includePolicy = true): void {
+    const reason = sensitivePathReason(path, includePolicy ? this.policy?.sensitivePaths : undefined)
     if (reason !== undefined) {
       throw new ToolError(`敏感路径禁止访问：${label}（${reason}）`)
     }
@@ -137,8 +137,10 @@ export class McpServer {
     if (!isWithin(this.root, lexical)) {
       throw new ToolError(`路径越界：${input}（必须位于工作区 ${this.root} 内）`)
     }
+    // 策略追加路径只按工作区相对路径匹配：绝对路径可能包含宿主机目录（如 macOS
+    // 的 /private/var），否则策略里的 private 会误伤整个工作区；内置硬规则仍检查绝对路径。
     this.denySensitive(relative(this.root, lexical).split(sep).join('/'), input)
-    this.denySensitive(lexical, input)
+    this.denySensitive(lexical, input, false)
     let real: string
     try {
       real = realpathSync(lexical)
@@ -146,7 +148,7 @@ export class McpServer {
         throw new ToolError(`路径越界（符号链接指向工作区外）：${input}`)
       }
       this.denySensitive(relative(this.root, real).split(sep).join('/'), input)
-      this.denySensitive(real, input)
+      this.denySensitive(real, input, false)
       return real
     } catch (err) {
       if (err instanceof ToolError) throw err

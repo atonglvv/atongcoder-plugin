@@ -193,6 +193,41 @@ test('企业策略：过滤工具、模式限制写入、追加敏感路径并�
   }
 })
 
+test('企业策略敏感路径只匹配工作区相对路径，不被宿主机绝对路径误伤', async () => {
+  const base = mkdtempSync(join(tmpdir(), 'vibecoding-mcp-'))
+  try {
+    // 模拟 macOS 的 /private/var 等宿主机绝对路径：目录本身命中策略词，但工作区内路径没有。
+    const parent = join(base, 'private')
+    mkdirSync(parent)
+    const root = join(parent, 'workspace')
+    mkdirSync(root)
+    writeFileSync(join(root, 'a.txt'), 'alpha\n')
+    mkdirSync(join(root, '.vibecoding'))
+    writeFileSync(join(root, '.vibecoding/policy.json'), JSON.stringify({
+      version: 1,
+      allowedTools: ['read_file', 'write_file'],
+      sensitivePaths: ['private'],
+    }), { encoding: 'utf8' })
+    const loaded = loadPolicyFile(root, {})
+    const server = new McpServer({
+      workspace: root,
+      allowWrite: true,
+      policy: loaded.policy,
+      policySource: loaded.source,
+      policyPath: loaded.path,
+    })
+    await init(server)
+    const read = await call(server, 30, 'read_file', { path: 'a.txt' })
+    assert.equal(read.result.isError, undefined)
+    assert.match(read.result.content[0].text, /alpha/)
+    const policyWrite = await call(server, 31, 'write_file', { path: '.vibecoding/policy.json', content: 'x' })
+    assert.equal(policyWrite.result.isError, true)
+    assert.match(policyWrite.result.content[0].text, /策略文件不允许由 Agent 改写/)
+  } finally {
+    rmSync(base, { recursive: true, force: true })
+  }
+})
+
 test('McpServer.setPolicy：热替换后工具列表与调用立即受新策略约束', async () => {
   const root = tempWorkspace()
   try {

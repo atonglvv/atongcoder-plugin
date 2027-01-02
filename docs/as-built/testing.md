@@ -18,7 +18,7 @@ pnpm verify          # = typecheck + build + plain:check + 所有测试 + VS Cod
 | 1 | `pnpm typecheck` | 全仓 `tsc --noEmit`，严格模式 |
 | 2 | `pnpm build` | protocol → core → mcp → vscode 依次构建（**顺序不能反**） |
 | 3 | `pnpm plain:check` | Core 零原生模块护栏 |
-| 4 | `pnpm -r test` | protocol 143 项 + core 287 项 + MCP 17 项 + VS Code 壳 91 项 |
+| 4 | `pnpm -r test` | protocol 143 项 + core 287 项 + MCP 18 项 + VS Code 壳 91 项 |
 | 5 | `pnpm smoke` | VS Code 无头冒烟（真实起进程） |
 
 > 第 2 步的顺序是踩过的坑：`core` 依赖 `protocol/dist`，
@@ -105,7 +105,7 @@ diff 预览、审批策略抽成不碰 IDE API 的 `WritePlan` / `ApprovalPolicy
 - Core：`permission.test.ts` 8 项企业策略断言（工具/模式/终端限制、敏感路径在 yolo 下硬拒绝、策略文件写保护、`setPolicy` 热替换），`context.test.ts` 与 `index.test.ts` 各 1 项策略路径过滤，`e2e.test.ts` 5 项（握手摘要与模式拒绝、`tool/invoke` 敏感路径、模型工具定义过滤、实际策略文件写保护、`policy/update` 热更新/清除）。
 - VS Code：`policy.test.mjs` 8 项真实临时文件测试（默认/环境变量定位、显式缺失与默认非法 fail closed、1 MiB 上限、返回实际路径、策略生效时原生 Chat fail closed、策略文件变化/删除轮询通知）。
 - JetBrains：`PolicyCheck.kt` 5 项纯逻辑检查，纳入 `pnpm check:jb`；`CoreConnection` 的 500ms 热更新逻辑仅靠 `kotlinc` 编译验证。
-- MCP：`mcp.test.mjs` 策略 4 项（工具/模式/敏感路径/写保护、默认非法 fail closed、入口加载失败退出、`setPolicy` 热替换）+ `client.test.mjs` 3 项官方 MCP SDK 真实子进程策略/热更新验证；MCP 共 17 项。
+- MCP：`mcp.test.mjs` 12 项（含企业策略 5 项：工具/模式/敏感路径/写保护、相对路径匹配回归、`setPolicy` 热替换、默认非法 fail closed、入口加载失败退出）+ `client.test.mjs` 6 项官方 MCP SDK 真实子进程策略/热更新验证；MCP 共 18 项。
 - **未验证**：真 IDE 启动时加载策略、热更新后的用户提示与真实界面行为、真 IDE 修改策略后的自动生效，以及 VS Code 原生 Chat 隐藏逻辑在真实界面里的表现；这些只有单元/Core e2e/VS Code 轮询/MCP 真实进程证据，没有真 IDE 手测。
 
 ### Core e2e 覆盖的关键路径（当前 49 项测试）

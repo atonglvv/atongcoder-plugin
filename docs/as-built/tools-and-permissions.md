@@ -136,7 +136,7 @@ base64/编码、别名、shell 函数、脚本或外部程序间接读取；子�
 - **双端壳**：VS Code（`extensions/vscode/src/policy.ts`）与 JetBrains（`Policy.kt`）都按同样规则读取/校验，在 `initialize` 传 `policy`、`policySource` 与 `policyPath`；会话默认模式取策略允许的 `act` 或第一档。握手回显 `policy` 摘要。
 - **策略文件保护**：权限引擎拒绝 Agent 写入 `.vibecoding/policy.json` 或壳传入的 `policyPath`；策略文件不在工作区内时还受路径围栏保护。
 - **热更新**：VS Code（`watchPolicyFile`）、JetBrains（握手后定时任务）与 MCP server 轮询当前策略位置（500ms），文件变化后通过 `policy/update`（MCP 为 `McpServer.setPolicy`）立即替换 Core/服务内策略；后续模式校验、工具调用与工具定义使用新策略。非法更新保留上一份有效策略并输出明确错误；此前没有有效策略时降级为 `safeFallbackPolicy()`（`plan` + 读取类工具，禁终端）；默认策略文件被删除时取消策略，显式环境变量文件缺失属于错误。Core 仍不读文件。
-- **MCP server**：独立进程也读取同一份策略（`packages/mcp/src/policy.ts`，定位/校验规则与双端壳一致）。`tools/list` 只暴露策略允许的工具；`allowedModes` 仅含 `plan` 时即使 `--allow-write` 也不暴露 `write_file`；策略敏感路径进入读取/列目录/检索/写入检查与遍历过滤；Agent 同样不能写入策略文件。加载失败时进程退出（fail closed）。MCP 无会话模式与终端，因此这两项按无操作处理。
+- **MCP server**：独立进程也读取同一份策略（`packages/mcp/src/policy.ts`，定位/校验规则与双端壳一致）。`tools/list` 只暴露策略允许的工具；`allowedModes` 仅含 `plan` 时即使 `--allow-write` 也不暴露 `write_file`；策略敏感路径进入读取/列目录/检索/写入检查与遍历过滤（策略追加路径只按工作区相对路径匹配，避免 macOS `/private/var` 等宿主机绝对路径误伤；内置硬规则仍检查绝对路径）；Agent 同样不能写入策略文件。加载失败时进程退出（fail closed）。MCP 无会话模式与终端，因此这两项按无操作处理。
 - **VS Code 原生 Chat**：策略生效时 `VibecodingLanguageModelProvider` 不再列出 Vibecoding 模型，`provideLanguageModelChatResponse` 也直接拒绝，防止模型调用 VS Code 自己执行的写入/终端工具绕过 Core 裁决。其他模型若调用 `vibecoding_*` 只读工具，仍由 Core 按策略拒绝或允许。
 - **验证边界**：热更新为 500ms 文件轮询而非文件系统事件推送，已有 Core e2e、VS Code 加载器与 MCP 真实子进程测试，JetBrains 仅有编译与既有纯逻辑检查；**没有在真 IDE 界面里手测热更新或错误提示**。VS Code 原生 Chat 隐藏逻辑只有纯函数断言与构建验证，没有在真 IDE 界面里确认；JetBrains/MCP 的真机手测未做。没有策略文件时行为与之前完全一致。
 
