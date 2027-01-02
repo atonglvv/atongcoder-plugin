@@ -66,7 +66,25 @@ jobs:
         run: pnpm run build
 
       - name: Test
-        run: pnpm -r --if-present run test
+        shell: bash
+        run: |
+          set -o pipefail
+          pnpm -r --if-present run test 2>&1 | tee test.log
+
+      # 公开仓库的 Actions 日志在未登录时看不到；把失败尾部写入 run summary，
+      # 这样跨平台红灯时能直接看到是哪个包/哪条断言挂了。
+      - name: Publish test failure tail
+        if: failure()
+        shell: bash
+        run: |
+          if [ -f test.log ]; then
+            {
+              echo '### Test failure tail'
+              echo '```'
+              tail -n 300 test.log
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       # 冒烟测试会去找属于本平台的二进制，所以先按宿主机编一个
       # （不全量编四个平台：那要下载四份运行时，在三个 runner 上重复四次纯浪费）
