@@ -39,10 +39,13 @@ if (code !== 0) {
       `### Workspace tests failed\n\n\`\`\`\n${brief}\n\`\`\`\n`,
     )
   }
-  const escaped = brief
+  // GitHub 只展示 annotation 消息的开头约 4KB（不是结尾），所以这里只放最后
+  // 3.5KB；若放整段 60KB 尾部，真正的失败摘要反而会被截掉。
+  const escaped = all
+    .slice(-3500)
     .replaceAll('%', '%25')
     .replaceAll('\r', '%0D')
     .replaceAll('\n', '%0A')
-  console.log(`::error title=Workspace tests failed::${escaped.slice(-60000)}`)
+  console.log(`::error title=Workspace tests failed::${escaped}`)
 }
 process.exit(code)
