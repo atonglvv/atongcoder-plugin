@@ -64,12 +64,14 @@ JetBrains 侧现在也有写能力了：`request/permission` 弹原生审批框�
 
 | # | 条件 | 结果 |
 |---|---|---|
+| ⓪ | 企业策略禁用该工具、禁用当前模式，或 `allowTerminal=false` 时调用 `run_terminal` | **deny** `policy:tool` / `policy:mode`（策略只收紧，不能放宽后续硬规则） |
 | ① | 路径逃逸工作区根（`..`、绝对路径越界、`/repo-evil` 这类前缀陷阱） | **deny** `path-escape` |
 | ①′ | 敏感路径：`.env*`、私钥、凭据目录、`.git`/`.ssh` 等（见 §3.1） | **deny** `sensitive:*`（yolo 与审批都不能放行） |
 | ①″ | `paths` 数组中任一诊断路径逃出工作区 | **deny** `path-escape` |
 | ①‴ | 终端 `cwd` 逃出工作区根（含相对/绝对写法、符号链接逃逸、目录不存在） | **deny** `cwd-escape` |
 | ② | 终端命令命中黑名单（`rm -rf /`、`git reset --hard`、`curl … \| sh` …），或静态扫描直接引用敏感路径（含引号/转义/大括号/隐藏 glob 变体） | **deny** `command:*` / `command:sensitive-path` |
 | ③ | 写入 `.git/` 内任何位置 | **deny** `write:git-internals`（敏感路径规则已更早拦截） |
+| ③′ | Agent 写入工作区 `.vibecoding/policy.json` 或壳传入的实际策略文件路径 | **deny** `policy:file-write`（用户/管理员仍可编辑） |
 | ④ | `destructive` | **ask**（`forceAskReason`，mode 不参与判断） |
 | ⑤ | 仍需询问的目标：`.github/workflows/*`、lockfile | **ask**（yolo 也要问） |
 | ⑥ | `plan` 模式下非只读操作 | **deny** `plan-mode` |
@@ -120,6 +122,20 @@ base64/编码、别名、shell 函数、脚本或外部程序间接读取；子�
 `cwd` 在词法检查后解析 realpath/规范路径，拒绝软链接逃逸和不存在目录，但检查与启动之间仍有 TOCTOU 窗口。
 路径规则是保守黑名单，不是内容扫描器，也不覆盖任意自定义凭据目录；`.env.example` 也会被一并拒绝。
 用户在 IDE 里手动打开/编辑这些文件不受限制——限制的是 Agent/MCP 的访问面。
+
+### 3.2 企业集中策略文件（M3）
+
+策略模型、严格 schema 与工具/模式过滤函数在 `packages/protocol/src/index.ts`（`Policy`、`effectivePolicyModes`、
+`effectivePolicyTools`、`policyAllowsTool`、`summarizePolicy`），壳负责读文件并把已校验的策略传给 Core；
+**Core 不访问文件系统**，只做裁决。
+
+- **定位**：`VIBECODING_POLICY_FILE` 优先（绝对路径，或相对第一个工作区根），否则第一个工作区的
+  `.vibecoding/policy.json`。只应用一份文件，不合并。显式文件缺失/非法/超过 1 MiB、默认文件非法时都报错并阻止启动（fail closed），不回退到"无策略"。
+- **可限制项**：`allowedModes`、`allowedTools`、`allowTerminal`、`sensitivePaths`（路径段匹配，大小写与分隔符不敏感，叠加内置规则）；`version` 必须显式写 `1`，未知字段直接拒绝。
+- **Core 裁决**：`session/create` 与 `session/load` 拒绝未授权模式；发给模型的工具定义按 `allowedTools`/`allowTerminal` 过滤；`PermissionEngine` 在路径/敏感/终端规则之前再次拒绝未授权工具与模式；策略敏感路径进入权限引擎、编辑器网关结果过滤、上下文构建、L1 索引枚举与终端命令静态扫描。
+- **双端壳**：VS Code（`extensions/vscode/src/policy.ts`）与 JetBrains（`Policy.kt`）都按同样规则读取/校验，在 `initialize` 传 `policy`、`policySource` 与 `policyPath`；会话默认模式取策略允许的 `act` 或第一档。握手回显 `policy` 摘要。
+- **策略文件保护**：权限引擎拒绝 Agent 写入 `.vibecoding/policy.json` 或壳传入的 `policyPath`；策略文件不在工作区内时还受路径围栏保护。
+- **验证边界**：策略只约束经 Core 的会话工具循环与 `tool/invoke`；**VS Code 原生 Chat 自己执行的写入/终端不读这份策略**，独立 MCP server 也不读。策略在启动/握手时加载，未实现热更新；真 IDE 的手工验证未做。没有策略文件时行为与之前完全一致。
 
 ## 4. 失败关闭（fail closed）
 

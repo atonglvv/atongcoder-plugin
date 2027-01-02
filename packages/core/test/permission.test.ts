@@ -294,3 +294,122 @@ describe('PermissionEngine：模式与本轮放行', () => {
     ).toBe('ask')
   })
 })
+
+describe('PermissionEngine：企业策略', () => {
+  const policy = {
+    version: 1 as const,
+    allowedModes: ['plan'] as const,
+    allowedTools: ['read_file'] as const,
+    allowTerminal: false,
+    sensitivePaths: ['private-zone'],
+  }
+
+  it('策略禁用工具时在 yolo 下也直接拒绝', () => {
+    const v = new PermissionEngine({
+      workspaceRoots: [ROOT],
+      mode: 'act',
+      policy: { version: 1, allowedTools: ['read_file'] },
+    }).evaluate({ tool: 'list_dir', risk: 'read', args: {}, turnId: 't1' })
+    expect(v.action).toBe('deny')
+    if (v.action === 'deny') {
+      expect(v.ruleHits).toContain('policy:tool')
+      expect(v.reason).toContain('企业策略禁止使用工具')
+    }
+  })
+
+  it('策略禁用模式时拒绝该模式下的所有调用', () => {
+    const v = new PermissionEngine({
+      workspaceRoots: [ROOT],
+      mode: 'yolo',
+      policy: { version: 1, allowedModes: ['plan'] },
+    }).evaluate({ tool: 'read_file', risk: 'read', args: { path: 'src/a.ts' }, turnId: 't1' })
+    expect(v.action).toBe('deny')
+    if (v.action === 'deny') expect(v.ruleHits).toContain('policy:mode')
+  })
+
+  it('allowTerminal=false 禁用 run_terminal，即使 allowedTools 没显式排除', () => {
+    const v = new PermissionEngine({
+      workspaceRoots: [ROOT],
+      mode: 'act',
+      policy: { version: 1, allowTerminal: false },
+    }).evaluate({ tool: 'run_terminal', risk: 'execute', args: { command: 'pnpm test' }, turnId: 't1' })
+    expect(v.action).toBe('deny')
+    if (v.action === 'deny') expect(v.ruleHits).toContain('policy:tool')
+  })
+
+  it.each(['src/private-zone/a.ts', 'private-zone', 'config/PRIVATE-ZONE/x'])(
+    '策略敏感路径与内置规则叠加，yolo 也不能豁免：%s',
+    (path) => {
+      const v = new PermissionEngine({
+        workspaceRoots: [ROOT],
+        mode: 'yolo',
+        policy: { version: 1, sensitivePaths: ['private-zone'] },
+      }).evaluate({ tool: 'read_file', risk: 'read', args: { path }, turnId: 't1' })
+      expect(v.action).toBe('deny')
+      if (v.action === 'deny') {
+        expect(v.ruleHits.some((h) => h.includes('策略敏感路径'))).toBe(true)
+      }
+    },
+  )
+
+  it('终端命令引用策略敏感路径时直接拒绝', () => {
+    const v = new PermissionEngine({
+      workspaceRoots: [ROOT],
+      mode: 'yolo',
+      policy: { version: 1, sensitivePaths: ['private-zone'] },
+    }).evaluate({
+      tool: 'run_terminal',
+      risk: 'execute',
+      args: { command: 'cat private-zone/report.txt' },
+      turnId: 't1',
+    })
+    expect(v.action).toBe('deny')
+    if (v.action === 'deny') expect(v.ruleHits).toContain('command:sensitive-path')
+  })
+
+  it('策略文件不允许 Agent 改写，但读取不做额外拦截', () => {
+    const e = new PermissionEngine({
+      workspaceRoots: [ROOT],
+      mode: 'act',
+      policy: { version: 1 },
+      policySource: 'env:VIBECODING_POLICY_FILE',
+      policyPath: '/repo/.vibecoding/policy.json',
+    })
+    const write = e.evaluate({
+      tool: 'write_file',
+      risk: 'write',
+      args: { path: '.vibecoding/policy.json', content: '{}' },
+      turnId: 't1',
+    })
+    expect(write.action).toBe('deny')
+    if (write.action === 'deny') {
+      expect(write.ruleHits).toContain('policy:file-write')
+      expect(write.reason).toContain('企业策略文件不允许由 Agent 改写')
+    }
+    const read = e.evaluate({
+      tool: 'read_file',
+      risk: 'read',
+      args: { path: '.vibecoding/policy.json' },
+      turnId: 't1',
+    })
+    expect(read.action).toBe('allow')
+  })
+
+  it('策略源路径的绝对写入也被保护', () => {
+    const protectedEngine = new PermissionEngine({
+      workspaceRoots: [ROOT],
+      mode: 'act',
+      policy: { version: 1 },
+      policySource: 'env:VIBECODING_POLICY_FILE',
+      policyPath: '/repo/config/policy.json',
+    })
+    const blocked = protectedEngine.evaluate({
+      tool: 'write_file',
+      risk: 'write',
+      args: { path: 'config/policy.json', content: '{}' },
+      turnId: 't1',
+    })
+    expect(blocked.action).toBe('deny')
+    if (blocked.action === 'deny') expect(blocked.ruleHits).toContain('policy:file-write')
+  })
+})

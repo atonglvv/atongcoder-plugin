@@ -52,7 +52,7 @@ Core 里**没有 fs、没有 child_process**（`plain:check` 强制）。它要�
 | 壳 → Core | `permission/respond` `index/status` | 协议已定义，Core 未注册（调用会得到 `methodNotFound`） |
 | 壳 → Core | `model/complete` `model/cancel` | 已实现：给 VS Code `LanguageModelChatProvider` 等壳侧入口做一次模型补全，可用 `modelDelta` 事件流式取文本；工具调用在 result 中返回，由壳执行 |
 | 壳 → Core | `inline/edit` | 已实现（M3）：选中代码 → 指令 → 一次性无工具改写，只返回 LF 替换文本；不建会话、不调工具、不落盘。模型输出清洗/截断/空结果报错；`model/cancel` 可按壳传入的 `requestId` 取消。diff 预览、确认、版本校验、EOL 转换和 undoable 写入全在壳侧 |
-| 壳 → Core | `tool/invoke` | 已实现：VS Code 原生 Chat 只读 `LanguageModelTool` 的独立调用入口；仅允许 6 个只读工具，写入/终端在 Core 侧以 `unsupportedOp` 拒绝 |
+| 壳 → Core | `tool/invoke` | 已实现：VS Code 原生 Chat 只读 `LanguageModelTool` 的独立调用入口；仅允许 6 个只读工具，写入/终端在 Core 侧以 `unsupportedOp` 拒绝；仍经过企业策略与权限判定 |
 | Core → 壳 | `request/editor` | 读写文件、跑终端、取诊断、读写会话存档（唯一副作用出口） |
 | Core → 壳 | `request/permission` | 审批（`destructive` 硬编码必问） |
 | Core → 壳 | `event`（通知，无 id，不需应答） | 流式文本、工具调用状态、错误、turn 结束、`modelDelta` 补全增量 |
@@ -60,6 +60,8 @@ Core 里**没有 fs、没有 child_process**（`plain:check` 强制）。它要�
 `request/editor` 的设计要点：Core 发的是**语义操作**（`fs/read`、`fs/write`、`terminal/run`），
 不是"给我一个 fs 模块"。这样壳才能用 IDE 自己的能力实现——VS Code 用 `workspace.fs`
 （含未保存的 buffer），JetBrains 将来用 PSI + `WriteCommandAction`（进 undo 栈）。
+
+企业集中策略（`Policy`，壳读取 `.vibecoding/policy.json` 或 `VIBECODING_POLICY_FILE` 后经 `initialize` 传入）在 Core 权限引擎最前面限制模式、工具和终端，并把策略 `sensitivePaths` 追加到下列敏感路径检查；策略只收紧，不能放宽硬规则。策略文件本身禁止 Agent 写入。详见 [`tools-and-permissions.md`](tools-and-permissions.md) §3.2。
 
 敏感路径策略（`packages/protocol/src/sensitive-paths.ts`）是这套语义操作之上的统一硬闸门：Core 权限预检、
 编辑器网关、上下文/索引、MCP server、双端壳的 `request/editor` 实现与回滚点都使用同一组规则；
@@ -86,10 +88,10 @@ Core 里**没有 fs、没有 child_process**（`plain:check` 强制）。它要�
 
 | 组件 | 有 | 明确没有 |
 |---|---|---|
-| `packages/protocol` | 帧编解码、zod schema、枚举、方法名、错误码、敏感路径纯策略与其 checkpoint glob | 任何 I/O、任何业务逻辑（纯数据） |
-| `packages/core` | 帧收发、方法分发、会话记账与存档、能力声明、编辑器网关、**provider 抽象与 OpenAI 兼容/Anthropic 原生流式客户端**、Agent 工具循环、上下文/压缩、L1 词法索引（含缓存校验与落盘队列）、checkpoint 转发、`model/complete`/`model/cancel`、`inline/edit`（提示词裁剪与输出清洗） | 密钥持久化（无 fs 权限，刻意做不到）、工具执行、checkpoint/会话/索引存档实际落盘（只能经壳 `storage/*`） |
-| `extensions/vscode` | 按需启动 Core（懒启动且幂等）、握手、`fs/*` 与 `open/show` 实现（入口先做敏感路径词法/realpath 检查）、`fs/stat` 版本与打开缓冲区一致、`editor/changed` 300ms 防抖通知、Webview 面板、冒烟测试、**从设置 + SecretStorage 取 provider 配置并下发**、**`LanguageModelChatProvider`（把 Core 模型暴露给 VS Code 原生 Chat）**、**6 个只读 `LanguageModelTool`（经 `tool/invoke` 调到工作区）**、**内联指令 `vibecoding.inlineEdit`（`vscode.diff` 预览 + 确认后 `WorkspaceEdit` 应用）** | Agent 逻辑（不放在壳里）、密钥落盘到设置文件（只进钥匙串）、写入/终端工具注册（写与执行仍走 VS Code 原生 Chat 自己的路径） |
-| `extensions/jetbrains` | JCEF 面板、启动 Core、握手、敏感路径 canonical 检查、`fs/stat` 版本与可见缓冲区一致、`editor/changed` 300ms 防抖通知、`fs/read`、`fs/write`（`WriteCommandAction` + `Document.setText`，进 undo 栈、乐观锁）、`fs/list`、`fs/search`、`fs/glob`、`terminal/run`、`diagnostics/get`、`request/permission` 原生审批框、`checkpoint/*`（影子 git 仓库，覆盖未保存缓冲区）、**设置页 + 钥匙串 + provider 配置下发**、**内联指令 `Vibecoding.InlineEdit`（模态预览框确认 + `WriteCommandAction` 替换）** | `fs/previewDiff`、`open/show`；二进制文件不直接回滚 |
+| `packages/protocol` | 帧编解码、zod schema、枚举、方法名、错误码、敏感路径纯策略、企业 `Policy` schema/过滤函数与其 checkpoint glob | 任何 I/O、任何业务逻辑（纯数据） |
+| `packages/core` | 帧收发、方法分发、会话记账与存档、能力声明、企业策略裁决与工具过滤、编辑器网关、**provider 抽象与 OpenAI 兼容/Anthropic 原生流式客户端**、Agent 工具循环、上下文/压缩、L1 词法索引（含缓存校验与落盘队列）、checkpoint 转发、`model/complete`/`model/cancel`、`inline/edit`（提示词裁剪与输出清洗） | 密钥持久化（无 fs 权限，刻意做不到）、工具执行、checkpoint/会话/索引存档实际落盘（只能经壳 `storage/*`） |
+| `extensions/vscode` | 按需启动 Core（懒启动且幂等）、握手、`fs/*` 与 `open/show` 实现（入口先做敏感路径词法/realpath 检查）、`fs/stat` 版本与打开缓冲区一致、`editor/changed` 300ms 防抖通知、Webview 面板、冒烟测试、**从设置 + SecretStorage 取 provider 配置并下发**、**`LanguageModelChatProvider`（把 Core 模型暴露给 VS Code 原生 Chat）**、**6 个只读 `LanguageModelTool`（经 `tool/invoke` 调到工作区）**、**内联指令 `vibecoding.inlineEdit`（`vscode.diff` 预览 + 确认后 `WorkspaceEdit` 应用）**、**企业策略文件加载并传入 Core** | Agent 逻辑（不放在壳里）、密钥落盘到设置文件（只进钥匙串）、写入/终端工具注册（写与执行仍走 VS Code 原生 Chat 自己的路径） |
+| `extensions/jetbrains` | JCEF 面板、启动 Core、握手、敏感路径 canonical 检查、`fs/stat` 版本与可见缓冲区一致、`editor/changed` 300ms 防抖通知、`fs/read`、`fs/write`（`WriteCommandAction` + `Document.setText`，进 undo 栈、乐观锁）、`fs/list`、`fs/search`、`fs/glob`、`terminal/run`、`diagnostics/get`、`request/permission` 原生审批框、`checkpoint/*`（影子 git 仓库，覆盖未保存缓冲区）、**设置页 + 钥匙串 + provider 配置下发**、**内联指令 `Vibecoding.InlineEdit`（模态预览框确认 + `WriteCommandAction` 替换）**、**企业策略文件加载并传入 Core** | `fs/previewDiff`、`open/show`；二进制文件不直接回滚 |
 
 JetBrains 的写入与回滚都走 IDE API：写入和回滚已打开文件用 `WriteCommandAction` + `Document.setText`
 保住 undo 栈，回滚未打开文件走 VFS；不会绕过 IDE 直接覆盖用户文件。

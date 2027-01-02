@@ -48,6 +48,7 @@ pnpm verify          # = typecheck + build + plain:check + 所有测试 + VS Cod
 | 单元：终端输出截断 | `packages/core/test/terminal-output.test.ts` | 10 | 头 25%/尾 75% 预算、永不超上限、多字节不留 `U+FFFD`、正好等于上限不算截断、退化只留尾 |
 | 契约：零原生模块 | `packages/core/scripts/check-plain.ts` | 规则集 | Core 里没有 fs/child_process/IDE API 依赖 |
 | 冒烟：壳链路 | `extensions/vscode/test/smoke.mjs` | 22 项断言 | 壳取设置+密钥 → 下发 provider 配置 → 真流式 SSE → 事件到 webview；含 LM Provider 列模型 → 经 Core 流式补全 → `progress` 文本增量；6 个只读 `LanguageModelTool` 经 Core `tool/invoke` 读真文件、越界被拒；未保存 buffer 编辑通知经 300ms 防抖刷新索引，且 `index_l1_v1` 经壳 storage 落盘（stub VS Code API + 真 Core/假端点） |
+| 逻辑：JetBrains 企业策略 | `extensions/jetbrains/tools/PolicyCheck.kt`（`pnpm check:jb`） | 5 | 完整解析与空白裁剪、省略字段、非法策略 fail closed、环境变量/工作区定位规则、文件缺失/目录/超大文件错误 |
 | 逻辑：JetBrains 配置判定 | `extensions/jetbrains/tools/ProviderConfigCheck.kt`（`pnpm check:jb`） | 17 | 没 key 该不该下发、apiKey 省略 vs 空串、未知 provider 回落、embeddingModel 去空格/始终下发/清除与 describe 不含密钥（kotlinc 直跑） |
 | 逻辑：JetBrains 文件枚举/检索/glob | `extensions/jetbrains/tools/FileOpsCheck.kt`（`pnpm check:jb`） | 27 | 真实临时目录上的递归、深度/条数上限、忽略规则、正则与非法正则、`**`/`*`/`?`/花括号 glob 与截断；根/嵌套 `.gitignore` 的锚定、取反、目录剪枝同时覆盖 glob 与检索、敏感路径策略与 TS 对齐、敏感文件不列出/不检索/不 glob、普通隐藏文件仍可搜、符号链接跳过 |
 | 逻辑：VS Code 文件枚举/检索/glob | `extensions/vscode/test/file-ops.test.mjs` | 17 | 假宿主上的列目录/检索/glob，含深度与条数上限、二进制跳过、单文件读失败隔离、根/嵌套 `.gitignore`、花括号 glob 与内置跳过目录、敏感文件不列出/不检索/不 glob |
@@ -97,7 +98,15 @@ diff 预览、审批策略抽成不碰 IDE API 的 `WritePlan` / `ApprovalPolicy
 `scripts/check-kotlin.sh`（对真实 IDEA jar 全量编译）与 `gradle buildPlugin` 覆盖——
 **弹窗长什么样、Ctrl+Z 是否真能撤回，仍未经真机人手验证**。
 
-### Core e2e 覆盖的 13 条路径
+### 企业策略测试覆盖（M3）
+
+- protocol：`policy.test.ts` 5 项（schema/默认语义、非法配置拒绝、摘要与 `allowTerminal` 合并、策略追加敏感路径与终端扫描）。
+- Core：`permission.test.ts` 7 项企业策略断言（工具/模式/终端限制、敏感路径在 yolo 下硬拒绝、策略文件写保护），`context.test.ts` 与 `index.test.ts` 各 1 项策略路径过滤，`e2e.test.ts` 4 项（握手摘要与模式拒绝、`tool/invoke` 敏感路径、模型工具定义过滤、实际策略文件写保护）。
+- VS Code：`policy.test.mjs` 6 项真实临时文件测试（默认/环境变量定位、显式缺失与默认非法 fail closed、1 MiB 上限、返回实际路径）。
+- JetBrains：`PolicyCheck.kt` 5 项纯逻辑检查，纳入 `pnpm check:jb`。
+- **未验证**：真 IDE 启动时加载策略、用户看到错误提示、修改策略后的重启生效与 VS Code 原生 Chat / MCP 的边界；这些只有单元/Core e2e 证据，没有真机手测。
+
+### Core e2e 覆盖的关键路径（当前 48 项测试）
 
 1. `--version` 只输出一行（壳靠它探测二进制）
 2. 握手成功且**未实现的能力如实为 false**

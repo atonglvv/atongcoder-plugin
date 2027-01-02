@@ -157,7 +157,7 @@ export class ChatPanel implements vscode.Disposable {
           }
         }
         if (!this.sessionId) {
-          this.sessionId = await this.client.createSession('act')
+          this.sessionId = await this.client.createSession(this.client.defaultSessionMode())
           await this.memento.update(VSCODE_SESSION_KEY, this.sessionId)
         }
       }

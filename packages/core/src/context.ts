@@ -142,8 +142,11 @@ export async function buildContext(input: {
   items: ContextItem[]
   gateway: ContextGateway
   budgetChars: number
+  /** 企业策略追加的敏感路径；与内置规则一并过滤上下文 */
+  sensitivePaths?: readonly string[]
 }): Promise<BuiltContext> {
   const { text, items, gateway } = input
+  const sensitivePaths = input.sensitivePaths
   const budgetChars = Math.max(1, input.budgetChars)
   const stats: ContextStat[] = []
   const skipped: ContextSkipped[] = []
@@ -179,7 +182,7 @@ export async function buildContext(input: {
     // 敏感文件（.env / 私钥 / 凭据目录）连壳送来的当前文件/选区/诊断也不接收
     if (
       (item.kind === 'selection' || item.kind === 'file' || item.kind === 'diagnostics') &&
-      sensitivePathReason(item.path) !== undefined
+      sensitivePathReason(item.path, sensitivePaths) !== undefined
     ) {
       skipped.push({ kind: item.kind, path: item.path, reason: '敏感路径已排除' })
       continue
@@ -220,7 +223,7 @@ export async function buildContext(input: {
   for (const ref of refs) {
     const isFolder = ref.endsWith('/')
     const norm = ref.replace(/^\.\//, '')
-    const sensitiveReason = sensitivePathReason(norm)
+    const sensitiveReason = sensitivePathReason(norm, sensitivePaths)
     if (sensitiveReason !== undefined) {
       skipped.push({ kind: isFolder ? 'at-folder' : 'at-file', path: norm, reason: `敏感路径已排除（${sensitiveReason}）` })
       continue
@@ -238,7 +241,7 @@ export async function buildContext(input: {
       let files: string[] = []
       try {
         const res = await gateway.glob(`${norm}**/*`, 100)
-        files = res.files.filter((f) => sensitivePathReason(f) === undefined)
+        files = res.files.filter((f) => sensitivePathReason(f, sensitivePaths) === undefined)
         if (res.truncated) {
           skipped.push({ kind: 'at-folder', path: norm, reason: '目录文件超过 100 个，只展开前 100 个' })
         }
@@ -259,7 +262,7 @@ export async function buildContext(input: {
         if (seenPaths.has(f)) continue
         seenPaths.add(f)
         const cap2 = Math.min(PER_ITEM_CAP['at-folder'], remaining())
-        const res = await readForContext(gateway, f, skipped)
+        const res = await readForContext(gateway, f, skipped, sensitivePaths)
         if (res === undefined) continue
         const item: ContextItem = {
           kind: 'file',
@@ -281,7 +284,7 @@ export async function buildContext(input: {
       skipped.push({ kind: 'at-file', path: norm, reason: '预算不足' })
       continue
     }
-    const res = await readForContext(gateway, norm, skipped)
+    const res = await readForContext(gateway, norm, skipped, sensitivePaths)
     if (res === undefined) continue
     seenPaths.add(norm)
     const item: ContextItem = {
@@ -302,7 +305,7 @@ export async function buildContext(input: {
     // 敏感项只进 skipped 说明，不通过 items 再泄露给调用方/事件流
     items: items.filter((item) => {
       if (item.kind === 'note' || item.kind === 'terminalOutput') return true
-      return sensitivePathReason(item.path) === undefined
+      return sensitivePathReason(item.path, sensitivePaths) === undefined
     }),
     message,
     stats: { budgetChars, usedChars: used, items: stats, skipped, references: refs },
@@ -313,11 +316,12 @@ async function readForContext(
   gateway: ContextGateway,
   path: string,
   skipped: ContextSkipped[],
+  sensitivePaths?: readonly string[],
 ): Promise<
   | { text: string; eol: '\n' | '\r\n'; version?: string; dirty?: boolean }
   | undefined
 > {
-  const reason = sensitivePathReason(path)
+  const reason = sensitivePathReason(path, sensitivePaths)
   if (reason !== undefined) {
     skipped.push({ kind: 'at-file', path, reason: `敏感路径已排除（${reason}）` })
     return undefined

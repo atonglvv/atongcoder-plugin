@@ -55,7 +55,7 @@ pnpm probe dist/core/vibecoding-core-darwin-arm64   # 真实握手探测
 pnpm golden:replay      # 黄金任务集：假模型 + 真 Core + 隐藏测试判分（链路/判分器自检，不衡量模型）
 pnpm golden:live        # 黄金任务集真模型跑分（要 GOLDEN_API_KEY/GOLDEN_MODEL，不在 CI；首次基线 30/30，见 golden-tasks.md）
 pnpm fixtures:check    # Kotlin 侧帧契约（需 kotlinc；TS 侧已在 pnpm test 里）
-pnpm check:jb          # Kotlin 壳全量编译 + Provider/FileOps/WritePlan/Diagnostics/Checkpoint/Session/Terminal/InlineEdit 纯逻辑检查
+pnpm check:jb          # Kotlin 壳全量编译 + Policy/Provider/FileOps/WritePlan/Diagnostics/Checkpoint/Session/Terminal/InlineEdit 纯逻辑检查
 pnpm check:inline-edit # 只跑内联改写的 Kotlin 纯逻辑检查
 pnpm release:manifest && pnpm release:verify   # 发布前：产物清单 + 校验和自验
 ```

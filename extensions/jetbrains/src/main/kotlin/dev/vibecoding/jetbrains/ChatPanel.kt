@@ -201,7 +201,7 @@ class ChatPanelView(private val project: Project) : Disposable {
                 if (sessionId == null) {
                     val created = connection.request(
                         "session/create",
-                        mapper.createObjectNode().put("mode", "act"),
+                        mapper.createObjectNode().put("mode", connection.defaultSessionMode()),
                     )
                     sessionId = created.path("sessionId").asText()
                     props.setValue(SESSION_KEY, sessionId)

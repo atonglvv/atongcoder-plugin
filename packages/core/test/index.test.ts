@@ -618,3 +618,18 @@ describe('CodeIndex：磁盘缓存与编辑校准', () => {
     expect(restored.snapshot.skippedLarge).toBe(0)
   })
 })
+
+describe('CodeIndex：策略敏感路径', () => {
+  it('构建索引时跳过策略追加的敏感目录', async () => {
+    const files = {
+      ...project(),
+      'src/private-zone/hidden.ts': 'export function leakSecret() { return 1 }',
+    }
+    const { source, reads } = fakeSource(files)
+    const index = new CodeIndex(source, { extraSensitivePaths: () => ['private-zone'] })
+    const stats = await index.build()
+    expect(stats.files).toBe(3)
+    expect(reads.some((p) => p.includes('private-zone'))).toBe(false)
+    expect(index.findSymbols('leakSecret')).toEqual([])
+  })
+})

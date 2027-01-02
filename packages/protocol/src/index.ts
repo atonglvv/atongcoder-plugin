@@ -41,6 +41,24 @@ export function mustAlwaysAsk(risk: Risk): boolean {
 
 export const Mode = z.enum(['plan', 'act', 'yolo'])
 export type Mode = z.infer<typeof Mode>
+export const MODE_NAMES: readonly Mode[] = Object.freeze([...Mode.options])
+
+export const ToolName = z.enum([
+  'read_file',
+  'list_dir',
+  'search_files',
+  'write_file',
+  // 符号级检索：L1 索引（词法切分 + 符号表 + BM25），不是语义检索
+  'find_symbol',
+  'file_outline',
+  // 读 IDE 诊断：改完之后看编译器/语言服务怎么说，Agent 才能自纠
+  'get_diagnostics',
+  // 跑一条命令：Agent 自己跑测试/构建来验证改动，而不是嘴上说"应该没问题"
+  'run_terminal',
+])
+export type ToolName = z.infer<typeof ToolName>
+/** 稳定顺序的全部工具名（策略过滤与工具目录共用） */
+export const TOOL_NAMES: readonly ToolName[] = Object.freeze([...ToolName.options])
 
 export const ErrorCode = z.enum([
   'PROTOCOL_INCOMPATIBLE',
@@ -91,6 +109,64 @@ export const CoreCapabilities = z.object({
 })
 export type CoreCapabilities = z.infer<typeof CoreCapabilities>
 
+/**
+ * 企业管理策略：壳从受信任的策略文件读取后原样传给 Core，Core 负责裁决。
+ *
+ * - 省略的字段 = 不做额外限制；只有显式配置才会收紧权限，不会放宽任何既有硬规则。
+ * - `allowedTools` 与 `allowTerminal` 同时存在时取更严格的结果（terminal=false 永远禁用）。
+ * - `sensitivePaths` 与内置敏感路径规则叠加，命中即拒绝，yolo/审批均不能豁免。
+ * - 版本号必须显式写 1：配置写错时宁可拒绝启动，也不静默忽略。
+ */
+export const Policy = z
+  .object({
+    version: z.literal(1),
+    allowedModes: z.array(Mode).min(1).max(3).optional(),
+    allowedTools: z.array(ToolName).min(1).optional(),
+    allowTerminal: z.boolean().optional(),
+    sensitivePaths: z.array(z.string().trim().min(1).max(512)).max(200).optional(),
+  })
+  .strict()
+export type Policy = z.infer<typeof Policy>
+
+/** 握手结果里的生效策略摘要：让壳/用户看得见当前限制，不把策略当秘密 */
+export const PolicySummary = z.object({
+  source: z.string(),
+  allowedModes: z.array(Mode).min(1),
+  allowedTools: z.array(ToolName).min(1),
+  allowTerminal: z.boolean(),
+  sensitivePaths: z.array(z.string()),
+})
+export type PolicySummary = z.infer<typeof PolicySummary>
+
+/** 策略允许的执行模式；未配置时保持原有三档可用 */
+export function effectivePolicyModes(policy: Policy | undefined): readonly Mode[] {
+  return policy?.allowedModes ?? MODE_NAMES
+}
+
+/**
+ * 策略允许的工具（已合并 allowTerminal=false 的收窄）。
+ * 注意：这不是权限的全部——敏感路径、plan 模式、终端逐条审批等硬规则仍由 PermissionEngine 执行。
+ */
+export function effectivePolicyTools(policy: Policy | undefined): readonly ToolName[] {
+  const allowed = policy?.allowedTools ?? TOOL_NAMES
+  if (policy?.allowTerminal === false) return allowed.filter((tool) => tool !== 'run_terminal')
+  return allowed
+}
+
+export function policyAllowsTool(policy: Policy | undefined, tool: ToolName): boolean {
+  return effectivePolicyTools(policy).includes(tool)
+}
+
+export function summarizePolicy(policy: Policy, source: string): PolicySummary {
+  return {
+    source,
+    allowedModes: [...effectivePolicyModes(policy)],
+    allowedTools: [...effectivePolicyTools(policy)],
+    allowTerminal: policy.allowTerminal !== false,
+    sensitivePaths: [...(policy.sensitivePaths ?? [])],
+  }
+}
+
 export const InitializeParams = z.object({
   protocolVersion: z.string(),
   client: z.object({
@@ -102,6 +178,12 @@ export const InitializeParams = z.object({
     workspaceRoots: z.array(z.string()).min(1),
   }),
   capabilities: ClientCapabilities,
+  /** 企业管理策略；由壳从策略文件读取并校验，Core 不再访问文件系统 */
+  policy: Policy.optional(),
+  /** 策略来源说明（工作区默认位置/环境变量），用于日志与展示 */
+  policySource: z.string().max(2000).optional(),
+  /** 策略文件的实际路径；Core 用它保护该文件不被 Agent 改写 */
+  policyPath: z.string().min(1).max(4096).optional(),
 })
 export type InitializeParams = z.infer<typeof InitializeParams>
 
@@ -112,6 +194,8 @@ export const InitializeResult = z.object({
   compatible: z.boolean(),
   /** compatible=false 时给出人话原因与升级指引，UI 必须原样展示，禁止静默降级 */
   message: z.string().optional(),
+  /** 当前生效的企业策略摘要；没有策略文件时不返回 */
+  policy: PolicySummary.optional(),
 })
 export type InitializeResult = z.infer<typeof InitializeResult>
 
@@ -548,20 +632,6 @@ export type TerminalCancelParams = z.infer<typeof TerminalCancelParams>
 // 壳只负责把它展示出来并让用户决定。
 // ─────────────────────────────────────────────────────────────
 
-export const ToolName = z.enum([
-  'read_file',
-  'list_dir',
-  'search_files',
-  'write_file',
-  // 符号级检索：L1 索引（词法切分 + 符号表 + BM25），不是语义检索
-  'find_symbol',
-  'file_outline',
-  // 读 IDE 诊断：改完之后看编译器/语言服务怎么说，Agent 才能自纠
-  'get_diagnostics',
-  // 跑一条命令：Agent 自己跑测试/构建来验证改动，而不是嘴上说"应该没问题"
-  'run_terminal',
-])
-export type ToolName = z.infer<typeof ToolName>
 
 export const ToolSpec = z.object({
   name: ToolName,

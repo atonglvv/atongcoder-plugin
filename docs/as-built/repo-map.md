@@ -26,7 +26,8 @@ vibecoding/
 
 | 文件 | 行数 | 干什么 |
 |---|---|---|
-| `src/sensitive-paths.ts` | — | 敏感路径统一策略：目录段/精确文件名/后缀/模式，归一化分隔符与 `..`；`sensitivePathReason` / `isSensitivePath` 与 checkpoint glob |
+| `src/sensitive-paths.ts` | — | 敏感路径统一策略：目录段/精确文件名/后缀/模式，归一化分隔符与 `..`；`sensitivePathReason` / `isSensitivePath` 支持策略追加路径，导出 checkpoint glob |
+| `src/index.ts`（Policy 部分） | — | 企业策略严格 schema（版本/允许模式/允许工具/终端开关/追加敏感路径）与 `effectivePolicyModes` / `effectivePolicyTools` / `policyAllowsTool` / `summarizePolicy`；`initialize` 增加 `policy` / `policySource` / `policyPath` |
 | `src/sensitive-paths.test.ts` | — | 33 项规则测试（拒绝、不误杀、大小写/分隔符/`..`、checkpoint glob） |
 | `src/index.ts` | 761 | **协议唯一事实来源**：所有 zod schema、枚举（`Platform`/`Risk`/`Mode`/`ErrorCode`）、`Methods` 常量表、`ALWAYS_ASK`、`mustAlwaysAsk()` |
 | `src/framing.ts` | 124 | `encodeFrame()` / `FrameDecoder`：`Content-Length` 帧的增量编解码状态机 |
@@ -40,9 +41,10 @@ vibecoding/
 |---|---|---|
 | `src/main.ts` | 87 | 入口：`--stdio` / `--version` 参数、stdout 纪律、进程生命周期 |
 | `src/server.ts` | — | 方法分发（switch）、`initialize` 校验与能力声明、会话记账、turn 循环、`model/*`、只读 `tool/invoke`、`index/build`、`editor/changed` 通知处理、索引缓存存取、`shutdown` |
+| `src/context.ts` + `src/index/code-index.ts` | — | 上下文构建与 L1 索引均接受策略追加的敏感路径并过滤 |
 | `src/tools.ts` | 846 | 八个工具的目录（risk 唯一来源）与参数解析、`ToolLayer`、审批循环、写前 `prepareWrite`、`describe()` 一行摘要；`run_terminal` 接回合 abort signal、发送 `terminal/cancel` 并透传 `cancelled` |
 | `src/terminal-output.ts` | 70 | 终端输出的**展示级**截断（头 25% + 尾 75%，按字节且不切多字节字符，标记计入预算）；输出脱敏在截断前由 `terminal-redaction.ts` 完成 |
-| `src/permission.ts` + `permission-broker.ts` | 约 400 | 纯函数式判定（路径逃逸、敏感路径硬拒绝、终端静态扫描、终端逐条必问）+ `request/permission` 往返（超时/非法一律拒绝）；终端输出脱敏策略在 protocol |
+| `src/permission.ts` + `permission-broker.ts` | 约 400 | 纯函数式判定（企业策略工具/模式/终端限制、路径逃逸、敏感路径硬拒绝、终端静态扫描、终端逐条必问、策略文件写保护）+ `request/permission` 往返（超时/非法一律拒绝）；终端输出脱敏策略在 protocol |
 | `src/index/*.ts` | 1966 | L1/L2 代码索引：`tokenize` / `bm25` / `chunker` / `code-index`（索引、刷新、混合检索与缓存队列）/ `cache`（L1 存档校验）/ `embedding`（OpenAI 兼容 `/embeddings` 客户端、错误脱敏、端点指纹）/ `vector-cache`（`index_l2_v1` 向量存档编解码与校验）；均经 `IndexStore` 接壳 storage，无原生模块 |
 | `src/index/cache.ts` | 103 | L1 索引存档 `IndexArchive v1` 严格解析：版本/长度/符号类型/行号/可选注释/路径唯一性校验，损坏或旧版返回 `null` 触发重建 |
 | `src/index/embedding.ts` | 146 | 可选 embedding provider 抽象与 HTTP 实现：OpenAI 兼容 `/embeddings`、可选 Bearer 鉴权、数量/维度/有限值校验、错误信息脱敏 |
@@ -73,7 +75,8 @@ vibecoding/
 | 文件 | 行数 | 干什么 |
 |---|---|---|
 | `src/extension.ts` | — | 激活入口：注册命令（含 `vibecoding.inlineEdit`：输入指令 → Core 改写 → `vscode.diff` 预览 → 明确确认后 `WorkspaceEdit` 应用）、`LanguageModelChatProvider`（`vendor: vibecoding`）、6 个只读 `LanguageModelTool`、文档编辑监听（300ms 防抖发 `editor/changed`） |
-| `src/coreClient.ts` | — | 起子进程、**幂等懒启动 `ensureStarted()`**、握手、请求/响应配对、**实现 `request/editor` 的 `fs/*` / `diagnostics/get` / `terminal/run` / `checkpoint/*` / `open/show`**、`terminal/cancel` 按 `terminalId` 触发 AbortController、`fs/write` 乐观锁、每个 editor op 的敏感路径词法 + realpath/最近父目录检查 |
+| `src/policy.ts` | — | 企业策略定位/读取/严格校验：`VIBECODING_POLICY_FILE` 优先，否则首个工作区 `.vibecoding/policy.json`；1 MiB 上限，缺失/非法 fail closed |
+| `src/coreClient.ts` | — | 起子进程、**读取并校验企业策略文件（启动前 fail closed）**、**幂等懒启动 `ensureStarted()`**、握手、请求/响应配对、**实现 `request/editor` 的 `fs/*` / `diagnostics/get` / `terminal/run` / `checkpoint/*` / `open/show`**、`terminal/cancel` 按 `terminalId` 触发 AbortController、`fs/write` 乐观锁、每个 editor op 的敏感路径词法 + realpath/最近父目录检查 |
 | `src/terminal.ts` | 423 | `terminal/run` 的纯逻辑（不 import vscode）：`buildSpawn`（posix / win32 `cmd /d /s /c`）、环境清洗、`resolveTerminalCwd`（词法+realpath）、有界累积、超时/取消 SIGTERM→2s→SIGKILL、`cancelled` 结果、交互式启发式 |
 | `src/fileOps.ts` | 349 | 列目录 / 检索 / `fs/glob` 的纯逻辑；自写遍历并应用 `.gitignore`、花括号 glob 与内置跳过目录；敏感路径在隐藏/忽略/计数前排除（注入 `readDirectory`/`readFile` 以便纯 node 单测） |
 | `src/gitignore.ts` | 121 | 工作区 `.gitignore` 最小实现：根/嵌套规则、取反、目录规则、锚定、`**`/`*`/`?` |
@@ -99,6 +102,7 @@ vibecoding/
 | `.../RequestExecutor.kt` | 新 | 单线程 daemon worker：把 `terminal/run` 的阻塞等待移出 Core 读帧线程，`shutdownNow()` 中断并拒绝新任务 |
 | `.../ChatPanel.kt` | — | `VibecodingToolWindowFactory` + JCEF 面板 + 输入输出 + 回滚点选择/确认；首次发消息尝试恢复 `PropertiesComponent` 会话 id 并回显历史 |
 | `.../SensitivePaths.kt` | — | 与 TS 策略逐条镜像的 Kotlin 敏感路径判定；导出 checkpoint glob |
+| `.../Policy.kt` | — | 企业策略的 Kotlin 定位/读取/解析/序列化，规则与 VS Code 加载器一致（`PolicyCheck.kt` 5 项检查） |
 | `.../EditorGateway.kt` | — | 文件读写（缓冲区优先、`WriteCommandAction` 进 undo 栈）、未保存缓冲区枚举、回滚写回/删除；`resolve` 按工作区根规范化并拒敏感路径（含 canonical path） |
 | `.../CheckpointStore.kt` | — | 回滚点影子 git 仓库：create/settle/list/restore、未保存缓冲区覆盖、merge 冲突保护、hard、二进制拒绝；敏感 glob exclude 与旧快照路径过滤 |
 | `.../SessionFiles.kt` | — | 会话存档纯文件逻辑：工作区哈希作用域、安全 key、临时文件 + 原子写入 |
@@ -122,6 +126,7 @@ vibecoding/
 | `check-protocol-fixtures.sh` | 用 kotlinc 编译 `Framing.kt` + 校验器，把 fixtures 喂给 Kotlin 侧。**不需要 IDEA**，CI 里也跑 |
 | `package-jetbrains.mjs` | 按平台打 zip：确认 Core 二进制 → `gradle buildPlugin -PcorePlatform=<平台>`。Gradle 取 `$GRADLE_CMD` → PATH → `./gradlew` |
 | `check-kotlin.sh` | 用 IDEA 自带 jars 直接 `kotlinc` 编译 JetBrains 源码（`-Xskip-metadata-version-check`）。**Gradle 跑不动时的快速替代** |
+| `check-policy.sh` | 编译运行 `Policy.kt` + `PolicyCheck.kt`（5 项纯逻辑策略检查） |
 | `check-terminal.sh` | 编译 `Terminal.kt`/`TerminalSafety.kt`/`SensitivePaths.kt`/`RequestExecutor.kt` + `TerminalCheck.kt`/`RequestExecutorCheck.kt` 跑 28 + 4 项断言（不需要 IDEA jar，并入 `pnpm check:jb` / `pnpm check:terminal`） |
 | `check-inline-edit.sh` | 只编译 `InlineEdit.kt` + `InlineEditCheck.kt` 跑 5 项断言（不需要 IDEA jar，并入 `pnpm check:jb` / `pnpm check:inline-edit`） |
 | `check-checkpoints.sh` | 只编译 `SensitivePaths.kt` + `CheckpointStore.kt` + `CheckpointCheck.kt` 跑 15 项真 git 断言（不需要 IDEA jar，并入 `pnpm check:jb`） |

@@ -45,6 +45,8 @@ import {
   type TerminalResult,
   type ToolInvokeResult,
   type ToolName,
+  type Mode,
+  type PolicySummary,
 } from '@vibecoding/protocol'
 import * as vscode from 'vscode'
 
@@ -52,6 +54,7 @@ import { CheckpointStore, type CheckpointHost } from './checkpoints.js'
 import { getDiagnostics, type DiagnosticsHost, type RawDiagnostic } from './diagnostics.js'
 import { globFiles, listDirectory, searchFiles, type FileOpsHost } from './fileOps.js'
 import { resolveTerminalCwd, runTerminal, type TerminalHost } from './terminal.js'
+import { loadPolicyFile } from './policy.js'
 
 export type Platform =
   | 'win32-x64'
@@ -116,6 +119,8 @@ export class CoreClient {
   /** 正在执行的 terminal/run：按 Core 生成的 terminalId 关联取消信号 */
   private readonly activeTerminals = new Map<string, AbortController>()
   private readonly eventListeners = new Set<(evt: Event) => void>()
+  /** 握手返回的生效策略摘要；没有策略时默认三档都可用 */
+  private policySummary: PolicySummary | undefined
 
   constructor(private readonly opts: CoreClientOptions) {}
 
@@ -166,6 +171,18 @@ export class CoreClient {
   async start(workspaceRoots: string[]): Promise<InitializeResult> {
     if (this.child) throw new Error('Core 已在运行')
 
+    const loadedPolicy = loadPolicyFile(workspaceRoots)
+    if (loadedPolicy.error !== undefined) {
+      this.opts.output.appendLine(`[policy] ${loadedPolicy.error}`)
+      this.opts.onStatus('failed', loadedPolicy.error)
+      throw new Error(loadedPolicy.error)
+    }
+    if (loadedPolicy.policy !== undefined) {
+      this.opts.output.appendLine(
+        `[policy] 已加载策略 source=${loadedPolicy.source ?? 'unknown'} tools=${loadedPolicy.policy.allowedTools?.join(',') ?? 'all'}`,
+      )
+    }
+
     this.storageScope = createHash('sha256')
       .update([...workspaceRoots].map((r) => resolve(r)).sort().join('\n'))
       .digest('hex')
@@ -212,9 +229,17 @@ export class CoreClient {
         workspaceRoots,
       },
       capabilities: { diffPreview: true, terminal: true, diagnostics: true, checkpoint: true, storage: true },
+      ...(loadedPolicy.policy === undefined
+        ? {}
+        : {
+            policy: loadedPolicy.policy,
+            policySource: loadedPolicy.source,
+            policyPath: loadedPolicy.path,
+          }),
     }
 
     const result = (await this.request(Methods.initialize, params)) as InitializeResult
+    this.policySummary = result.compatible ? result.policy : undefined
     this.initialized = result.compatible
     this.opts.onStatus(result.compatible ? 'ready' : 'failed', result.message)
 
@@ -308,7 +333,14 @@ export class CoreClient {
     return res.entry
   }
 
-  async createSession(mode: 'plan' | 'act' | 'yolo' = 'act'): Promise<string> {
+  /** 策略限制下用于新建会话的模式：优先 act，被禁则取策略允许的第一档 */
+  defaultSessionMode(): Mode {
+    const allowed = this.policySummary?.allowedModes
+    if (allowed === undefined || allowed.length === 0) return 'act'
+    return allowed.includes('act') ? 'act' : allowed[0]!
+  }
+
+  async createSession(mode: 'plan' | 'act' | 'yolo' = this.defaultSessionMode()): Promise<string> {
     const res = (await this.request(Methods.sessionCreate, { mode })) as { sessionId: string }
     return res.sessionId
   }

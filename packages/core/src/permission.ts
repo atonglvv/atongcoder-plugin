@@ -11,9 +11,12 @@
 //   ③ 拒绝要给出可展示的理由，不能只是 false
 
 import {
+  effectivePolicyModes,
   mustAlwaysAsk,
+  policyAllowsTool,
   sensitivePathReason,
   terminalCommandSensitiveReason,
+  type Policy,
   type Risk,
   type ToolName,
 } from '@vibecoding/protocol'
@@ -37,6 +40,12 @@ export interface PermissionOptions {
   /** 工作区根（可多个：多根工作区）。相对路径以第一个根为基准 */
   workspaceRoots: string[]
   mode: PermissionMode
+  /** 企业管理策略（由壳读取、Core 裁决）；未提供时保持原有规则 */
+  policy?: Policy
+  /** 策略来源说明（仅展示） */
+  policySource?: string
+  /** 策略文件实际路径，用于保护该文件不被 Agent 改写 */
+  policyPath?: string
 }
 
 /** 命中即拒绝：写入这些位置没有正当理由，且一次误写就可能毁掉仓库 */
@@ -140,7 +149,14 @@ export class PermissionEngine {
   constructor(options: PermissionOptions) {
     this.roots = options.workspaceRoots.map(normalizePath)
     this.mode = options.mode
+    this.policy = options.policy
+    this.policySource = options.policySource
+    this.policyPath = options.policyPath
   }
+
+  private readonly policy: Policy | undefined
+  private readonly policySource: string | undefined
+  private readonly policyPath: string | undefined
 
   setMode(mode: PermissionMode): void {
     this.mode = mode
@@ -171,6 +187,20 @@ export class PermissionEngine {
     return resolveWorkspacePath(rawPath, this.roots)
   }
 
+  /** 策略文件本身（工作区默认位置或显式来源）是受保护配置，不允许 Agent 写入 */
+  private isPolicyFile(rawPath: string): boolean {
+    const normalized = normalizePath(rawPath)
+    if (normalized === '.vibecoding/policy.json' || normalized.endsWith('/.vibecoding/policy.json')) {
+      return true
+    }
+    if (this.policyPath === undefined) return false
+    const resolved = resolveWorkspacePath(rawPath, this.roots)
+    return (
+      resolved.ok &&
+      normalizePath(resolved.path) === normalizePath(this.policyPath)
+    )
+  }
+
   evaluate(input: PermissionInput): Verdict {
     const { tool, risk, args } = input
 
@@ -179,6 +209,22 @@ export class PermissionEngine {
     if (this.turnId !== input.turnId) {
       this.turnId = input.turnId
       this.turnApprovals.clear()
+    }
+
+    // ⓪ 企业策略：工具与执行模式必须被允许。策略只能收紧，不能放宽下面的硬规则。
+    if (!policyAllowsTool(this.policy, tool)) {
+      return {
+        action: 'deny',
+        ruleHits: ['policy:tool'],
+        reason: `企业策略禁止使用工具：${tool}`,
+      }
+    }
+    if (!effectivePolicyModes(this.policy).includes(this.mode)) {
+      return {
+        action: 'deny',
+        ruleHits: ['policy:mode'],
+        reason: `企业策略禁止当前执行模式：${this.mode}`,
+      }
     }
 
     // ① 路径逃逸：任何带 path 的工具都先过这一关
@@ -201,7 +247,7 @@ export class PermissionEngine {
     const sensitiveHits: string[] = []
     const checkSensitive = (value: unknown): void => {
       if (typeof value !== 'string' || value.trim() === '') return
-      const reason = sensitivePathReason(value)
+      const reason = sensitivePathReason(value, this.policy?.sensitivePaths)
       if (reason !== undefined) sensitiveHits.push(`sensitive:${reason}`)
     }
     checkSensitive(args.path)
@@ -252,7 +298,10 @@ export class PermissionEngine {
       if (hits.length > 0) {
         return { action: 'deny', ruleHits: hits, reason: `命令命中黑名单：${hits.join(', ')}` }
       }
-      const sensitiveReason = terminalCommandSensitiveReason(args.command)
+      const sensitiveReason = terminalCommandSensitiveReason(
+        args.command,
+        this.policy?.sensitivePaths,
+      )
       if (sensitiveReason !== undefined) {
         return {
           action: 'deny',
@@ -269,6 +318,15 @@ export class PermissionEngine {
       const hits = DENY_WRITE_PATTERNS.filter(([, re]) => re.test(target)).map(([n]) => `write:${n}`)
       if (hits.length > 0) {
         return { action: 'deny', ruleHits: hits, reason: `不允许写入：${hits.join(', ')}` }
+      }
+    }
+
+    // ③' 策略文件不可由 Agent 改写：工作区策略若被 Agent 改掉，下一轮就能自我提权。
+    if (risk === 'write' && typeof args.path === 'string' && this.isPolicyFile(args.path)) {
+      return {
+        action: 'deny',
+        ruleHits: ['policy:file-write'],
+        reason: '企业策略文件不允许由 Agent 改写',
       }
     }
 

@@ -428,6 +428,135 @@ describe('Core 端到端', () => {
     expect(caps['inlineEdit']).toBe(true)
   })
 
+  it('企业策略握手回显摘要，并禁止未授权执行模式', async () => {
+    const c = makeClient()
+    const res = await c.request(Methods.initialize, {
+      ...INIT_PARAMS,
+      policy: {
+        version: 1,
+        allowedModes: ['plan'],
+        allowedTools: ['read_file', 'run_terminal'],
+        allowTerminal: false,
+        sensitivePaths: ['private-zone'],
+      },
+      policySource: 'workspace:.vibecoding/policy.json',
+    })
+    const result = res['result'] as Json
+    expect(result['compatible']).toBe(true)
+    expect(result['policy']).toEqual({
+      source: 'workspace:.vibecoding/policy.json',
+      allowedModes: ['plan'],
+      allowedTools: ['read_file'],
+      allowTerminal: false,
+      sensitivePaths: ['private-zone'],
+    })
+
+    const denied = await c.request(Methods.sessionCreate, { mode: 'act' })
+    expect((denied['error'] as Json)['code']).toBe(RpcErrorCodes.invalidParams)
+    expect(String((denied['error'] as Json)['message'])).toContain('企业策略禁止执行模式')
+
+    const allowed = await c.request(Methods.sessionCreate, { mode: 'plan' })
+    expect((allowed['error'] as unknown)).toBeUndefined()
+  })
+
+  it('企业策略文件的实际路径不允许被 Agent 写入', async () => {
+    const model = await startScriptedModel([
+      toolCallDeltas(
+        'call_policy_write',
+        'write_file',
+        JSON.stringify({ path: 'config/enterprise-policy.json', content: '{"version":1}' }),
+      ),
+      [{ content: '无法改写策略' }],
+    ])
+    try {
+      const c = makeClient()
+      await c.request(Methods.initialize, {
+        ...INIT_PARAMS,
+        policy: { version: 1 },
+        policySource: 'env:VIBECODING_POLICY_FILE',
+        policyPath: `${WORKSPACE_ROOT}/config/enterprise-policy.json`,
+      })
+      await c.request(Methods.providerConfigure, {
+        provider: 'openai-compatible',
+        baseUrl: model.url,
+        apiKey: 'sk-e2e-test',
+        model: 'mock-coder',
+      })
+      const created = await c.request(Methods.sessionCreate, { mode: 'act' })
+      const sessionId = (created['result'] as Json)['sessionId'] as string
+      await c.request(Methods.sessionPrompt, { sessionId, text: '改一下策略文件' })
+      await c.expectMessage(
+        (m) => m['params'] != null && (m['params'] as Json)['type'] === 'turnEnd',
+        'turnEnd',
+      )
+      const editorOps = (c as unknown as { inbox: Json[] }).inbox
+        .filter((m) => m['method'] === Methods.requestEditor)
+        .map((m) => String((m['params'] as Json)['op']))
+      expect(editorOps).not.toContain('fs/write')
+      expect(editorOps).not.toContain('fs/stat')
+      const toolMsg = (JSON.parse(model.requests.at(-1)!.body) as {
+        messages: Array<Record<string, unknown>>
+      }).messages.find((m) => m['role'] === 'tool')
+      expect(String(toolMsg?.['content'])).toContain('企业策略文件不允许由 Agent 改写')
+      const denied = c.events().find((e) => e['type'] === 'toolCall' && e['status'] === 'denied')
+      expect(denied?.['tool']).toBe('write_file')
+    } finally {
+      await model.close()
+    }
+  })
+
+  it('企业策略敏感路径在 tool/invoke 中直接拒绝', async () => {
+    const c = makeClient()
+    await c.request(Methods.initialize, {
+      ...INIT_PARAMS,
+      policy: { version: 1, sensitivePaths: ['private-zone'] },
+      policySource: 'workspace:.vibecoding/policy.json',
+    })
+    const res = await c.request(Methods.toolInvoke, {
+      name: 'read_file',
+      args: { path: 'src/private-zone/report.txt' },
+    })
+    const result = res['result'] as Json
+    expect(result['status']).toBe('denied')
+    expect(String(result['text'])).toContain('策略敏感路径')
+  })
+
+  it('企业策略过滤发给模型的工具定义，allowTerminal=false 移除终端工具', async () => {
+    const model = await startMockModel({ chunks: ['好的'], finishReason: 'stop' })
+    try {
+      const c = makeClient()
+      await c.request(Methods.initialize, {
+        ...INIT_PARAMS,
+        policy: {
+          version: 1,
+          allowedModes: ['act'],
+          allowedTools: ['read_file', 'run_terminal'],
+          allowTerminal: false,
+        },
+        policySource: 'env:VIBECODING_POLICY_FILE',
+      })
+      await c.request(Methods.providerConfigure, {
+        provider: 'openai-compatible',
+        baseUrl: model.url,
+        apiKey: 'sk-e2e-test',
+        model: 'mock-coder',
+      })
+      const created = await c.request(Methods.sessionCreate, { mode: 'act' })
+      const sessionId = (created['result'] as Json)['sessionId'] as string
+      await c.request(Methods.sessionPrompt, { sessionId, text: '你好' })
+      await c.expectMessage(
+        (m) => m['params'] != null && (m['params'] as Json)['type'] === 'turnEnd',
+        'turnEnd',
+      )
+      const body = JSON.parse(model.requests.at(-1)!.body) as {
+        tools?: Array<{ function?: { name?: string } }>
+      }
+      expect(body.tools?.map((t) => t.function?.name)).toEqual(['read_file'])
+    } finally {
+      await model.close()
+    }
+  })
+
   it('握手后 Core 主动推通知（证明 Core → 壳 通道可用）', async () => {
     const c = makeClient()
     await c.request(Methods.initialize, INIT_PARAMS)

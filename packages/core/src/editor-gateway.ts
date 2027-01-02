@@ -21,6 +21,7 @@ import {
   type FsStatResult,
   type DiagnosticsResult,
   type FsWriteResult,
+  type Policy,
   type StorageReadResult,
   type StorageWriteResult,
   type TerminalResult,
@@ -29,11 +30,15 @@ import {
 import { RpcError, type Peer } from './rpc.js'
 
 export class EditorGateway {
-  constructor(private readonly peer: Peer) {}
+  constructor(
+    private readonly peer: Peer,
+    /** 当前握手生效的策略；动态读取，initialize 之前为空 */
+    private readonly policy: () => Policy | undefined = () => undefined,
+  ) {}
 
-  /** Core 侧最后一道敏感路径闸门：任何 fs 请求发出前都先拒绝敏感路径。 */
+  /** Core 侧最后一道敏感路径闸门：任何 fs 请求发出前都先拒绝敏感路径（含策略追加路径）。 */
   private assertNotSensitive(path: string): void {
-    const reason = sensitivePathReason(path)
+    const reason = sensitivePathReason(path, this.policy()?.sensitivePaths)
     if (reason !== undefined) {
       throw new Error(`敏感路径禁止访问：${path}（${reason}）`)
     }
@@ -70,7 +75,9 @@ export class EditorGateway {
     // 壳若漏了过滤，Core 也不把敏感条目交给模型
     return {
       ...res,
-      entries: res.entries.filter((entry) => sensitivePathReason(entry.path) === undefined),
+      entries: res.entries.filter(
+        (entry) => sensitivePathReason(entry.path, this.policy()?.sensitivePaths) === undefined,
+      ),
     }
   }
 
@@ -133,7 +140,12 @@ export class EditorGateway {
   async fsGlob(pattern: string, limit: number): Promise<FsGlobResult> {
     const res = (await this.invoke({ op: 'fs/glob', pattern, limit })) as FsGlobResult
     // 过滤后再交给索引/上下文：被截断的事实原样保留，不把敏感文件算进结果
-    return { ...res, files: res.files.filter((file) => sensitivePathReason(file) === undefined) }
+    return {
+      ...res,
+      files: res.files.filter(
+        (file) => sensitivePathReason(file, this.policy()?.sensitivePaths) === undefined,
+      ),
+    }
   }
 
   async fsSearch(input: {
@@ -151,7 +163,12 @@ export class EditorGateway {
       ...(input.glob === undefined ? {} : { glob: input.glob }),
       maxResults: input.maxResults,
     })) as FsSearchResult
-    return { ...res, matches: res.matches.filter((m) => sensitivePathReason(m.path) === undefined) }
+    return {
+      ...res,
+      matches: res.matches.filter(
+        (m) => sensitivePathReason(m.path, this.policy()?.sensitivePaths) === undefined,
+      ),
+    }
   }
 
   async terminalRun(input: {

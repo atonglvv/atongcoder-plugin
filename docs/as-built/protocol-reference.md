@@ -77,7 +77,18 @@ InitializeParams {
     workspaceRoots: string[]        // 至少 1 个
   }
   capabilities: { diffPreview, terminal, diagnostics, psiAwareEdit?, checkpoint?, storage? }
+  policy?: Policy                    // 壳读取/校验后的企业策略，Core 不读文件
+  policySource?: string              // 来源展示：workspace:.vibecoding/policy.json / env:VIBECODING_POLICY_FILE
+  policyPath?: string                // 策略文件实际路径，仅用于禁止 Agent 改写该文件
 }
+
+Policy {
+  version: 1                         // 必须显式写 1
+  allowedModes?: ('plan'|'act'|'yolo')[]        // 至少 1 项
+  allowedTools?: ToolName[]                    // 至少 1 项
+  allowTerminal?: boolean                      // false 时总是不允许 run_terminal
+  sensitivePaths?: string[]                    // 最多 200 项，每项 trim 后 1..512 字符
+}                                     // 严格 schema：未知字段拒绝
 ```
 
 响应：
@@ -88,6 +99,7 @@ InitializeResult {
   capabilities: { streaming, checkpoint, mcpServer, semanticIndex?, codeIndex?, inlineEdit? }
   compatible: boolean
   message?: string   // compatible=false 时必须给出人话原因，UI 原样展示
+  policy?: { source, allowedModes, allowedTools, allowTerminal, sensitivePaths }  // 生效策略摘要
 }
 ```
 

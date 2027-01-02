@@ -51,9 +51,31 @@ class CoreConnection(
     @Volatile
     private var workspaceRoots: List<String> = emptyList()
 
+    /** 握手返回的策略允许模式；未配置策略时保持三档可用 */
+    @Volatile
+    private var allowedModes: List<String> = listOf("plan", "act", "yolo")
+
+    /** 按策略选择新建会话的默认模式：优先 act，被禁则取允许的第一档 */
+    fun defaultSessionMode(): String =
+        if (allowedModes.contains("act")) "act" else allowedModes.firstOrNull() ?: "act"
+
     /** 启动 Core 并完成握手。返回 null 表示成功，否则返回给用户看的错误文案。 */
     fun start(workspaceRoots: List<String>, platform: String): String? {
         this.workspaceRoots = workspaceRoots
+        val policyRead = try {
+            PolicyFile.read(PolicyFile.locate(workspaceRoots))
+        } catch (e: PolicyException) {
+            return e.message
+        }
+        val policySpec = try {
+            if (policyRead == null) null else {
+                val raw = mapper.readValue(policyRead.text, Map::class.java)
+                PolicyParser.parse(raw)
+            }
+        } catch (e: Exception) {
+            return "策略文件不合法 ${policyRead?.source ?: ""}：${e.message}"
+        }
+        if (policyRead != null) onLog("已加载策略 source=${policyRead.source}")
         val binary = resolveBinary(platform)
             ?: return buildString {
                 append("找不到 Core 可执行文件。已查找：\n")
@@ -104,10 +126,22 @@ class CoreConnection(
                 put("storage", true)
             }
         }
+        if (policySpec != null && policyRead != null) {
+            params.set<ObjectNode>("policy", mapper.valueToTree(PolicyParser.toMap(policySpec)))
+            params.put("policySource", policyRead.source)
+            params.put("policyPath", policyRead.path)
+        }
 
         return try {
             val result = request("initialize", params)
             coreVersion = result.path("coreVersion").asText("unknown")
+            val summary = result.path("policy")
+            if (summary.isObject) {
+                val modes = summary.path("allowedModes")
+                if (modes.isArray && modes.size() > 0) {
+                    allowedModes = modes.map { it.asText() }
+                }
+            }
             if (!result.path("compatible").asBoolean(false)) {
                 result.path("message").asText("协议不兼容（Core 未给出原因）")
             } else {

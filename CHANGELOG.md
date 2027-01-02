@@ -7,6 +7,16 @@
 
 ## [Unreleased]
 
+### 新增（企业集中策略文件）
+
+- 协议：新增严格 schema 的 `Policy`（`version:1`、`allowedModes`、`allowedTools`、`allowTerminal`、`sensitivePaths`）与 `PolicySummary`；`initialize` 增加 `policy` / `policySource` / `policyPath`，结果回显生效摘要；新增 `effectivePolicyModes` / `effectivePolicyTools` / `policyAllowsTool` / `summarizePolicy`；`sensitivePathReason` 与终端命令静态扫描支持策略追加路径；protocol 141 项测试（新增 policy 5 项）
+- Core：`PermissionEngine` 先拒绝策略禁用工具/模式，`allowTerminal=false` 禁用 `run_terminal`，策略敏感路径与内置规则叠加且 yolo/审批不能豁免，拒绝 Agent 写入 `.vibecoding/policy.json` 或实际策略文件路径；`session/create`、`session/load`（含恢复）拒绝未授权模式；工具定义按策略过滤；编辑器网关结果、上下文构建、L1 索引和终端命令扫描全部带上策略敏感路径；Core 275 项测试（e2e 48，新增策略 e2e 4 项）
+- VS Code：新增 `policy.ts` 加载器（`VIBECODING_POLICY_FILE` 优先、否则 `<首个工作区>/.vibecoding/policy.json`，显式缺失/非法/超 1MiB 与默认非法均 fail closed），握手前传策略与文件路径，默认会话模式按允许模式选择；新增 6 项加载器测试，扩展测试 89 项
+- JetBrains：新增 `Policy.kt`（与 TS 同规则定位/读取/解析/序列化）与 `PolicyCheck.kt` 5 项纯逻辑检查，`CoreConnection` 握手前加载策略并传 `policyPath`，默认会话模式按允许模式选择；`check:jb` 纳入策略检查
+- 文档同步：README、CHANGELOG、工具与权限、协议参考、测试策略、架构、仓库地图、路线图
+- **验证边界**：策略只约束经 Core 的会话工具循环与 `tool/invoke`；VS Code 原生 Chat 自己执行的写入/终端与独立 MCP server 不读取该策略文件；启动/握手时加载，未实现热更新；真 IDE 手工验证未做
+- 全量本地验证：`pnpm verify` 通过（protocol 141 / Core 275 / MCP 10 / VS Code 89 + 冒烟）；`pnpm check:jb` 通过（含策略 5 项）；`pnpm golden:replay` 30/30
+
 ### 新增（终端取消联动）
 
 - 协议：`terminal/run` 增加可选 `terminalId`（Core 总是发送，兼容旧壳），新增 `terminal/cancel` 通知与 `TerminalResult.cancelled`（默认 `false`）；protocol 新增 4 项契约单测

@@ -89,6 +89,17 @@ function pathSegments(input: string): string[] {
     .map((segment) => segment.toLowerCase())
 }
 
+function extraSequences(extraPaths: readonly string[] | undefined): string[][] {
+  if (extraPaths === undefined) return []
+  const sequences: string[][] = []
+  for (const raw of extraPaths) {
+    const sequence = pathSegments(raw)
+    // 空规则不匹配任何路径；loader 已拒绝空字符串，这里再守一层
+    if (sequence.length > 0) sequences.push(sequence)
+  }
+  return sequences
+}
+
 function containsSequence(segments: readonly string[], sequence: readonly string[]): boolean {
   if (sequence.length === 0 || segments.length < sequence.length) return false
   for (let i = 0; i <= segments.length - sequence.length; i++) {
@@ -108,10 +119,18 @@ function containsSequence(segments: readonly string[], sequence: readonly string
  * 判断路径是否命中敏感策略；命中时返回可展示的原因，否则返回 undefined。
  * 接受相对路径、绝对路径与带 `..` 的路径；不访问文件系统。
  */
-export function sensitivePathReason(input: string): string | undefined {
+export function sensitivePathReason(
+  input: string,
+  extraPaths?: readonly string[],
+): string | undefined {
   const segments = pathSegments(input)
   if (segments.length === 0) return undefined
   const base = segments[segments.length - 1] ?? ''
+
+  // 企业管理策略追加的路径与内置规则同等对待：命中即拒绝，yolo/审批都不能豁免。
+  for (const sequence of extraSequences(extraPaths)) {
+    if (containsSequence(segments, sequence)) return `策略敏感路径 ${sequence.join('/')}`
+  }
 
   for (const sequence of SENSITIVE_DIRECTORY_SEGMENTS) {
     if (containsSequence(segments, sequence)) {
@@ -132,6 +151,6 @@ export function sensitivePathReason(input: string): string | undefined {
 }
 
 /** 便捷判定：命中敏感路径策略。 */
-export function isSensitivePath(input: string): boolean {
-  return sensitivePathReason(input) !== undefined
+export function isSensitivePath(input: string, extraPaths?: readonly string[]): boolean {
+  return sensitivePathReason(input, extraPaths) !== undefined
 }

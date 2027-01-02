@@ -196,3 +196,29 @@ describe('buildContext', () => {
     expect(res.stats.items).toEqual([])
   })
 })
+
+describe('buildContext：策略敏感路径', () => {
+  it('选区/当前文件/@文件/@文件夹展开都排除策略追加的敏感目录', async () => {
+    const res = await buildContext({
+      text: '看 @private-zone/a.ts 和 @src/',
+      items: [
+        { kind: 'file', path: 'private-zone/current.ts', text: 'SECRET_CURRENT', eol: '\n', version: 'v1', dirty: false },
+        selection('src/private-zone/selection.ts', 'SECRET_SELECTION'),
+      ],
+      gateway: gateway(
+        {
+          'private-zone/a.ts': 'SECRET_AT_FILE',
+          'src/lib/ok.ts': 'export const ok = 1',
+          'src/private-zone/hidden.ts': 'SECRET_FOLDER',
+        },
+        { 'src/**/*': ['src/lib/ok.ts', 'src/private-zone/hidden.ts'] },
+      ),
+      budgetChars: 20_000,
+      sensitivePaths: ['private-zone'],
+    })
+    expect(res.message).not.toContain('SECRET_')
+    expect(res.message).toContain('export const ok = 1')
+    expect(res.items.some((item) => 'path' in item && String(item.path).includes('private-zone'))).toBe(false)
+    expect(res.stats.skipped.filter((s) => s.reason.includes('敏感路径')).length).toBeGreaterThanOrEqual(3)
+  })
+})

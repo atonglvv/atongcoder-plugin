@@ -98,6 +98,8 @@ export interface IndexOptions {
   onProgress?: (p: IndexProgress) => void
   /** 缓存读写失败只报告、不影响索引与对话 */
   onPersistError?: (err: unknown) => void
+  /** 企业策略追加的敏感路径（动态读取；initialize 前为空） */
+  extraSensitivePaths?: () => readonly string[] | undefined
 }
 
 export interface SymbolHit {
@@ -148,7 +150,7 @@ export class CodeIndex {
   private readonly entries = new Map<string, SymbolHit & { text: string }>()
   private readonly files = new Map<string, FileRecord>()
   private readonly opts: Required<
-    Omit<IndexOptions, 'onProgress' | 'store' | 'onPersistError' | 'embedding' | 'vectorStore'>
+    Omit<IndexOptions, 'onProgress' | 'store' | 'onPersistError' | 'embedding' | 'vectorStore' | 'extraSensitivePaths'>
   > &
     Pick<IndexOptions, 'onProgress' | 'store' | 'onPersistError'>
   private stats: IndexStats = {
@@ -169,6 +171,7 @@ export class CodeIndex {
 
   // ── L2：向量（与 L1 独立，失败不影响 L1）──────────────────
   private embedding: EmbeddingProvider | undefined
+  private readonly extraSensitivePaths: (() => readonly string[] | undefined) | undefined
   private readonly vectorStore: IndexStore | undefined
   private semanticConfigured = false
   private semanticConfigError: string | undefined
@@ -183,6 +186,10 @@ export class CodeIndex {
   private vectorSyncPromise: Promise<void> | undefined
   private embeddingGeneration = 0
 
+  private sensitivePathReason(path: string): string | undefined {
+    return sensitivePathReason(path, this.extraSensitivePaths?.())
+  }
+
   constructor(private readonly source: IndexSource, options: IndexOptions = {}) {
     this.opts = {
       maxFiles: options.maxFiles ?? DEFAULT_MAX_FILES,
@@ -196,6 +203,7 @@ export class CodeIndex {
       ...(options.onProgress === undefined ? {} : { onProgress: options.onProgress }),
       ...(options.onPersistError === undefined ? {} : { onPersistError: options.onPersistError }),
     }
+    this.extraSensitivePaths = options.extraSensitivePaths
     this.vectorStore = options.vectorStore
     this.embedding = options.embedding
     if (this.embedding !== undefined) {
@@ -382,13 +390,13 @@ export class CodeIndex {
     const res = await this.source.glob(INDEX_GLOB, this.opts.globLimit)
     // 壳漏过滤也不能让敏感文件进入索引；被排除的不计入文件数
     const discovered = new Set(
-      res.files.map(normalizePath).filter((p) => sensitivePathReason(p) === undefined),
+      res.files.map(normalizePath).filter((p) => this.sensitivePathReason(p) === undefined),
     )
     return { all: [...discovered].sort(), truncatedGlob: res.truncated }
   }
 
   private async indexFile(path: string): Promise<void> {
-    if (sensitivePathReason(path) !== undefined) return
+    if (this.sensitivePathReason(path) !== undefined) return
     let read: { text: string; version: string; truncated?: boolean }
     try {
       read = await this.source.read(path)
@@ -403,7 +411,7 @@ export class CodeIndex {
     path: string,
     read: { text: string; version: string; truncated?: boolean },
   ): void {
-    if (sensitivePathReason(path) !== undefined) return
+    if (this.sensitivePathReason(path) !== undefined) return
     let chunks = outline(path, read.text)
 
     // 没有识别到声明的文件：退化成整文件块（文件名/路径本身也是检索线索）
@@ -431,7 +439,7 @@ export class CodeIndex {
 
   private installFile(path: string, record: FileRecord): void {
     // 旧存档或漏过滤的壳可能带来敏感路径：这里统一拒绝安装（只更新内存，不读取文件）
-    if (sensitivePathReason(path) !== undefined) return
+    if (this.sensitivePathReason(path) !== undefined) return
     // 只替换 L1；旧向量留给 L2 同步时按文件版本复用/淘汰，避免 force 重建就重算全部 embedding
     this.dropFile(path, false)
     this.files.set(path, record)
@@ -490,7 +498,7 @@ export class CodeIndex {
     force: boolean,
   ): Promise<{ updated: boolean; changed: boolean }> {
     const before = this.files.get(path)
-    if (sensitivePathReason(path) !== undefined) {
+    if (this.sensitivePathReason(path) !== undefined) {
       // 旧索引可能残留敏感文件：文件编辑事件到来时顺手清理，不读正文
       if (before !== undefined) {
         this.dropFile(path)
@@ -528,7 +536,7 @@ export class CodeIndex {
     let changed = false
     // 旧版本索引可能包含敏感路径；即使目录枚举被截断也必须先清掉
     for (const p of [...this.files.keys()]) {
-      if (sensitivePathReason(p) !== undefined) {
+      if (this.sensitivePathReason(p) !== undefined) {
         this.dropFile(p)
         changed = true
       }
@@ -867,7 +875,7 @@ export class CodeIndex {
     if (archive === null) return false
     this.reset()
     for (const f of archive.files) {
-      if (sensitivePathReason(f.path) !== undefined) continue
+      if (this.sensitivePathReason(f.path) !== undefined) continue
       this.installFile(f.path, {
         version: f.version,
         symbols: f.symbols,
@@ -1168,7 +1176,7 @@ export class CodeIndex {
   /** 单文件符号大纲：已索引就直接给；没索引过则现读一次（不打扰构建流程） */
   async outlineOf(path: string): Promise<{ path: string; symbols: SymbolChunk[]; indexed: boolean }> {
     const p = normalizePath(path)
-    const reason = sensitivePathReason(p)
+    const reason = this.sensitivePathReason(p)
     if (reason !== undefined) throw new Error(`敏感路径禁止访问：${p}（${reason}）`)
     const record = this.files.get(p)
     if (record !== undefined) return { path: p, symbols: record.symbols, indexed: true }

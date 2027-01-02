@@ -178,10 +178,13 @@ function hasKeyGlob(word: string): boolean {
   return /^id_[*?\[]/i.test(base)
 }
 
-function tokenSensitiveReason(token: string): string | undefined {
+function tokenSensitiveReason(
+  token: string,
+  extraPaths?: readonly string[],
+): string | undefined {
   const trimmed = token.replace(/[.,:;!?]+$/, '')
   if (trimmed === '') return undefined
-  const direct = sensitivePathReason(trimmed)
+  const direct = sensitivePathReason(trimmed, extraPaths)
   if (direct !== undefined) return direct
   if (hasHiddenGlob(trimmed)) return '敏感路径隐藏文件模式'
   if (hasKeyGlob(trimmed)) return '敏感文件模式 id_*'
@@ -196,29 +199,35 @@ function tokenSensitiveReason(token: string): string | undefined {
  * **不支持也不声称支持**：变量拼接（`f=.e; cat ${f}nv`）、base64/编码、别名、shell 函数、
  * 外部程序间接读取；要真正隔离必须使用操作系统级沙箱。
  */
-export function terminalCommandSensitiveReason(command: string): string | undefined {
+export function terminalCommandSensitiveReason(
+  command: string,
+  extraPaths?: readonly string[],
+): string | undefined {
   for (const word of shellWords(command)) {
     for (const variant of expandBraces(word)) {
-      const reason = tokenSensitiveReason(variant)
+      const reason = tokenSensitiveReason(variant, extraPaths)
       if (reason !== undefined) return reason
       // `--file=.env` / `FOO=.env`：检查赋值等号右侧，避免只看整词漏掉
       let eq = variant.indexOf('=')
       while (eq >= 0) {
         const value = variant.slice(eq + 1)
-        const valueReason = tokenSensitiveReason(value)
+        const valueReason = tokenSensitiveReason(value, extraPaths)
         if (valueReason !== undefined) return valueReason
         eq = variant.indexOf('=', eq + 1)
       }
     }
   }
   for (const token of looseTokens(command)) {
-    const reason = tokenSensitiveReason(token)
+    const reason = tokenSensitiveReason(token, extraPaths)
     if (reason !== undefined) return reason
   }
   return undefined
 }
 
 /** 便捷判定：终端命令是否直接引用敏感路径。 */
-export function isTerminalCommandSensitive(command: string): boolean {
-  return terminalCommandSensitiveReason(command) !== undefined
+export function isTerminalCommandSensitive(
+  command: string,
+  extraPaths?: readonly string[],
+): boolean {
+  return terminalCommandSensitiveReason(command, extraPaths) !== undefined
 }

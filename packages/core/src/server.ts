@@ -28,6 +28,9 @@ import {
   SessionLoadParams,
   ToolInvokeParams,
   SUPPORTED_PROTOCOL_VERSIONS,
+  effectivePolicyModes,
+  effectivePolicyTools,
+  summarizePolicy,
   PROTOCOL_VERSION,
   type CheckpointInfo,
   type CheckpointRestoreResult,
@@ -35,6 +38,7 @@ import {
   type Event,
   type InlineEditResult,
   type ModelCompleteResult,
+  type Policy,
   type ProviderConfigureResult,
   type SessionLoadResult,
   type ProviderProbeResult,
@@ -91,6 +95,10 @@ interface InitState {
   clientName: 'vscode' | 'jetbrains'
   platform: string
   workspaceRoots: string[]
+  /** 企业管理策略（若壳传入了策略文件） */
+  policy?: Policy
+  policySource?: string
+  policyPath?: string
   capabilities: {
     diffPreview: boolean
     terminal: boolean
@@ -120,7 +128,7 @@ export class AgentServer {
   private readonly index: CodeIndex
 
   constructor(private readonly peer: Peer) {
-    this.editor = new EditorGateway(peer)
+    this.editor = new EditorGateway(peer, () => this.init?.policy)
     this.index = new CodeIndex(
       {
         glob: async (pattern, limit) => await this.editor.fsGlob(pattern, limit),
@@ -157,6 +165,7 @@ export class AgentServer {
         onPersistError: (err) => {
           process.stderr.write(`[core] 索引缓存读写失败（不影响检索）: ${(err as Error).message}\n`)
         },
+        extraSensitivePaths: () => this.init?.policy?.sensitivePaths,
         onProgress: (p) => {
           // 索引进度必须能被看见：建索引可能几秒到几十秒，
           // 不报进度的话用户只会觉得"卡住了"
@@ -266,6 +275,9 @@ export class AgentServer {
       new PermissionEngine({
         workspaceRoots: this.init?.workspaceRoots ?? [],
         mode: 'act',
+        policy: this.init?.policy,
+        policySource: this.init?.policySource,
+        policyPath: this.init?.policyPath,
       }),
       undefined,
       this.index,
@@ -563,10 +575,18 @@ export class AgentServer {
       p.protocolVersion,
     )
 
+    const policySource = p.policy === undefined ? undefined : (p.policySource ?? 'initialize')
     this.init = {
       clientName: p.client.name,
       platform: p.client.platform,
       workspaceRoots: p.client.workspaceRoots,
+      ...(p.policy === undefined
+        ? {}
+        : {
+            policy: p.policy,
+            policySource,
+            ...(p.policyPath === undefined ? {} : { policyPath: p.policyPath }),
+          }),
       capabilities: {
         diffPreview: p.capabilities.diffPreview,
         terminal: p.capabilities.terminal,
@@ -589,6 +609,12 @@ export class AgentServer {
       }
     }
 
+    if (p.policy !== undefined && policySource !== undefined) {
+      process.stderr.write(
+        `[core] 企业策略已生效 source=${policySource} tools=${effectivePolicyTools(p.policy).join(',')} modes=${effectivePolicyModes(p.policy).join(',')}\n`,
+      )
+    }
+
     // 握手成功后推一条通知，证明 Core → 壳 的通知通道已通（M0 验收项之一）
     this.emit({
       type: 'indexStatus',
@@ -603,6 +629,9 @@ export class AgentServer {
       coreVersion: CORE_VERSION,
       capabilities: this.coreCaps(),
       compatible: true,
+      ...(p.policy === undefined || policySource === undefined
+        ? {}
+        : { policy: summarizePolicy(p.policy, policySource) }),
     }
   }
 
@@ -629,6 +658,18 @@ export class AgentServer {
     return this.init
   }
 
+  private assertPolicyMode(mode: 'plan' | 'act' | 'yolo'): void {
+    const policy = this.requireInit().policy
+    if (policy === undefined) return
+    const allowed = effectivePolicyModes(policy)
+    if (!allowed.includes(mode)) {
+      throw new RpcError(
+        RpcErrorCodes.invalidParams,
+        `企业策略禁止执行模式 ${mode}（允许：${allowed.join(', ')}）`,
+      )
+    }
+  }
+
   private async sessionCreate(rawParams: unknown): Promise<SessionCreateResult> {
     this.requireInit()
     const parsed = SessionCreateParams.safeParse(rawParams ?? {})
@@ -637,6 +678,7 @@ export class AgentServer {
         issues: parsed.error.issues,
       })
     }
+    this.assertPolicyMode(parsed.data.mode)
     const id = `sess_${++this.sessionSeq}`
     const planned =
       parsed.data.model === undefined && parsed.data.mode === 'plan'
@@ -678,7 +720,10 @@ export class AgentServer {
     const seq = Number(id.slice('sess_'.length))
     if (Number.isInteger(seq) && seq > this.sessionSeq) this.sessionSeq = seq
     const live = this.sessions.get(id)
-    if (live) return sessionToLoadResult(live)
+    if (live) {
+      this.assertPolicyMode(live.mode)
+      return sessionToLoadResult(live)
+    }
     if (this.requireInit().capabilities.storage !== true) {
       throw new RpcError(RpcErrorCodes.unsupportedOp, '当前 IDE 壳未声明 storage 能力，无法读取会话存档')
     }
@@ -703,6 +748,7 @@ export class AgentServer {
       throw new RpcError(RpcErrorCodes.invalidParams, `会话存档损坏或版本不兼容: ${id}`)
     }
     const session = restoreSession(archive.data)
+    this.assertPolicyMode(session.mode)
     this.sessions.set(id, session)
     return sessionToLoadResult(session)
   }
@@ -791,6 +837,9 @@ export class AgentServer {
         text,
         items: context,
         budgetChars: budgetForModel(resolved.caps.maxContext),
+        ...(this.requireInit().policy?.sensitivePaths === undefined
+          ? {}
+          : { sensitivePaths: this.requireInit().policy?.sensitivePaths }),
         gateway: {
           readFile: async (path) => {
             const r = await this.editor.fsRead(path, 'buffer')
@@ -817,6 +866,9 @@ export class AgentServer {
       const permission = new PermissionEngine({
         workspaceRoots: this.requireInit().workspaceRoots,
         mode: session.mode,
+        policy: this.requireInit().policy,
+        policySource: this.requireInit().policySource,
+        policyPath: this.requireInit().policyPath,
       })
       const tools = new ToolLayer(
         this.editor,
@@ -841,7 +893,8 @@ export class AgentServer {
             removed: info.removed,
           }),
       )
-      const toolDefs: ToolDef[] = TOOL_CATALOG.map((t) => ({
+      const allowedTools = effectivePolicyTools(this.requireInit().policy)
+      const toolDefs: ToolDef[] = TOOL_CATALOG.filter((t) => allowedTools.includes(t.name)).map((t) => ({
         type: 'function' as const,
         function: { name: t.name, description: t.description, parameters: t.params },
       }))
