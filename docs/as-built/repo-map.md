@@ -40,7 +40,7 @@ vibecoding/
 |---|---|---|
 | `src/main.ts` | 87 | 入口：`--stdio` / `--version` 参数、stdout 纪律、进程生命周期 |
 | `src/server.ts` | — | 方法分发（switch）、`initialize` 校验与能力声明、会话记账、turn 循环、`model/*`、只读 `tool/invoke`、`index/build`、`editor/changed` 通知处理、索引缓存存取、`shutdown` |
-| `src/tools.ts` | 774 | 八个工具的目录（risk 唯一来源）与参数解析、`ToolLayer`、审批循环、写前 `prepareWrite`、`describe()` 一行摘要 |
+| `src/tools.ts` | 846 | 八个工具的目录（risk 唯一来源）与参数解析、`ToolLayer`、审批循环、写前 `prepareWrite`、`describe()` 一行摘要；`run_terminal` 接回合 abort signal、发送 `terminal/cancel` 并透传 `cancelled` |
 | `src/terminal-output.ts` | 70 | 终端输出的**展示级**截断（头 25% + 尾 75%，按字节且不切多字节字符，标记计入预算）；输出脱敏在截断前由 `terminal-redaction.ts` 完成 |
 | `src/permission.ts` + `permission-broker.ts` | 约 400 | 纯函数式判定（路径逃逸、敏感路径硬拒绝、终端静态扫描、终端逐条必问）+ `request/permission` 往返（超时/非法一律拒绝）；终端输出脱敏策略在 protocol |
 | `src/index/*.ts` | 1966 | L1/L2 代码索引：`tokenize` / `bm25` / `chunker` / `code-index`（索引、刷新、混合检索与缓存队列）/ `cache`（L1 存档校验）/ `embedding`（OpenAI 兼容 `/embeddings` 客户端、错误脱敏、端点指纹）/ `vector-cache`（`index_l2_v1` 向量存档编解码与校验）；均经 `IndexStore` 接壳 storage，无原生模块 |
@@ -73,8 +73,8 @@ vibecoding/
 | 文件 | 行数 | 干什么 |
 |---|---|---|
 | `src/extension.ts` | — | 激活入口：注册命令（含 `vibecoding.inlineEdit`：输入指令 → Core 改写 → `vscode.diff` 预览 → 明确确认后 `WorkspaceEdit` 应用）、`LanguageModelChatProvider`（`vendor: vibecoding`）、6 个只读 `LanguageModelTool`、文档编辑监听（300ms 防抖发 `editor/changed`） |
-| `src/coreClient.ts` | — | 起子进程、**幂等懒启动 `ensureStarted()`**、握手、请求/响应配对、**实现 `request/editor` 的 `fs/*` / `diagnostics/get` / `terminal/run` / `checkpoint/*` / `open/show`**、`fs/write` 乐观锁、每个 editor op 的敏感路径词法 + realpath/最近父目录检查 |
-| `src/terminal.ts` | 约 380 | `terminal/run` 的纯逻辑（不 import vscode）：`buildSpawn`（posix / win32 `cmd /d /s /c`）、环境清洗、`resolveTerminalCwd`（词法+realpath）、有界累积、超时 SIGTERM→2s→SIGKILL、交互式启发式 |
+| `src/coreClient.ts` | — | 起子进程、**幂等懒启动 `ensureStarted()`**、握手、请求/响应配对、**实现 `request/editor` 的 `fs/*` / `diagnostics/get` / `terminal/run` / `checkpoint/*` / `open/show`**、`terminal/cancel` 按 `terminalId` 触发 AbortController、`fs/write` 乐观锁、每个 editor op 的敏感路径词法 + realpath/最近父目录检查 |
+| `src/terminal.ts` | 423 | `terminal/run` 的纯逻辑（不 import vscode）：`buildSpawn`（posix / win32 `cmd /d /s /c`）、环境清洗、`resolveTerminalCwd`（词法+realpath）、有界累积、超时/取消 SIGTERM→2s→SIGKILL、`cancelled` 结果、交互式启发式 |
 | `src/fileOps.ts` | 349 | 列目录 / 检索 / `fs/glob` 的纯逻辑；自写遍历并应用 `.gitignore`、花括号 glob 与内置跳过目录；敏感路径在隐藏/忽略/计数前排除（注入 `readDirectory`/`readFile` 以便纯 node 单测） |
 | `src/gitignore.ts` | 121 | 工作区 `.gitignore` 最小实现：根/嵌套规则、取反、目录规则、锚定、`**`/`*`/`?` |
 | `src/context.ts` | — | 上下文采集纯逻辑：活动编辑器选区 / 当前文件 / 诊断（error/warning ≤20 条；>200k 字符的巨文件不传；敏感活动文件直接返回空） |
@@ -92,10 +92,10 @@ vibecoding/
 | 文件 | 行数 | 干什么 |
 |---|---|---|
 | `src/main/kotlin/.../Framing.kt` | 85 | Kotlin 侧帧编解码（与 TS 版本对等实现，**这就是需要 fixture 校验的地方**） |
-| `.../CoreConnection.kt` | 起进程、握手、请求配对、`fs/*` / `diagnostics/get` / `terminal/run` / `request/permission` / `checkpoint/*` / `storage/*` 实现、其余 op 返回 `-32001` |
-| `.../Terminal.kt` | 213 | 终端纯逻辑：`buildCommand`（posix / win32）、`truncate`（按码点字节）、`detectInteractive`（启发式）、`resolveCwd`（canonical，拒越界/不存在）、`Outcome.toWire` |
+| `.../CoreConnection.kt` | 起进程、握手、请求配对、`fs/*` / `diagnostics/get` / `terminal/run` / `terminal/cancel` / `request/permission` / `checkpoint/*` / `storage/*` 实现、其余 op 返回 `-32001` |
+| `.../Terminal.kt` | 255 | 终端纯逻辑：`buildCommand`（posix / win32）、`truncate`（按码点字节）、`detectInteractive`（启发式）、`resolveCwd`（canonical，拒越界/不存在）、`Outcome.toWire`、`CancelState`（取消/attach 竞态状态机） |
 | `.../TerminalSafety.kt` | 约 280 | 终端安全的 Kotlin 镜像：凭据环境变量识别与清洗、敏感路径命令静态扫描（引号/转义/大括号/隐藏 glob/`id_*`）、输出脱敏（常见形态与已知敏感环境值） |
-| `.../TerminalGateway.kt` | 173 | `ProcessBuilder` + 两个 daemon 读线程 + `BoundedSink`、`destroy()`→2s→`destroyForcibly()`、stdin 立即 close；由终端 worker 调用 |
+| `.../TerminalGateway.kt` | 299 | `ProcessBuilder` + 两个 daemon 读线程 + `BoundedSink`、`destroy()`→2s→`destroyForcibly()`、stdin 立即 close；按 `terminalId` 保存取消控制，支持启动前取消与运行中终止；由终端 worker 调用 |
 | `.../RequestExecutor.kt` | 新 | 单线程 daemon worker：把 `terminal/run` 的阻塞等待移出 Core 读帧线程，`shutdownNow()` 中断并拒绝新任务 |
 | `.../ChatPanel.kt` | — | `VibecodingToolWindowFactory` + JCEF 面板 + 输入输出 + 回滚点选择/确认；首次发消息尝试恢复 `PropertiesComponent` 会话 id 并回显历史 |
 | `.../SensitivePaths.kt` | — | 与 TS 策略逐条镜像的 Kotlin 敏感路径判定；导出 checkpoint glob |
@@ -122,7 +122,7 @@ vibecoding/
 | `check-protocol-fixtures.sh` | 用 kotlinc 编译 `Framing.kt` + 校验器，把 fixtures 喂给 Kotlin 侧。**不需要 IDEA**，CI 里也跑 |
 | `package-jetbrains.mjs` | 按平台打 zip：确认 Core 二进制 → `gradle buildPlugin -PcorePlatform=<平台>`。Gradle 取 `$GRADLE_CMD` → PATH → `./gradlew` |
 | `check-kotlin.sh` | 用 IDEA 自带 jars 直接 `kotlinc` 编译 JetBrains 源码（`-Xskip-metadata-version-check`）。**Gradle 跑不动时的快速替代** |
-| `check-terminal.sh` | 编译 `Terminal.kt`/`TerminalSafety.kt`/`SensitivePaths.kt` + `TerminalCheck.kt` 跑 23 项断言（不需要 IDEA jar，并入 `pnpm check:jb` / `pnpm check:terminal`） |
+| `check-terminal.sh` | 编译 `Terminal.kt`/`TerminalSafety.kt`/`SensitivePaths.kt`/`RequestExecutor.kt` + `TerminalCheck.kt`/`RequestExecutorCheck.kt` 跑 28 + 4 项断言（不需要 IDEA jar，并入 `pnpm check:jb` / `pnpm check:terminal`） |
 | `check-inline-edit.sh` | 只编译 `InlineEdit.kt` + `InlineEditCheck.kt` 跑 5 项断言（不需要 IDEA jar，并入 `pnpm check:jb` / `pnpm check:inline-edit`） |
 | `check-checkpoints.sh` | 只编译 `SensitivePaths.kt` + `CheckpointStore.kt` + `CheckpointCheck.kt` 跑 15 项真 git 断言（不需要 IDEA jar，并入 `pnpm check:jb`） |
 | `check-session-storage.sh` | 只编译 `SessionFiles.kt` + `SessionStorageCheck.kt` 跑 5 项工作区隔离/安全 key/原子写入断言（并入 `pnpm check:jb`） |

@@ -89,12 +89,44 @@ export class EditorGateway {
    * 一定已经过了权限引擎与审批；这里只负责把结果原样取回来。
    */
   async runTerminal(input: {
+    terminalId: string
     command: string
     cwd: string
     timeoutMs: number
     maxOutputBytes: number
+    signal?: AbortSignal
   }): Promise<TerminalResult> {
-    return (await this.invoke({ op: 'terminal/run', ...input })) as TerminalResult
+    const notifyCancel = (): void => {
+      this.peer.notify(Methods.terminalCancel, { terminalId: input.terminalId })
+    }
+    // 已经取消就根本不要发命令：壳侧不必去猜一条从未发出的 terminal/run。
+    if (input.signal?.aborted) {
+      return {
+        exitCode: null,
+        stdout: '',
+        stderr: '',
+        truncated: false,
+        timedOut: false,
+        interactiveDetected: false,
+        redacted: false,
+        cancelled: true,
+      }
+    }
+    // 先登记监听再发请求：abort 可能发生在这次反向调用等待期间。
+    // 取消是尽力而为的通知，壳仍需把 `terminal/run` 的最终结果回上来。
+    input.signal?.addEventListener('abort', notifyCancel, { once: true })
+    try {
+      return (await this.invoke({
+        op: 'terminal/run',
+        terminalId: input.terminalId,
+        command: input.command,
+        cwd: input.cwd,
+        timeoutMs: input.timeoutMs,
+        maxOutputBytes: input.maxOutputBytes,
+      })) as TerminalResult
+    } finally {
+      input.signal?.removeEventListener('abort', notifyCancel)
+    }
   }
 
   /** 按 glob 列工作区文件：索引枚举文件用（壳负责尊重 .gitignore / IDE 排除规则） */
@@ -123,17 +155,20 @@ export class EditorGateway {
   }
 
   async terminalRun(input: {
+    terminalId: string
     command: string
     cwd: string
     timeoutMs?: number
+    signal?: AbortSignal
   }): Promise<TerminalResult> {
-    return (await this.invoke({
-      op: 'terminal/run',
+    return await this.runTerminal({
+      terminalId: input.terminalId,
       command: input.command,
       cwd: input.cwd,
       timeoutMs: input.timeoutMs ?? 120_000,
       maxOutputBytes: 65_536,
-    })) as TerminalResult
+      ...(input.signal === undefined ? {} : { signal: input.signal }),
+    })
   }
 
   // ── 会话存档（壳侧持久化存储）───────────────────────

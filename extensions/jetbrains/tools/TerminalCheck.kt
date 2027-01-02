@@ -346,10 +346,41 @@ fun main() {
         val failed = Terminal.Outcome(2, "", "boom", false, false, false).toWire()
         assertEquals(2, failed["exitCode"], "非零退出码原样透传")
         assertEquals(
-            listOf("exitCode", "stdout", "stderr", "truncated", "timedOut", "interactiveDetected", "redacted"),
+            listOf("exitCode", "stdout", "stderr", "truncated", "timedOut", "interactiveDetected", "redacted", "cancelled"),
             ok.keys.toList(),
             "字段集合与协议 TerminalResult 一致",
         )
+
+        val cancelled = Terminal.Outcome(
+            exitCode = null,
+            stdout = "",
+            stderr = "",
+            truncated = false,
+            timedOut = false,
+            interactiveDetected = false,
+            cancelled = true,
+        ).toWire()
+        assertEquals(true, cancelled["cancelled"], "取消必须带 cancelled=true")
+        assertEquals(null, cancelled["exitCode"], "取消时退出码为 null，绝不能编成 0")
+    }
+
+    check("CancelState：取消先到，attach 时要求立刻终止且只触发一次") {
+        val state = Terminal.CancelState()
+        assertTrue(!state.cancelled, "初始未取消")
+        assertTrue(!state.cancel(), "尚未 attach 时只需标记取消")
+        assertTrue(state.cancelled, "应标记 cancelled")
+        assertTrue(state.attach(), "attach 后发现已取消，应要求终止进程")
+        assertTrue(!state.attach(), "重复 attach 不应再次触发终止")
+        assertTrue(!state.cancel(), "重复 cancel 不应再次触发终止")
+    }
+
+    check("CancelState：attach 先到，cancel 返回终止且只触发一次") {
+        val state = Terminal.CancelState()
+        assertTrue(!state.attach(), "正常 attach 不应终止")
+        assertTrue(!state.cancelled, "未取消")
+        assertTrue(state.cancel(), "cancel 应要求终止进程")
+        assertTrue(state.cancelled, "应标记 cancelled")
+        assertTrue(!state.cancel(), "重复 cancel 不应再次触发终止")
     }
 
     if (failures > 0) {

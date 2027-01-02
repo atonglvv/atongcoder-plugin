@@ -1111,6 +1111,7 @@ export class AgentServer {
             onAsk: () => emitStatus('awaitingApproval'),
             onApproved: () => emitStatus('approved'),
             onStart: () => emitStatus('running'),
+            signal,
           })
 
           this.emitToolOutcome(turnId, call.id, call.name, outcome, startedAt, args)

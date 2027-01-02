@@ -226,6 +226,12 @@ class CoreConnection(
         if (!hasId) {
             if (method == "event") {
                 node.get("params")?.let(onEvent)
+            } else if (method == "terminal/cancel") {
+                val terminalId = node.get("params")?.path("terminalId")?.asText().orEmpty()
+                if (terminalId.isNotBlank()) {
+                    // 读帧线程只标记取消并起短命强杀线程，不在这里等待进程退出
+                    terminal.cancel(terminalId)
+                }
             }
             return
         }
@@ -237,15 +243,25 @@ class CoreConnection(
                 val params = node.get("params")
                 val op = params?.path("op")?.asText().orEmpty()
                 if (op == "terminal/run") {
-                    // 终端可能阻塞到超时，不能占着读帧线程；其余 op 仍同步处理
+                    // 终端可能阻塞到超时，不能占着读帧线程；其余 op 仍同步处理。
+                    // 先在读帧线程登记取消控制项，再提交 worker：这样哪怕 worker 还没开始，
+                    // 紧跟 terminal/run 之后到达的 terminal/cancel 也能命中并标记取消。
+                    val terminalId = params?.path("terminalId")
+                        ?.takeIf { it.isTextual }
+                        ?.asText()
+                        ?.takeIf { it.isNotBlank() }
+                    if (terminalId != null) terminal.prepare(terminalId)
                     val accepted = terminalExecutor.submit {
                         try {
                             respondResult(idNode, handleEditorOp(op, params))
                         } catch (e: Exception) {
                             respondError(idNode, -32001, e.message ?: "终端操作失败")
+                        } finally {
+                            if (terminalId != null) terminal.forget(terminalId)
                         }
                     }
                     if (!accepted) {
+                        if (terminalId != null) terminal.forget(terminalId)
                         respondError(idNode, -32001, "终端执行器已停止（Core 连接已关闭）")
                     }
                     return
@@ -440,7 +456,11 @@ class CoreConnection(
                     )
                 }
 
-                val outcome = terminal.run(command, cwd, timeoutMs, maxOutputBytes.toInt())
+                val terminalId = params.path("terminalId")
+                    .takeIf { it.isTextual }
+                    ?.asText()
+                    ?.takeIf { it.isNotBlank() }
+                val outcome = terminal.run(command, cwd, timeoutMs, maxOutputBytes.toInt(), terminalId)
                 mapper.createObjectNode().apply {
                     outcome.toWire().forEach { (key, value) ->
                         when (value) {

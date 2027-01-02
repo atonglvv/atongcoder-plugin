@@ -2,6 +2,7 @@ package dev.vibecoding.jetbrains
 
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 /**
@@ -18,8 +19,11 @@ import java.util.concurrent.TimeUnit
  *     交互式判断只是启发式（见 [Terminal.detectInteractive]），会被杀后标 `timedOut`/`interactiveDetected`。
  *   - 输出按字节上限累积：截断时尾部可能正好落在多字节 UTF-8 序列中间，
  *     解码出替换符；此时 `truncated=true`，展示级截断由 Core 做。
- *   - 被我们杀掉（超时）时 `exitCode=null`；若被外部信号杀死且不是超时路径，
+ *   - 被我们杀掉（超时/用户取消）时 `exitCode=null`；若被外部信号杀死且不是这两条路径，
  *     JDK 的 `exitValue()` 会给出 128+signal，这里原样透传、不作区分。
+ *   - 取消按 `terminalId` 关联：`terminal/cancel` 在读帧线程调用 [cancel]，
+ *     它只标记取消并启动短命的 daemon 强杀线程，绝不阻塞读帧。`terminal/run` 在提交 worker
+ *     前由 CoreConnection 调 [prepare] 建好控制项，因此取消先于 worker 开始也能生效。
  *   - 子进程环境会清空并只放入清洗后的变量（去掉 token/secret/password 等凭据名），
  *     仍不指定字符集（按 UTF-8 解码）。这只防环境变量泄露，不能阻止命令读取磁盘上的凭据文件。
  */
@@ -33,7 +37,34 @@ class TerminalGateway(
     /** 结束进程后等读取线程收尾的上限 */
     private val readerJoinMs = 2_000L
 
-    fun run(command: String, cwd: String, timeoutMs: Long, maxOutputBytes: Int): Terminal.Outcome {
+    /**
+     * 进行中的 terminal/run 控制项。键是 Core 传来的 terminalId；由读帧线程在提交 worker 前
+     * 建好、worker 结束时移除，数量只跟"尚未结束的终端请求"有关，不会因为取消通知堆积。
+     */
+    private val controls = ConcurrentHashMap<String, TerminalControl>()
+
+    /** 在提交 terminal/run worker 之前调用；同一个 id 只会有一个控制项。 */
+    fun prepare(terminalId: String) {
+        controls.putIfAbsent(terminalId, TerminalControl())
+    }
+
+    /** 移除已结束/未执行的控制项；重复调用安全。 */
+    fun forget(terminalId: String) {
+        controls.remove(terminalId)
+    }
+
+    /** terminal/cancel 通知：标记取消并尝试终止已启动的进程；不阻塞、找不存在的 id 直接忽略。 */
+    fun cancel(terminalId: String) {
+        controls[terminalId]?.cancel()
+    }
+
+    fun run(
+        command: String,
+        cwd: String,
+        timeoutMs: Long,
+        maxOutputBytes: Int,
+        terminalId: String? = null,
+    ): Terminal.Outcome {
         require(timeoutMs in 1..600_000) { "timeoutMs 超出范围 1..600000：$timeoutMs" }
         require(maxOutputBytes in 1..1_048_576) { "maxOutputBytes 超出范围 1..1048576：$maxOutputBytes" }
 
@@ -44,6 +75,12 @@ class TerminalGateway(
         val family = currentFamily()
         val argv = Terminal.buildCommand(command, family)
         val dir = Terminal.resolveCwd(editor.workspaceRoot(), cwd)
+        val control = terminalId?.let { controls.computeIfAbsent(it) { TerminalControl() } }
+
+        // 取消先于 worker 开始（或先于 spawn）：一条命令都不要起
+        if (control?.cancelled == true) {
+            return cancelledOutcome()
+        }
 
         // stdin 必须立刻关闭：子进程等待输入时进程不会退出，而壳又没法给它输入，
         // 不关就会一直挂到超时。用 PIPE 后立即 close（等价 /dev/null，比 INHERIT 安全——
@@ -65,6 +102,8 @@ class TerminalGateway(
             throw IllegalStateException("无法启动命令（$command）：${e.message}")
         }
         runCatching { proc.outputStream.close() }
+        // 登记进程；若取消恰好发生在 spawn 与这里之间，attach 会立刻终止它
+        control?.attach(proc)
 
         // 累积上限放大 4 倍：给 Core 留展示级截断的余量，但绝不让输出无限吃内存
         val cap = maxOutputBytes.toLong() * 4L
@@ -75,14 +114,18 @@ class TerminalGateway(
         val errThread = drainThread(proc.errorStream, errSink, "vibecoding-term-stderr")
 
         var timedOut = false
+        var cancelled = false
         try {
             val finished = proc.waitFor(timeoutMs, TimeUnit.MILLISECONDS)
+            cancelled = control?.cancelled == true
             if (!finished) {
-                timedOut = true
-                proc.destroy()
-                if (!proc.waitFor(graceMs, TimeUnit.MILLISECONDS)) {
-                    proc.destroyForcibly()
+                if (cancelled) {
+                    // 取消线程通常已经在收尾；这里再兜底一次，保证不留下孤儿进程
+                    runCatching { proc.destroyForcibly() }
                     proc.waitFor(graceMs, TimeUnit.MILLISECONDS)
+                } else {
+                    timedOut = true
+                    terminateProcess(proc)
                 }
             }
         } catch (e: InterruptedException) {
@@ -111,8 +154,8 @@ class TerminalGateway(
         val stderr = stderrRedacted.text
         val redacted = stdoutRedacted.redacted || stderrRedacted.redacted
         val truncated = outSink.overflowed || errSink.overflowed || readersAlive
-        // 被超时杀掉时如实给 null：JSON 里写 0 会让 Core 以为命令正常退出
-        val exitCode: Int? = if (timedOut) null else runCatching { proc.exitValue() }.getOrNull()
+        // 被超时/取消杀掉时如实给 null：JSON 里写 0 会让 Core 以为命令正常退出
+        val exitCode: Int? = if (timedOut || cancelled) null else runCatching { proc.exitValue() }.getOrNull()
 
         // 只取末尾一段做交互判断，避免把整段输出都塞进启发式
         val tail = (stdout + stderr).takeLast(600)
@@ -128,7 +171,74 @@ class TerminalGateway(
             timedOut = timedOut,
             interactiveDetected = interactive,
             redacted = redacted,
+            cancelled = cancelled,
         )
+    }
+
+    private fun cancelledOutcome(): Terminal.Outcome = Terminal.Outcome(
+        exitCode = null,
+        stdout = "",
+        stderr = "",
+        truncated = false,
+        timedOut = false,
+        interactiveDetected = false,
+        redacted = false,
+        cancelled = true,
+    )
+
+    /** 超时路径：先 SIGTERM，宽限期后再 SIGKILL。 */
+    private fun terminateProcess(proc: Process) {
+        runCatching { proc.destroy() }
+        try {
+            if (!proc.waitFor(graceMs, TimeUnit.MILLISECONDS)) {
+                runCatching { proc.destroyForcibly() }
+                proc.waitFor(graceMs, TimeUnit.MILLISECONDS)
+            }
+        } catch (_: InterruptedException) {
+            runCatching { proc.destroyForcibly() }
+            Thread.currentThread().interrupt()
+        }
+    }
+
+    /**
+     * 一次 terminal/run 的取消状态。`cancel()` 只在首次调用时动作；
+     * 强杀放到 daemon 线程，避免在 Core 读帧线程上等待宽限期。
+     */
+    private inner class TerminalControl {
+        private val state = Terminal.CancelState()
+        @Volatile
+        private var process: Process? = null
+
+        val cancelled: Boolean
+            get() = state.cancelled
+
+        fun attach(proc: Process) {
+            // 先公布进程再问状态机：若取消已先到，这里会拿到 true 并立刻终止它
+            process = proc
+            if (state.attach()) terminate(proc)
+        }
+
+        fun cancel() {
+            if (state.cancel()) process?.let { terminate(it) }
+        }
+
+        /** 由 CancelState 保证最多触发一次终止流程。 */
+        private fun terminate(proc: Process) {
+            runCatching { proc.destroy() }
+            Thread({
+                try {
+                    if (!proc.waitFor(graceMs, TimeUnit.MILLISECONDS)) {
+                        runCatching { proc.destroyForcibly() }
+                        proc.waitFor(graceMs, TimeUnit.MILLISECONDS)
+                    }
+                } catch (_: InterruptedException) {
+                    runCatching { proc.destroyForcibly() }
+                }
+            }, "vibecoding-term-cancel").apply {
+                isDaemon = true
+                start()
+            }
+        }
     }
 
     private fun currentFamily(): Terminal.Family {

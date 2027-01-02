@@ -1121,6 +1121,71 @@ describe('Core 端到端', () => {
     }
   })
 
+  it('终端执行中取消回合：发 terminal/cancel，结果如实标 cancelled 并以 cancelled 收场', async () => {
+    const model = await startScriptedModel([
+      toolCallDeltas(
+        'call_cancel_t',
+        'run_terminal',
+        JSON.stringify({ command: 'pnpm test -- --watch', timeoutMs: 60_000 }),
+      ),
+      [{ content: '不应继续' }],
+    ])
+    try {
+      const c = makeClient()
+      await c.request(Methods.initialize, INIT_PARAMS)
+      await c.request(Methods.providerConfigure, {
+        provider: 'openai-compatible',
+        baseUrl: model.url,
+        apiKey: 'sk-e2e-test',
+        model: 'mock-coder',
+      })
+      const created = await c.request(Methods.sessionCreate, {})
+      const sessionId = (created['result'] as Json)['sessionId'] as string
+
+      const prompted = await c.request(Methods.sessionPrompt, { sessionId, text: '跑个长命令' })
+      const turnId = (prompted['result'] as Json)['turnId'] as string
+
+      const askReq = await c.expectMessage(
+        (m) => m['method'] === Methods.requestPermission,
+        'request/permission',
+      )
+      c.respond(askReq['id'], { requestId: (askReq['params'] as Json)['requestId'], decision: 'approve' })
+
+      const runReq = await c.expectMessage(
+        (m) => m['method'] === Methods.requestEditor && (m['params'] as Json)['op'] === 'terminal/run',
+        'terminal/run',
+      )
+      const terminalId = String((runReq['params'] as Json)['terminalId'])
+      expect(terminalId).not.toBe('')
+
+      const cancelled = await c.request(Methods.sessionCancel, { sessionId, turnId })
+      expect((cancelled['result'] as Json)['cancelled']).toBe(true)
+
+      await c.expectMessage(
+        (m) =>
+          m['method'] === Methods.terminalCancel &&
+          (m['params'] as Json)['terminalId'] === terminalId,
+        'terminal/cancel',
+      )
+      c.respond(runReq['id'], {
+        exitCode: null,
+        stdout: 'partial output\n',
+        stderr: '',
+        truncated: false,
+        timedOut: false,
+        cancelled: true,
+      })
+
+      const end = await c.expectMessage(
+        (m) => m['params'] != null && (m['params'] as Json)['type'] === 'turnEnd',
+        'turnEnd',
+      )
+      expect((end['params'] as Json)['stopReason']).toBe('cancelled')
+    } finally {
+      await model.close()
+    }
+  })
+
   it('写文件要过审批：diff 先到人眼前，批准后才落盘（乐观锁带着读到的版本）', async () => {
     const model = await startScriptedModel([
       toolCallDeltas(

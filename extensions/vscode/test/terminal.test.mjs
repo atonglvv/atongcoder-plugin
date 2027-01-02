@@ -387,6 +387,67 @@ test('runTerminal：普通输出不脱敏，不误报 redacted', async () => {
   assert.equal(result.stdout, 'PASS 3 tests\nToken count: 42\n')
 })
 
+test('取消：还没 spawn 就已取消，不启动任何子进程', async () => {
+  const { host, state } = fakeHost()
+  const controller = new AbortController()
+  controller.abort()
+  const result = await runTerminal(host, { command: 'echo hi', cwd: '/w' }, { signal: controller.signal })
+  assert.equal(result.cancelled, true)
+  assert.equal(result.timedOut, false)
+  assert.equal(result.exitCode, null)
+  assert.equal(result.stdout, '')
+  assert.equal(state.spawned.length, 0)
+})
+
+test('取消：执行中取消先 SIGTERM，取消标记不掩盖真实结果', async () => {
+  const { host, state } = fakeHost()
+  const controller = new AbortController()
+  const promise = runTerminal(host, { command: 'npm run dev', cwd: '/w' }, { signal: controller.signal })
+  state.proc.emitOut('listening...\n')
+  controller.abort()
+  assert.deepEqual(state.proc.kills, ['SIGTERM'])
+  state.proc.exit(null, 'SIGTERM')
+  const result = await promise
+  assert.equal(result.cancelled, true)
+  assert.equal(result.timedOut, false)
+  assert.equal(result.exitCode, null)
+  assert.equal(result.stdout, 'listening...\n')
+  // 已退出：不再补 SIGKILL
+  state.advance(10_000)
+  assert.deepEqual(state.proc.kills, ['SIGTERM'])
+})
+
+test('取消：进程不响应 SIGTERM 时宽限期后 SIGKILL，再等不到就按取消收尾', async () => {
+  const { host, state } = fakeHost()
+  const controller = new AbortController()
+  const promise = runTerminal(host, { command: 'stuck', cwd: '/w', timeoutMs: 60_000 }, { signal: controller.signal })
+  controller.abort()
+  state.advance(2_000)
+  assert.deepEqual(state.proc.kills, ['SIGTERM', 'SIGKILL'])
+  state.advance(2_000)
+  const result = await promise
+  assert.equal(result.cancelled, true)
+  assert.equal(result.exitCode, null)
+  assert.equal(result.timedOut, false)
+})
+
+test('取消与超时只认先到的原因，不重复计时', async () => {
+  const { host, state } = fakeHost()
+  const controller = new AbortController()
+  const promise = runTerminal(
+    host,
+    { command: 'slow', cwd: '/w', timeoutMs: 1000 },
+    { signal: controller.signal },
+  )
+  controller.abort()
+  state.advance(1000)
+  assert.deepEqual(state.proc.kills, ['SIGTERM'])
+  state.proc.exit(null, 'SIGTERM')
+  const result = await promise
+  assert.equal(result.cancelled, true)
+  assert.equal(result.timedOut, false)
+})
+
 test('resolveTerminalCwd：词法越界、软链越界、不存在目录都拒绝', () => {
   const base = mkdtempSync(join(tmpdir(), 'vc-terminal-cwd-'))
   try {

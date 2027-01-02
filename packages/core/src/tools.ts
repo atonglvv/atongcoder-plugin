@@ -174,6 +174,12 @@ export const TOOL_CATALOG: readonly ToolSpec[] = [
   },
 ] as const
 
+let terminalSeq = 0
+/** 进程内单调递增的终端调用 id：只用于把 terminal/cancel 对到 terminal/run。 */
+function nextTerminalId(): string {
+  return `term_${Date.now().toString(36)}_${++terminalSeq}`
+}
+
 const RISK_BY_TOOL: Record<ToolName, Risk> = {
   read_file: 'read',
   list_dir: 'read',
@@ -209,6 +215,8 @@ export interface ToolInvocation {
   onApproved?: () => void
   /** 真正开始执行的那一刻——放在审批之后，避免 UI 先显示"执行中"再显示"等你批准" */
   onStart?: () => void
+  /** 本轮/当前请求的取消信号；终端执行期间取消会通知壳终止子进程 */
+  signal?: AbortSignal
 }
 
 /** 预览文本要短：它会进 toolCall 事件与 UI，也会进下一轮上下文 */
@@ -302,6 +310,16 @@ export class ToolLayer {
   async invoke(input: ToolInvocation): Promise<ToolOutcome> {
     const risk = RISK_BY_TOOL[input.tool]
 
+    // 请求已经取消：不解析参数、不准备 diff、更不弹审批
+    if (input.signal?.aborted) {
+      return {
+        status: 'failed',
+        preview: '已取消',
+        error: '用户已取消，工具未执行',
+        risk,
+      }
+    }
+
     let args: Record<string, unknown>
     try {
       args = parseArgs(input.tool, input.args)
@@ -357,9 +375,19 @@ export class ToolLayer {
     // 用户可能在审批时改了参数：以改后的为准，但必须重新过一遍权限
     args = gate.args
 
+    // 审批期间用户已经点了停止：不再起任何新工具（尤其是终端）
+    if (input.signal?.aborted) {
+      return {
+        status: 'failed',
+        preview: '已取消',
+        error: '用户已取消，工具未执行',
+        risk,
+      }
+    }
+
     try {
       input.onStart?.()
-      const result = await this.execute(input.tool, args, input.turnId, prep)
+      const result = await this.execute(input.tool, args, input.turnId, prep, input.signal)
       return { status: 'done', preview: preview(describe(result)), result, risk }
     } catch (err) {
       return {
@@ -442,6 +470,7 @@ export class ToolLayer {
     args: Record<string, unknown>,
     _turnId: string,
     prep?: WritePrep,
+    signal?: AbortSignal,
   ): Promise<unknown> {
     switch (tool) {
       case 'find_symbol': {
@@ -531,10 +560,12 @@ export class ToolLayer {
           throw new Error(resolved.reason ?? '工作目录不在工作区内')
         }
         const result = await this.editor.runTerminal({
+          terminalId: nextTerminalId(),
           command: a.command,
           cwd: resolved.path,
           timeoutMs: a.timeoutMs,
           maxOutputBytes: a.maxOutputBytes,
+          ...(signal === undefined ? {} : { signal }),
         })
         // 脱敏必须在展示级截断之前：先截断会把凭据模式切成半截，反而漏掉。
         // 壳已经用自身的敏感环境值脱敏过；Core 再用模型 API Key 与模式做一遍兜底。
@@ -550,7 +581,10 @@ export class ToolLayer {
         if (result.timedOut) {
           notes.push(`命令超时（${a.timeoutMs}ms）已被终止，输出可能不完整`)
         }
-        if (result.exitCode === null && !result.timedOut) {
+        if (result.cancelled) {
+          notes.push('用户取消了这一轮，命令已被终止；输出可能不完整')
+        }
+        if (result.exitCode === null && !result.timedOut && !result.cancelled) {
           notes.push('进程被信号终止：拿不到退出码，不要当成"成功"')
         }
         if (result.interactiveDetected) {
@@ -566,8 +600,9 @@ export class ToolLayer {
           command: a.command,
           cwd: resolved.path,
           exitCode: result.exitCode,
-          ok: result.exitCode === 0,
+          ok: result.exitCode === 0 && !result.cancelled,
           timedOut: result.timedOut,
+          cancelled: result.cancelled,
           interactiveDetected: result.interactiveDetected,
           truncated: result.truncated || out.truncated || err.truncated,
           redacted,

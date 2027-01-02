@@ -188,6 +188,44 @@ object Terminal {
     }
 
     /**
+     * 一次 terminal/run 的取消状态机，不依赖 IDE API / 进程实现，便于单测。
+     *
+     * 读帧线程的 cancel() 与 worker 的 attach() 可能并发，所以两边都用同一把锁裁决：
+     *   - cancel 先到：记下 cancelled，attach 时返回 true 让调用方立刻终止进程；
+     *   - attach 先到：cancel 返回 true 让调用方立刻终止进程；
+     *   - 重复 cancel / 已终止：返回 false，保证最多触发一次终止。
+     */
+    class CancelState {
+        @Volatile
+        var cancelled = false
+            private set
+
+        private var attached = false
+        private var terminating = false
+
+        @Synchronized
+        fun cancel(): Boolean {
+            if (cancelled) return false
+            cancelled = true
+            if (attached && !terminating) {
+                terminating = true
+                return true
+            }
+            return false
+        }
+
+        @Synchronized
+        fun attach(): Boolean {
+            attached = true
+            if (cancelled && !terminating) {
+                terminating = true
+                return true
+            }
+            return false
+        }
+    }
+
+    /**
      * 协议 `TerminalResult` 的线上形态。
      *
      * 单独立出来是为了让「exitCode 为 null 时写 JSON null，而不是编成 0」这条能被断言覆盖：
@@ -201,6 +239,8 @@ object Terminal {
         val timedOut: Boolean,
         val interactiveDetected: Boolean,
         val redacted: Boolean = false,
+        /** 用户取消导致命令被壳主动终止；此时不把退出码 0 当成成功 */
+        val cancelled: Boolean = false,
     ) {
         fun toWire(): Map<String, Any?> = linkedMapOf(
             "exitCode" to exitCode,
@@ -210,6 +250,7 @@ object Terminal {
             "timedOut" to timedOut,
             "interactiveDetected" to interactiveDetected,
             "redacted" to redacted,
+            "cancelled" to cancelled,
         )
     }
 }

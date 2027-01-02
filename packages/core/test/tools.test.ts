@@ -4,6 +4,7 @@
 //   ③ 用户在审批里改了参数，改后的参数要重新过路径检查
 
 import { describe, expect, it, vi } from 'vitest'
+import { Methods } from '@vibecoding/protocol'
 import type { PermissionDecision, PermissionRequest } from '@vibecoding/protocol'
 
 import { EditorGateway } from '../src/editor-gateway.js'
@@ -16,6 +17,7 @@ const ROOT = '/repo'
 /** 记录 IPC 的假壳：任何一次 request/editor 都会被记账 */
 function fakeShell(handlers: Record<string, (params: any) => unknown> = {}) {
   const calls: Array<{ method: string; params: any }> = []
+  const notifications: Array<{ method: string; params: any }> = []
   const peer = {
     async call(method: string, params: any): Promise<unknown> {
       calls.push({ method, params })
@@ -43,8 +45,11 @@ function fakeShell(handlers: Record<string, (params: any) => unknown> = {}) {
       }
       throw new Error(`未预期的 op: ${String(op)}`)
     },
+    notify(method: string, params: any): void {
+      notifications.push({ method, params })
+    },
   }
-  return { peer: peer as unknown as Peer, calls }
+  return { peer: peer as unknown as Peer, calls, notifications }
 }
 
 function layer(mode: 'plan' | 'act' | 'yolo' = 'act', approver?: unknown) {
@@ -298,11 +303,15 @@ interface WriteShell {
     timedOut?: boolean
     interactiveDetected?: boolean
     redacted?: boolean
+    cancelled?: boolean
   }
+  /** 可选：自定义 terminal/run 的异步响应（取消联动测试用） */
+  terminalHandler?: (params: any) => Promise<unknown>
 }
 
 function writeShell(opts: WriteShell = {}) {
   const calls: Array<{ method: string; params: any }> = []
+  const notifications: Array<{ method: string; params: any }> = []
   const peer = {
     async call(method: string, params: any): Promise<unknown> {
       calls.push({ method, params })
@@ -327,6 +336,7 @@ function writeShell(opts: WriteShell = {}) {
             ? { ok: false, newVersion: 'v2-disk', appliedVia: 'fs', conflict: true }
             : { ok: true, newVersion: 'v9', appliedVia: 'workspaceEdit' }
         case 'terminal/run': {
+          if (opts.terminalHandler !== undefined) return await opts.terminalHandler(params)
           const t = opts.terminal
           if (t === undefined) throw new Error('壳未实现 terminal/run')
           return {
@@ -337,6 +347,7 @@ function writeShell(opts: WriteShell = {}) {
             timedOut: t.timedOut ?? false,
             interactiveDetected: t.interactiveDetected ?? false,
             redacted: t.redacted ?? false,
+            cancelled: t.cancelled ?? false,
           }
         }
         case 'diagnostics/get': {
@@ -348,8 +359,11 @@ function writeShell(opts: WriteShell = {}) {
           throw new Error(`未预期的 op: ${String(params?.op)}`)
       }
     },
+    notify(method: string, params: any): void {
+      notifications.push({ method, params })
+    },
   }
-  return { peer: peer as unknown as Peer, calls }
+  return { peer: peer as unknown as Peer, calls, notifications }
 }
 
 function writeLayer(
@@ -909,6 +923,96 @@ describe('run_terminal：跑命令必须过审批，结果如实转述', () => {
 
     const notes = (out.result as { notes?: string[] }).notes?.join(' ') ?? ''
     expect(notes).toContain('--yes')
+  })
+
+  it('壳报告 cancelled 时 ok=false，并说明是用户取消而非信号终止', async () => {
+    const { tools } = writeLayer(
+      { terminal: { exitCode: null, cancelled: true, stdout: 'partial' } },
+      'yolo',
+      approve,
+    )
+    const out = await tools.invoke({
+      tool: 'run_terminal',
+      args: { command: 'npm run dev' },
+      turnId: 't1',
+      callId: 'c1',
+    })
+
+    expect(out.status).toBe('done')
+    expect(out.result).toMatchObject({ ok: false, cancelled: true, exitCode: null })
+    const notes = (out.result as { notes?: string[] }).notes?.join(' ') ?? ''
+    expect(notes).toContain('取消')
+    expect(notes).not.toContain('进程被信号终止')
+  })
+
+  it('执行期间中止：向壳发 terminal/cancel，按 terminalId 关联且同一 id 不再执行', async () => {
+    let resolveTerminal: ((value: unknown) => void) | undefined
+    let sent: any
+    const { tools, shell } = writeLayer(
+      {
+        terminalHandler: (params) => {
+          sent = params
+          return new Promise((resolve) => {
+            resolveTerminal = resolve
+          })
+        },
+      },
+      'yolo',
+      approve,
+    )
+    const controller = new AbortController()
+    const running = tools.invoke({
+      tool: 'run_terminal',
+      args: { command: 'npm run dev' },
+      turnId: 't1',
+      callId: 'c1',
+      signal: controller.signal,
+    })
+
+    await vi.waitFor(() => expect(sent).toBeDefined())
+    expect(typeof sent.terminalId).toBe('string')
+    expect(sent.terminalId.length).toBeGreaterThan(0)
+
+    controller.abort()
+    await vi.waitFor(() => expect(shell.notifications).toHaveLength(1))
+    expect(shell.notifications[0]).toEqual({
+      method: Methods.terminalCancel,
+      params: { terminalId: sent.terminalId },
+    })
+
+    resolveTerminal?.({
+      exitCode: null,
+      stdout: 'partial',
+      stderr: '',
+      truncated: false,
+      timedOut: false,
+      interactiveDetected: false,
+      redacted: false,
+      cancelled: true,
+    })
+    const out = await running
+    expect(out.status).toBe('done')
+    expect(out.result).toMatchObject({ ok: false, cancelled: true, exitCode: null })
+    expect((out.result as { notes?: string[] }).notes?.join(' ')).toContain('取消')
+  })
+
+  it('开始前已取消：不审批、不发 terminal/run、不发取消通知', async () => {
+    const { tools, shell, requests } = writeLayer({ terminal: {} }, 'yolo', approve)
+    const controller = new AbortController()
+    controller.abort()
+    const out = await tools.invoke({
+      tool: 'run_terminal',
+      args: { command: 'pnpm test' },
+      turnId: 't1',
+      callId: 'c1',
+      signal: controller.signal,
+    })
+
+    expect(out.status).toBe('failed')
+    expect(String((out as { error?: string }).error)).toContain('取消')
+    expect(requests).toHaveLength(0)
+    expect(shell.calls).toHaveLength(0)
+    expect(shell.notifications).toHaveLength(0)
   })
 
   it('参数非法（空命令 / 超范围超时）直接失败且不发 IPC', async () => {

@@ -7,6 +7,16 @@
 
 ## [Unreleased]
 
+### 新增（终端取消联动）
+
+- 协议：`terminal/run` 增加可选 `terminalId`（Core 总是发送，兼容旧壳），新增 `terminal/cancel` 通知与 `TerminalResult.cancelled`（默认 `false`）；protocol 新增 4 项契约单测
+- Core：`run_terminal` 把当前回合的 abort signal 传入壳调用；收到取消后发送 `terminal/cancel` 并返回 `cancelled: true`（`ok=false`，不伪装成信号失败）；开始前已取消则直接失败，不审批、不发 `terminal/run` 或取消通知
+- VS Code：`terminalRunOp` 先注册取消控制器再处理请求；取消时对子进程先 SIGTERM、宽限后 SIGKILL，结果标 `cancelled` 且退出码为 `null`；已取消的请求不 spawn
+- JetBrains：读帧线程处理 `terminal/cancel` 时只登记取消，不阻塞；worker 启动前先建取消状态，取消先到则不 spawn，进程启动后取消则 `destroy()` 并在宽限后 `destroyForcibly()`；新增可作为纯逻辑单测的 `Terminal.CancelState`
+- 测试：protocol 136（新增 4）；Core 260（新增 4，含 1 项端到端取消联动）；VS Code 终端 25（新增 4，扩展 83）；JetBrains Terminal 28（新增 2）
+- 文档同步：README、CHANGELOG、工具与权限、测试策略、仓库地图、路线图
+- **验证边界**：取消联动只有协议/Core/两端纯逻辑单测与 Kotlin 编译证据，没有在真 IDE 里手测过；取消只终止当前终端子进程（含宽限期强杀），不改变终端不是沙箱、无 TTY、逐条审批和脱敏不是 DLP 的既有边界
+
 ### 新增（JetBrains 终端异步化）
 
 - JetBrains 壳新增 `SerialRequestExecutor`：`terminal/run` 由专用单线程 daemon worker 执行，Core 读帧线程只负责提交；长命令等待期间其它 editor op / 事件仍可继续处理，终端命令之间保持串行，避免堆积子进程

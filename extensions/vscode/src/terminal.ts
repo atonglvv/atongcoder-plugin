@@ -148,6 +148,8 @@ export interface TerminalOptions {
   graceMs?: number
   /** 单流累积上限的倍数覆盖（测试用） */
   accumulateFactor?: number
+  /** 用户取消信号：触发后终止子进程，并如实返回 cancelled */
+  signal?: AbortSignal
 }
 
 /** 有界累积器：按字节计上限，靠 StringDecoder 保证不切半个 UTF-8 字符 */
@@ -297,9 +299,26 @@ export async function runTerminal(
   const knownSecrets = sensitiveEnvironmentValues(originalEnv)
   const spec = buildSpawn(command, host.platform, env)
 
+  // 还没 spawn 就已经取消：一条命令都不要起
+  if (options.signal?.aborted) {
+    return {
+      exitCode: null,
+      stdout: '',
+      stderr: '',
+      truncated: false,
+      timedOut: false,
+      interactiveDetected: false,
+      redacted: false,
+      cancelled: true,
+    }
+  }
+
   return await new Promise<TerminalResult>((resolve) => {
     let settled = false
     let timedOut = false
+    let cancelled = false
+    let stopping = false
+    let abortListener: (() => void) | undefined
     const timers: unknown[] = []
 
     const clearAll = (): void => {
@@ -311,6 +330,9 @@ export async function runTerminal(
       if (settled) return
       settled = true
       clearAll()
+      if (abortListener !== undefined) {
+        options.signal?.removeEventListener('abort', abortListener)
+      }
       const rawOut = stdout.end()
       const rawErr = stderr.end()
       // 壳侧先脱敏再交给 Core：已知环境凭据值只有壳知道，不能为了脱敏把它们发给 Core。
@@ -322,13 +344,15 @@ export async function runTerminal(
       const interactiveDetected =
         looksInteractiveCommand(command) || (timedOut && looksLikePrompt(out.text + err.text))
       resolve({
-        exitCode: code,
+        // 被我们因取消/超时杀掉时，退出码不再有意义：尤其别把 shell 的 0 当成成功
+        exitCode: cancelled ? null : code,
         stdout: out.text,
         stderr: err.text,
         truncated: stdout.overflowed || stderr.overflowed,
         timedOut,
         interactiveDetected,
         redacted: out.redacted || err.redacted,
+        cancelled,
       })
     }
 
@@ -350,10 +374,13 @@ export async function runTerminal(
       finish(typeof code === 'number' ? code : null)
     })
 
-    // 到点先礼后兵：SIGTERM 让它有机会自己收尾，宽限期后再 SIGKILL
-    const timeoutHandle = setTimer(() => {
-      if (settled) return
-      timedOut = true
+    // 到点或用户取消都先礼后兵：SIGTERM 让它有机会自己收尾，宽限期后再 SIGKILL。
+    // 超时与取消只认先到的那个原因，避免重复计时/重复 kill。
+    const stop = (reason: 'timeout' | 'cancel'): void => {
+      if (settled || stopping) return
+      stopping = true
+      if (reason === 'timeout') timedOut = true
+      else cancelled = true
       safeKill(child, 'SIGTERM')
       const termAt = now()
       const graceHandle = setTimer(() => {
@@ -365,12 +392,20 @@ export async function runTerminal(
           return
         }
         safeKill(child, 'SIGKILL')
-        // 连 SIGKILL 都没等来 exit（进程假死/停在不可中断状态）：按 null 收尾并标超时
+        // 连 SIGKILL 都没等来 exit（进程假死/停在不可中断状态）：按 null 收尾
         timers.push(setTimer(() => finish(null), graceMs))
       }, graceMs)
       timers.push(graceHandle)
-    }, timeoutMs)
+    }
+
+    const timeoutHandle = setTimer(() => stop('timeout'), timeoutMs)
     timers.push(timeoutHandle)
+
+    abortListener = () => stop('cancel')
+    if (options.signal !== undefined) {
+      if (options.signal.aborted) abortListener()
+      else options.signal.addEventListener('abort', abortListener, { once: true })
+    }
   })
 }
 

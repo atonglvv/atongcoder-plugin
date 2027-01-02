@@ -208,7 +208,7 @@ pnpm run probe dist/core/vibecoding-core-darwin-arm64
 | 代码索引 L1（切分 / BM25 / 符号表 / 增量 / 截断 / 缓存 / 编辑校准 / 多窗口收敛） | ✅ 34 项测试通过 | `packages/core/test/index.test.ts` |
 | L2 语义索引（embedding 客户端 / 向量缓存校验 / 混合检索 / 配置与失败降级） | ✅ Core 15 项单测 + 1 项假 embedding 端点 e2e + 17 项 JetBrains 配置校验；**已用本地真实 embedding 模型完成端到端实测**（10 条中文查询 top1 2、top5 3；详见 `docs/as-built/testing.md` §5.2.1） | `packages/core/test/index-semantic.test.ts`、`packages/core/test/e2e.test.ts`、`extensions/jetbrains/tools/ProviderConfigCheck.kt` |
 | L1 索引落盘与编辑刷新 | ✅ Core 9 项缓存/校准单测 + 1 项跨进程 e2e + VS Code 冒烟；JetBrains 仅编译 | `packages/core/test/index.test.ts`、`packages/core/test/e2e.test.ts`、`extensions/vscode/test/smoke.mjs` |
-| 跑命令（`run_terminal` + `terminal/run`） | ✅ Core 14 例 + e2e 1 例 + 两端壳各 21/26 项逻辑测试；**真 IDE 未验证，无 TTY，仍非沙箱** | `packages/core/test/{tools,terminal-output}.test.ts`、`extensions/vscode/test/terminal.test.mjs`、`extensions/jetbrains/tools/TerminalCheck.kt` |
+| 跑命令（`run_terminal` + `terminal/run`） | ✅ Core 17 例 + e2e 2 例 + 两端壳各 25/28 项逻辑测试；支持回合取消联动终止子进程（单测覆盖）；**真 IDE 未验证，无 TTY，仍非沙箱** | `packages/core/test/{tools,terminal-output}.test.ts`、`extensions/vscode/test/terminal.test.mjs`、`extensions/jetbrains/tools/TerminalCheck.kt` |
 | 诊断回灌（`get_diagnostics` + 写完自动补查） | ✅ Core 7 例 + 两端壳 12/11 例逻辑测试；**真 IDE 未验证** | `packages/core/test/tools.test.ts`、`extensions/vscode/test/diagnostics.test.mjs`、`extensions/jetbrains/tools/DiagnosticsCheck.kt` |
 | 内联指令（M3） | ✅ Core 假模型 e2e + 5 项提示词单测 + 两端壳各 5 项纯逻辑测试；**真 IDE 交互与真模型未验证** | `packages/core/test/{inline-edit,e2e}.test.ts`、`extensions/vscode/test/inlineEdit.test.mjs`、`extensions/jetbrains/tools/InlineEditCheck.kt` |
 | Core 二进制自检 | ✅ `--version` 正常，Mach-O arm64，133MB | `dist/core/vibecoding-core-darwin-arm64` |
@@ -241,12 +241,13 @@ pnpm run probe dist/core/vibecoding-core-darwin-arm64
    交互式程序需要自己加非交互参数（`-y/--yes/--no-pager`）；
    `exitCode: null` 表示被信号/超时终止（不会编造 0）；`interactiveDetected` 只是启发式；
    长输出由 Core 按头 25% + 尾 75% 截断（两端壳只做有界累积）。
-   命令**不进**用户的集成终端；子进程环境会清掉凭据类变量后继承其余变量，但命令仍可读取磁盘上的凭据文件；
+   命令**不进**用户的集成终端；回合被取消时 Core 会发 `terminal/cancel`，两个壳会中断并在宽限后强杀当前子进程、结果标 `cancelled`（只有单测/编译证据，未在真 IDE 手测）；
+   子进程环境会清掉凭据类变量后继承其余变量，但命令仍可读取磁盘上的凭据文件；
    每条终端命令都必须单独人工确认，`yolo` 与本轮批量放行不能跳过；静态敏感路径扫描只覆盖直接/常见字面变体，
    不是沙箱（变量拼接、编码、别名、脚本/外部程序仍可能绕过）。终端输出会先脱敏、再截断：壳侧抹掉已知敏感环境变量的值，
    Core 再按常见凭据形态（认证头、URL 密码、`password=`/`api_key=`、私钥块、JWT、常见 token 前缀）替换为 `[REDACTED]`；
    已知模型服务商 API key 也作为字面值参与脱敏。脱敏不是 DLP，不保证覆盖任意编码或自定义格式，命令仍可能通过磁盘文件
-   泄露未识别的秘密。JetBrains 侧终端命令在专用 worker 上执行，不占住读帧循环，但命令之间仍串行。
+   泄露未识别的秘密。JetBrains 侧终端命令在专用 worker 上执行，不占住读帧循环，但命令之间仍串行；取消通知在读帧线程只登记状态，进程终止同样在 worker/辅助线程完成。
    Windows 分支只在单测里覆盖，没在 Windows 真跑。
 5. **JetBrains 侧 `fs/previewDiff` / `open/show` 未实现**（返回 `-32001`）：
    改动不另开窗口，直接在审批弹窗里给逐行 diff 预览。

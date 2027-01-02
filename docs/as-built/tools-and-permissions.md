@@ -351,7 +351,8 @@ Core 只发 `terminal/run`，进程起在壳那边（Core 不许 `child_process`
 | 读流 | `stdout`/`stderr` 分流，`close` 才收尾（尾行不丢） | 分流，各一个 daemon 线程（避免管道写满死锁） |
 | 有界累积 | 每流上限 `maxOutputBytes*4`，超出停累积并 `truncated=true` | 同左（`BoundedSink`） |
 | 超时 | 先 SIGTERM，宽限 2s 再 SIGKILL；`timedOut=true` | `destroy()` → 2s → `destroyForcibly()`；`timedOut=true` |
-| 退出码 | 正常退出原样传；信号退出 `null` | 正常退出 `exitValue()`；超时路径 `null` |
+| 退出码 | 正常退出原样传；信号/超时/取消退出 `null` | 正常退出 `exitValue()`；超时/取消路径 `null` |
+| 回合取消 | `terminal/cancel` 在请求注册表找到控制器，先 SIGTERM，宽限 2s 再 SIGKILL；已取消请求不 spawn | 读帧线程把 `terminal/cancel` 登记到对应 `terminalId`；worker 启动前已取消则不 spawn，运行中 `destroy()` 后宽限强杀 |
 | `interactiveDetected` | **启发式**：超时且输出末尾像提示符，或命令是裸交互程序 | 同左（各自实现，断言各自钉住） |
 
 **输出脱敏先于截断**：壳侧在返回 `terminal/run` 前，用原始环境里敏感变量（按变量名识别）的非空值作为已知秘密，对
@@ -368,14 +369,16 @@ API key 加入已知秘密；壳侧只有在能拿到原始环境值时才做值
 多字节字符按字节切且不留 `U+FFFD`。
 
 **结果里的诚实字段**（会写进回灌给模型的结果）：
-`exitCode`（`null` 就是拿不到，不是 0）、`ok`（仅当 `exitCode === 0`）、
-`timedOut`、`interactiveDetected`、`truncated`、`redacted`、`stdoutBytes/stderrBytes`、`notes[]`——
+`exitCode`（`null` 就是拿不到，不是 0）、`ok`（仅当 `exitCode === 0` 且未取消）、
+`timedOut`、`cancelled`、`interactiveDetected`、`truncated`、`redacted`、`stdoutBytes/stderrBytes`、`notes[]`——
 超时会写"输出可能不完整"，信号终止会写"不要当成成功"，
+取消会写"用户取消了这一轮，命令已被终止；输出可能不完整"，
 看起来在等输入会写"改用非交互参数（-y/--yes/--no-pager）"，
 发生脱敏会写"输出中的常见凭据/已知敏感值已脱敏；无法保证覆盖任意编码或自定义格式"。
 
 已知边界（别当成已解决）：
 - **没在真 IDE / 真项目里跑过**：只有纯逻辑单测 + 编译/打包证据
+- 回合取消联动（`terminal/cancel` + 子进程终止）已在协议/Core/两端纯逻辑单测与 Kotlin 编译中覆盖，但**没在真 IDE 里点过取消按钮**；Windows 上取消的强杀行为也无真机数据
 - `interactiveDetected` 是启发式，会漏报也会误报；不是 TTY 检测
 - 命令**不进** IDE 的集成终端：用户看不到历史、拿不到集成终端的环境差异；
   JetBrains 侧终端命令在专用的单线程 worker 上执行，读帧循环不再被长命令占住；

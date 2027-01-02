@@ -41,6 +41,7 @@ import {
   type ProviderEntry,
   type ProviderListResult,
   type SessionLoadResult,
+  TerminalCancelParams,
   type TerminalResult,
   type ToolInvokeResult,
   type ToolName,
@@ -112,6 +113,8 @@ export class CoreClient {
   private readonly stores = new Map<string, CheckpointStore>()
   /** 会话存储按工作区隔离，避免不同项目的 sess_1 互相覆盖 */
   private storageScope = ''
+  /** 正在执行的 terminal/run：按 Core 生成的 terminalId 关联取消信号 */
+  private readonly activeTerminals = new Map<string, AbortController>()
   private readonly eventListeners = new Set<(evt: Event) => void>()
 
   constructor(private readonly opts: CoreClientOptions) {}
@@ -404,6 +407,10 @@ export class CoreClient {
         const evt = msg['params'] as Event
         this.opts.onEvent(evt)
         for (const listener of this.eventListeners) listener(evt)
+      } else if (method === Methods.terminalCancel) {
+        const parsed = TerminalCancelParams.safeParse(msg['params'])
+        if (parsed.success) this.cancelTerminal(parsed.data.terminalId)
+        else this.opts.output.appendLine('[terminal] 收到不合法的 terminal/cancel，已忽略')
       }
       return
     }
@@ -481,7 +488,29 @@ export class CoreClient {
     }
   }
 
+  /** 取消一条正在执行的 terminal/run；不存在的 id 直接忽略（可能刚结束）。 */
+  private cancelTerminal(terminalId: string): void {
+    const controller = this.activeTerminals.get(terminalId)
+    if (controller !== undefined) controller.abort()
+  }
+
+  private async terminalRunOp(
+    op: Extract<EditorOp, { op: 'terminal/run' }>,
+  ): Promise<TerminalResult> {
+    // 必须在第一个 await 之前登记：terminal/run 与 terminal/cancel 是两条独立的帧，
+    // 取消可能在本条 op 做 cwd 校验时就到达。
+    const controller = new AbortController()
+    if (op.terminalId !== undefined) this.activeTerminals.set(op.terminalId, controller)
+    try {
+      await this.assertEditorOpAllowed(op)
+      return await this.terminalRun(op, controller.signal)
+    } finally {
+      if (op.terminalId !== undefined) this.activeTerminals.delete(op.terminalId)
+    }
+  }
+
   private async handleEditorOp(op: EditorOp): Promise<unknown> {
+    if (op.op === 'terminal/run') return await this.terminalRunOp(op)
     await this.assertEditorOpAllowed(op)
     switch (op.op) {
       case 'fs/stat':
@@ -502,8 +531,6 @@ export class CoreClient {
         return this.fsGlob(op) as Promise<FsGlobResult>
       case 'diagnostics/get':
         return this.diagnosticsGet(op.paths) as Promise<DiagnosticsResult>
-      case 'terminal/run':
-        return this.terminalRun(op) as Promise<TerminalResult>
       case 'storage/read':
         return this.storageRead(op.key)
       case 'storage/write':
@@ -898,12 +925,15 @@ export class CoreClient {
   // 行为（超时/信号/有界累积/交互式启发式）全在 terminal.ts 里，那部分能用假进程单测；
   // 这里只做两件事：把 cwd 收口到工作区内，以及把 node:child_process 递进去。
 
-  private async terminalRun(op: {
-    command: string
-    cwd: string
-    timeoutMs: number
-    maxOutputBytes: number
-  }): Promise<TerminalResult> {
+  private async terminalRun(
+    op: {
+      command: string
+      cwd: string
+      timeoutMs: number
+      maxOutputBytes: number
+    },
+    signal: AbortSignal,
+  ): Promise<TerminalResult> {
     const cwd = this.resolveCwd(op.cwd)
     const host: TerminalHost = {
       // extensionKind=workspace：Remote-SSH/Dev Container 下这里跑在远端，
@@ -934,15 +964,20 @@ export class CoreClient {
         }
       },
     }
-    const result = await runTerminal(host, {
-      command: op.command,
-      cwd,
-      timeoutMs: op.timeoutMs,
-      maxOutputBytes: op.maxOutputBytes,
-    })
+    const result = await runTerminal(
+      host,
+      {
+        command: op.command,
+        cwd,
+        timeoutMs: op.timeoutMs,
+        maxOutputBytes: op.maxOutputBytes,
+      },
+      { signal },
+    )
     this.opts.output.appendLine(
       `[terminal] ${op.command}（cwd=${cwd}）→ exit=${String(result.exitCode)}` +
-        `${result.timedOut ? ' 超时' : ''}${result.truncated ? ' 输出已截断' : ''}` +
+        `${result.timedOut ? ' 超时' : ''}${result.cancelled ? ' 已取消' : ''}` +
+        `${result.truncated ? ' 输出已截断' : ''}` +
         `${result.interactiveDetected ? ' 疑似交互式' : ''}`,
     )
     return result

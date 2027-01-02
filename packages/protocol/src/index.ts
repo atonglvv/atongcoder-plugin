@@ -370,6 +370,9 @@ export const EditorOp = z.discriminatedUnion('op', [
   z.object({ op: z.literal('fs/previewDiff'), diff: Diff }), // 只预览不落盘
   z.object({
     op: z.literal('terminal/run'),
+    // Core 生成的本次终端调用 id。壳据此把后续 `terminal/cancel` 通知对到这条命令；
+    // 可选是为了兼容尚未实现取消的旧壳，但 Core 会始终带上。
+    terminalId: z.string().min(1).max(200).optional(),
     command: z.string(),
     cwd: z.string(),
     timeoutMs: z.number().int().default(120_000),
@@ -528,8 +531,14 @@ export const TerminalResult = z.object({
   interactiveDetected: z.boolean().default(false),
   /** 壳侧是否已经对输出做过脱敏（Core 仍会再做一次模式/已知模型密钥脱敏） */
   redacted: z.boolean().default(false),
+  /** 用户取消导致命令被壳主动终止；此时不把退出码 0 当成成功 */
+  cancelled: z.boolean().default(false),
 })
 export type TerminalResult = z.infer<typeof TerminalResult>
+
+/** Core → 壳通知：取消一条仍在运行的 `terminal/run`（按 terminalId 关联，无响应） */
+export const TerminalCancelParams = z.object({ terminalId: z.string().min(1).max(200) })
+export type TerminalCancelParams = z.infer<typeof TerminalCancelParams>
 
 // ─────────────────────────────────────────────────────────────
 // 5.1 工具（M1 · 只读工具先落地）
@@ -1062,6 +1071,7 @@ export const Methods = {
   event: 'event',
   requestPermission: 'request/permission',
   requestEditor: 'request/editor',
+  terminalCancel: 'terminal/cancel',
 } as const
 
 export type MethodName = (typeof Methods)[keyof typeof Methods]
