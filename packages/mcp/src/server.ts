@@ -21,7 +21,12 @@ import {
 } from 'node:fs'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 
-import { sensitivePathReason } from '@vibecoding/protocol'
+import {
+  effectivePolicyTools,
+  sensitivePathReason,
+  type Policy,
+  type ToolName,
+} from '@vibecoding/protocol'
 
 export const MCP_SERVER_VERSION = '0.1.0'
 const SUPPORTED_PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-19', '2024-11-05']
@@ -42,6 +47,11 @@ const IGNORED_DIRS = new Set([
 export interface McpServerOptions {
   workspace: string
   allowWrite?: boolean
+  /** 由入口加载并校验后的企业策略；Server 本身不读文件 */
+  policy?: Policy
+  policySource?: string
+  /** 实际策略文件路径，仅用于禁止 write_file 改写该文件 */
+  policyPath?: string
 }
 
 export interface JsonRpcResponse {
@@ -65,15 +75,48 @@ function isWithin(root: string, target: string): boolean {
 export class McpServer {
   private readonly root: string
   private readonly allowWrite: boolean
+  private readonly policy: Policy | undefined
+  private readonly policySource: string | undefined
+  private readonly policyPath: string | undefined
+  private readonly policyRealPath: string | undefined
   private initialized = false
 
   constructor(options: McpServerOptions) {
     this.root = realpathSync(resolve(options.workspace))
     this.allowWrite = options.allowWrite === true
+    this.policy = options.policy
+    this.policySource = options.policySource
+    this.policyPath = options.policyPath === undefined ? undefined : resolve(options.policyPath)
+    try {
+      this.policyRealPath = this.policyPath === undefined ? undefined : realpathSync(this.policyPath)
+    } catch {
+      this.policyRealPath = this.policyPath
+    }
+  }
+
+  private policyAllows(tool: ToolName): boolean {
+    if (this.policy === undefined) return true
+    if (!effectivePolicyTools(this.policy).includes(tool)) return false
+    // MCP 没有显式 mode；write_file 视为写操作，只在策略允许 act/yolo 时保留
+    if (
+      tool === 'write_file' &&
+      this.policy.allowedModes !== undefined &&
+      !this.policy.allowedModes.some((m) => m !== 'plan')
+    ) {
+      return false
+    }
+    return true
+  }
+
+  private isPolicyFile(path: string): boolean {
+    const rel = relative(this.root, path).split(sep).join('/')
+    if (rel === '.vibecoding/policy.json' || rel.endsWith('/.vibecoding/policy.json')) return true
+    if (this.policyPath === undefined) return false
+    return path === this.policyPath || path === this.policyRealPath
   }
 
   private denySensitive(path: string, label: string): void {
-    const reason = sensitivePathReason(path)
+    const reason = sensitivePathReason(path, this.policy?.sensitivePaths)
     if (reason !== undefined) {
       throw new ToolError(`敏感路径禁止访问：${label}（${reason}）`)
     }
@@ -163,7 +206,7 @@ export class McpServer {
         },
       },
     ]
-    if (this.allowWrite) {
+    if (this.allowWrite && this.policyAllows('write_file')) {
       list.push({
         name: 'write_file',
         description:
@@ -180,7 +223,7 @@ export class McpServer {
         },
       })
     }
-    return list
+    return list.filter((t) => this.policyAllows(t['name'] as ToolName))
   }
 
   async handle(raw: unknown): Promise<JsonRpcResponse | null> {
@@ -217,9 +260,13 @@ export class McpServer {
             protocolVersion: version,
             capabilities: { tools: {} },
             serverInfo: { name: 'vibecoding-mcp', version: MCP_SERVER_VERSION },
-            instructions: this.allowWrite
-              ? '工作区只读/写入工具已就绪（写入需 baseVersion）。不提供终端执行。'
-              : '工作区只读工具已就绪（未开启 --allow-write）。不提供终端执行。',
+            instructions:
+              (this.allowWrite
+                ? '工作区只读/写入工具已就绪（写入需 baseVersion）。不提供终端执行。'
+                : '工作区只读工具已就绪（未开启 --allow-write）。不提供终端执行。') +
+              (this.policy === undefined
+                ? ''
+                : ` 企业策略已生效（${this.policySource ?? 'unknown'}）：工具和敏感路径可能受限。`),
           },
         }
       }
@@ -262,8 +309,13 @@ export class McpServer {
   }
 
   private async callTool(name: string, args: Record<string, unknown>): Promise<string> {
+    const known: readonly string[] = ['read_file', 'list_dir', 'search_files', 'write_file']
+    if (!known.includes(name)) throw new ToolError(`未知工具：${name}`)
     if (name === 'write_file' && !this.allowWrite) {
       throw new ToolError('write_file 未启用：启动 MCP server 时加 --allow-write 才会暴露')
+    }
+    if (!this.policyAllows(name as ToolName)) {
+      throw new ToolError(`企业策略禁止使用工具：${name}`)
     }
     if (name === 'read_file') return this.readFile(args)
     if (name === 'list_dir') return this.listDir(args)
@@ -295,7 +347,13 @@ export class McpServer {
     if (!stat.isDirectory()) throw new ToolError('list_dir 只能列目录')
     const dirRel = relative(this.root, path).split(sep).join('/')
     const entries = readdirSync(path, { withFileTypes: true })
-      .filter((e) => sensitivePathReason(dirRel === '' ? e.name : `${dirRel}/${e.name}`) === undefined)
+      .filter(
+        (e) =>
+          sensitivePathReason(
+            dirRel === '' ? e.name : `${dirRel}/${e.name}`,
+            this.policy?.sensitivePaths,
+          ) === undefined,
+      )
       .sort((a, b) => {
         if (a.isDirectory() !== b.isDirectory()) return a.isDirectory() ? -1 : 1
         return a.name.localeCompare(b.name)
@@ -351,7 +409,7 @@ export class McpServer {
         if (entry.isSymbolicLink()) continue
         const full = join(dir, entry.name)
         const rel = relative(this.root, full).split(sep).join('/')
-        if (sensitivePathReason(rel) !== undefined) continue
+        if (sensitivePathReason(rel, this.policy?.sensitivePaths) !== undefined) continue
         if (entry.isDirectory()) {
           if (IGNORED_DIRS.has(entry.name)) continue
           if (!isWithin(this.root, full)) continue
@@ -377,6 +435,9 @@ export class McpServer {
     const content = args['content']
     if (typeof content !== 'string') throw new ToolError('参数 content 必须是字符串')
     const path = this.resolvePath(pathArg)
+    if (this.isPolicyFile(path)) {
+      throw new ToolError('策略文件不允许由 Agent 改写')
+    }
     let exists = false
     let existingBytes: Buffer | null = null
     try {

@@ -152,3 +152,38 @@ test('官方 MCP SDK Client：--allow-write 乐观锁与符号链接越界', asy
     rmSync(outside, { recursive: true, force: true })
   }
 })
+
+test('官方 MCP SDK Client：企业策略文件限制工具、敏感路径并保护策略文件', async () => {
+  const root = workspace()
+  mkdirSync(join(root, '.vibecoding'))
+  mkdirSync(join(root, 'private'))
+  writeFileSync(join(root, 'private/secret.txt'), 'PRIVATE_TOP\n')
+  writeFileSync(
+    join(root, '.vibecoding/policy.json'),
+    JSON.stringify({
+      version: 1,
+      allowedTools: ['read_file', 'write_file'],
+      sensitivePaths: ['private'],
+    }),
+  )
+  const client = await connect(root, true)
+  try {
+    const tools = await client.listTools()
+    assert.deepEqual(tools.tools.map((t) => t.name).sort(), ['read_file', 'write_file'])
+    const denied = await client.callTool({ name: 'list_dir', arguments: { path: '.' } })
+    assert.equal(denied.isError, true)
+    assert.match(denied.content[0].text, /企业策略禁止使用工具：list_dir/)
+    const sensitive = await client.callTool({ name: 'read_file', arguments: { path: 'private/secret.txt' } })
+    assert.equal(sensitive.isError, true)
+    assert.match(sensitive.content[0].text, /敏感路径/)
+    const policyWrite = await client.callTool({
+      name: 'write_file',
+      arguments: { path: '.vibecoding/policy.json', content: '{}' },
+    })
+    assert.equal(policyWrite.isError, true)
+    assert.match(policyWrite.content[0].text, /策略文件不允许由 Agent 改写/)
+  } finally {
+    await client.close()
+    rmSync(root, { recursive: true, force: true })
+  }
+})

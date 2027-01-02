@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 
 import { McpServer } from '../dist/server.js'
+import { loadPolicyFile } from '../dist/policy.js'
 
 function tempWorkspace() {
   const root = mkdtempSync(join(tmpdir(), 'vibecoding-mcp-'))
@@ -134,6 +135,95 @@ test('非法正则与未知工具返回工具错误', async () => {
     const unknown = await call(server, 17, 'nope', {})
     assert.equal(unknown.result.isError, true)
     assert.match(unknown.result.content[0].text, /未知工具/)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+
+test('企业策略：过滤工具、模式限制写入、追加敏感路径并保护策略文件', async () => {
+  const root = tempWorkspace()
+  try {
+    mkdirSync(join(root, 'private'))
+    writeFileSync(join(root, 'private/secret.txt'), 'PRIVATE_TOP\n')
+    mkdirSync(join(root, '.vibecoding'))
+    writeFileSync(join(root, '.vibecoding/policy.json'), JSON.stringify({
+      version: 1,
+      allowedTools: ['read_file', 'write_file'],
+      sensitivePaths: ['private'],
+    }), { encoding: 'utf8' })
+    const loaded = loadPolicyFile(root, {})
+    assert.equal(loaded.error, undefined)
+    assert.equal(loaded.source, 'workspace:.vibecoding/policy.json')
+
+    const server = new McpServer({
+      workspace: root,
+      allowWrite: true,
+      policy: loaded.policy,
+      policySource: loaded.source,
+      policyPath: loaded.path,
+    })
+    const initRes = await server.handle({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } })
+    assert.equal(initRes.error, undefined)
+    assert.match(initRes.result.instructions, /企业策略已生效/)
+    const list = await server.handle({ jsonrpc: '2.0', id: 20, method: 'tools/list' })
+    assert.deepEqual(list.result.tools.map((t) => t.name), ['read_file', 'write_file'])
+
+    const deniedList = await call(server, 22, 'list_dir', { path: '.' })
+    assert.equal(deniedList.result.isError, true)
+    assert.match(deniedList.result.content[0].text, /企业策略禁止使用工具：list_dir/)
+    const sensitive = await call(server, 23, 'read_file', { path: 'private/secret.txt' })
+    assert.equal(sensitive.result.isError, true)
+    assert.match(sensitive.result.content[0].text, /敏感路径/)
+    const policyWrite = await call(server, 24, 'write_file', { path: '.vibecoding/policy.json', content: 'x' })
+    assert.equal(policyWrite.result.isError, true)
+    assert.match(policyWrite.result.content[0].text, /策略文件不允许由 Agent 改写/)
+
+    const planPolicy = { version: 1, allowedTools: ['read_file', 'write_file'], allowedModes: ['plan'] }
+    const planServer = new McpServer({ workspace: root, allowWrite: true, policy: planPolicy })
+    await init(planServer)
+    const planList = await planServer.handle({ jsonrpc: '2.0', id: 25, method: 'tools/list' })
+    assert.deepEqual(planList.result.tools.map((t) => t.name), ['read_file'])
+    const planWrite = await call(planServer, 26, 'write_file', { path: 'src/a.ts', content: 'x' })
+    assert.equal(planWrite.result.isError, true)
+    assert.match(planWrite.result.content[0].text, /企业策略禁止使用工具：write_file/)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('企业策略加载：显式文件缺失与默认文件非法都 fail closed', () => {
+  const root = tempWorkspace()
+  try {
+    const missing = loadPolicyFile(root, { VIBECODING_POLICY_FILE: 'missing.json' })
+    assert.match(missing.error, /策略文件不存在/)
+    assert.equal(missing.policy, undefined)
+    mkdirSync(join(root, '.vibecoding'))
+    writeFileSync(join(root, '.vibecoding/policy.json'), '{not json')
+    const bad = loadPolicyFile(root, {})
+    assert.match(bad.error, /不是合法 JSON/)
+    writeFileSync(join(root, '.vibecoding/policy.json'), JSON.stringify({ version: 1, unknown: true }))
+    assert.match(loadPolicyFile(root, {}).error, /策略文件不合法/)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('stdio 入口：企业策略加载失败时退出且不提供工具', async () => {
+  const { spawn } = await import('node:child_process')
+  const { fileURLToPath } = await import('node:url')
+  const entry = fileURLToPath(new URL('../dist/index.js', import.meta.url))
+  const root = tempWorkspace()
+  try {
+    const child = spawn(process.execPath, [entry, '--workspace', root], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env, VIBECODING_POLICY_FILE: 'missing.json' },
+    })
+    let stderr = ''
+    child.stderr.on('data', (c) => (stderr += c.toString('utf8')))
+    const code = await new Promise((resolve) => child.on('close', resolve))
+    assert.equal(code, 1)
+    assert.match(stderr, /企业策略加载失败/)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

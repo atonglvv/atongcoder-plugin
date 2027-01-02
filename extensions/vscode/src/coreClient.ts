@@ -54,7 +54,7 @@ import { CheckpointStore, type CheckpointHost } from './checkpoints.js'
 import { getDiagnostics, type DiagnosticsHost, type RawDiagnostic } from './diagnostics.js'
 import { globFiles, listDirectory, searchFiles, type FileOpsHost } from './fileOps.js'
 import { resolveTerminalCwd, runTerminal, type TerminalHost } from './terminal.js'
-import { loadPolicyFile } from './policy.js'
+import { loadPolicyFile, nativeChatAllowed as policyAllowsNativeChat } from './policy.js'
 
 export type Platform =
   | 'win32-x64'
@@ -331,6 +331,11 @@ export class CoreClient {
   }): Promise<ProviderEntry> {
     const res = (await this.request(Methods.providerConfigure, params)) as ProviderConfigureResult
     return res.entry
+  }
+
+  /** 企业策略生效时，原生 Chat 不暴露 Vibecoding 模型（fail closed） */
+  nativeChatAllowed(): boolean {
+    return policyAllowsNativeChat(this.policySummary)
   }
 
   /** 策略限制下用于新建会话的模式：优先 act，被禁则取策略允许的第一档 */

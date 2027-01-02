@@ -8,7 +8,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-const { loadPolicyFile, locatePolicyFile } = createRequire(import.meta.url)('../out/policy.cjs')
+const { loadPolicyFile, locatePolicyFile, nativeChatAllowed } = createRequire(import.meta.url)('../out/policy.cjs')
 
 function withWorkspace(fn) {
   const root = mkdtempSync(join(tmpdir(), 'vibecoding-policy-'))
@@ -83,4 +83,15 @@ test('策略文件必须不超过 1 MiB', () => {
     const loaded = loadPolicyFile([root], { VIBECODING_POLICY_FILE: 'big.json' })
     assert.match(loaded.error, /1 MiB/)
   })
+})
+
+test('企业策略生效时原生 Chat 通道 fail closed', () => {
+  assert.equal(nativeChatAllowed(undefined), true)
+  assert.equal(nativeChatAllowed({
+    source: 'workspace:.vibecoding/policy.json',
+    allowedModes: ['plan', 'act', 'yolo'],
+    allowedTools: ['read_file'],
+    allowTerminal: true,
+    sensitivePaths: [],
+  }), false)
 })

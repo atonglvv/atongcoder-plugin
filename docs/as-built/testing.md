@@ -102,9 +102,10 @@ diff 预览、审批策略抽成不碰 IDE API 的 `WritePlan` / `ApprovalPolicy
 
 - protocol：`policy.test.ts` 5 项（schema/默认语义、非法配置拒绝、摘要与 `allowTerminal` 合并、策略追加敏感路径与终端扫描）。
 - Core：`permission.test.ts` 7 项企业策略断言（工具/模式/终端限制、敏感路径在 yolo 下硬拒绝、策略文件写保护），`context.test.ts` 与 `index.test.ts` 各 1 项策略路径过滤，`e2e.test.ts` 4 项（握手摘要与模式拒绝、`tool/invoke` 敏感路径、模型工具定义过滤、实际策略文件写保护）。
-- VS Code：`policy.test.mjs` 6 项真实临时文件测试（默认/环境变量定位、显式缺失与默认非法 fail closed、1 MiB 上限、返回实际路径）。
+- VS Code：`policy.test.mjs` 7 项真实临时文件测试（默认/环境变量定位、显式缺失与默认非法 fail closed、1 MiB 上限、返回实际路径、策略生效时原生 Chat fail closed）。
 - JetBrains：`PolicyCheck.kt` 5 项纯逻辑检查，纳入 `pnpm check:jb`。
-- **未验证**：真 IDE 启动时加载策略、用户看到错误提示、修改策略后的重启生效与 VS Code 原生 Chat / MCP 的边界；这些只有单元/Core e2e 证据，没有真机手测。
+- MCP：`mcp.test.mjs` 策略 3 项（工具/模式/敏感路径/写保护、默认非法 fail closed、入口加载失败退出）+ `client.test.mjs` 1 项官方 MCP SDK 真实子进程策略验证；MCP 共 14 项。
+- **未验证**：真 IDE 启动时加载策略、用户看到错误提示、修改策略后的重启生效，以及 VS Code 原生 Chat 隐藏逻辑在真实界面里的表现；这些只有单元/Core e2e/MCP 真实进程证据，没有真 IDE 手测。
 
 ### Core e2e 覆盖的关键路径（当前 48 项测试）
 

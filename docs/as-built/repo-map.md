@@ -65,17 +65,18 @@ vibecoding/
 
 | 文件 | 行数 | 干什么 |
 |---|---|---|
-| `src/server.ts` | — | MCP JSON-RPC 处理器：initialize / tools/list / tools/call / ping；read_file、list_dir、search_files（默认只读），`--allow-write` 时加 write_file（baseVersion 乐观锁）；工作区路径与符号链接逃逸检查 |
+| `src/server.ts` | — | MCP JSON-RPC 处理器：initialize / tools/list / tools/call / ping；read_file、list_dir、search_files（默认只读），`--allow-write` 时加 write_file（baseVersion 乐观锁）；工作区路径与符号链接逃逸检查、企业策略工具过滤/敏感路径/策略文件写保护 |
 | `src/index.ts` | — | stdio 入口：换行分隔 JSON-RPC，日志只进 stderr；`--workspace`、`--allow-write`、`--version` |
-| `test/mcp.test.mjs` | 7 | 初始化/工具列表/读写工具/路径越界/符号链接/乐观锁/错误处理 |
-| `test/client.test.mjs` | 3 | 官方 `@modelcontextprotocol/sdk` Client + StdioClientTransport 真实子进程：initialize/tools/list/tools/call、只读拒绝写入、--allow-write 乐观锁、符号链接越界、敏感路径读写/列表/检索拒绝 |
+| `src/policy.ts` | — | MCP 企业策略加载：`VIBECODING_POLICY_FILE` 优先，否则工作区 `.vibecoding/policy.json`；严格校验、1 MiB 上限、失败即退出（与双端壳同规则） |
+| `test/mcp.test.mjs` | 10 | 初始化/工具列表/读写工具/路径越界/符号链接/乐观锁/错误处理、企业策略过滤/敏感路径/写保护、默认非法 fail closed、入口加载失败退出 |
+| `test/client.test.mjs` | 4 | 官方 `@modelcontextprotocol/sdk` Client + StdioClientTransport 真实子进程：initialize/tools/list/tools/call、只读拒绝写入、--allow-write 乐观锁、符号链接越界、敏感路径读写/列表/检索拒绝、企业策略文件限制工具/敏感路径/策略文件写保护 |
 
 ### extensions/vscode（约 930 行）
 
 | 文件 | 行数 | 干什么 |
 |---|---|---|
 | `src/extension.ts` | — | 激活入口：注册命令（含 `vibecoding.inlineEdit`：输入指令 → Core 改写 → `vscode.diff` 预览 → 明确确认后 `WorkspaceEdit` 应用）、`LanguageModelChatProvider`（`vendor: vibecoding`）、6 个只读 `LanguageModelTool`、文档编辑监听（300ms 防抖发 `editor/changed`） |
-| `src/policy.ts` | — | 企业策略定位/读取/严格校验：`VIBECODING_POLICY_FILE` 优先，否则首个工作区 `.vibecoding/policy.json`；1 MiB 上限，缺失/非法 fail closed |
+| `src/policy.ts` | — | 企业策略定位/读取/严格校验：`VIBECODING_POLICY_FILE` 优先，否则首个工作区 `.vibecoding/policy.json`；1 MiB 上限，缺失/非法 fail closed；导出 `nativeChatAllowed`（策略生效时隐藏原生 Chat 的 Vibecoding 模型） |
 | `src/coreClient.ts` | — | 起子进程、**读取并校验企业策略文件（启动前 fail closed）**、**幂等懒启动 `ensureStarted()`**、握手、请求/响应配对、**实现 `request/editor` 的 `fs/*` / `diagnostics/get` / `terminal/run` / `checkpoint/*` / `open/show`**、`terminal/cancel` 按 `terminalId` 触发 AbortController、`fs/write` 乐观锁、每个 editor op 的敏感路径词法 + realpath/最近父目录检查 |
 | `src/terminal.ts` | 423 | `terminal/run` 的纯逻辑（不 import vscode）：`buildSpawn`（posix / win32 `cmd /d /s /c`）、环境清洗、`resolveTerminalCwd`（词法+realpath）、有界累积、超时/取消 SIGTERM→2s→SIGKILL、`cancelled` 结果、交互式启发式 |
 | `src/fileOps.ts` | 349 | 列目录 / 检索 / `fs/glob` 的纯逻辑；自写遍历并应用 `.gitignore`、花括号 glob 与内置跳过目录；敏感路径在隐藏/忽略/计数前排除（注入 `readDirectory`/`readFile` 以便纯 node 单测） |

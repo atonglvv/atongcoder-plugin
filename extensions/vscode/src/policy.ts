@@ -11,7 +11,7 @@
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
 
-import { Policy, type Policy as PolicyType } from '@vibecoding/protocol'
+import { Policy, type Policy as PolicyType, type PolicySummary } from '@vibecoding/protocol'
 
 export const POLICY_ENV = 'VIBECODING_POLICY_FILE'
 export const WORKSPACE_POLICY_PATH = '.vibecoding/policy.json'
@@ -95,4 +95,12 @@ export function loadPolicyFile(
     return { error: `策略文件不合法 ${location.path}：${detail}` }
   }
   return { policy: parsed.data, source: location.source, path: location.path }
+}
+
+/**
+ * 企业策略生效时，VS Code 原生 Chat 的写入/终端工具由 VS Code 自己执行，Core 无法对其裁决，
+ * 因此 fail closed：不再向原生 Chat 暴露 Vibecoding 模型。
+ */
+export function nativeChatAllowed(summary: PolicySummary | undefined): boolean {
+  return summary === undefined
 }

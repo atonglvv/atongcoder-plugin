@@ -7,6 +7,15 @@
 
 ## [Unreleased]
 
+### 新增（企业策略边界补齐）
+
+- MCP server：新增 `packages/mcp/src/policy.ts` 加载与双端壳同规则的策略文件（环境变量优先、工作区默认、严格校验、1 MiB、失败退出）；`tools/list` 按 `allowedTools` 过滤，`allowedModes` 仅 `plan` 时不暴露 `write_file`，策略敏感路径进入读取/列目录/检索/写入与遍历过滤，Agent 写入策略文件被拒绝；`initialize` 说明企业策略已生效
+- VS Code：企业策略生效时原生 Chat 不再列出 Vibecoding 模型，`provideLanguageModelChatResponse` 直接拒绝，避免 VS Code 自己执行的写入/终端工具绕过 Core；`policy.ts` 新增 `nativeChatAllowed` 纯函数并测试
+- 测试：MCP 14（新增 4，含官方 MCP SDK 真实子进程策略验证与入口 fail closed）；VS Code policy 7（新增 1，扩展 90）
+- 文档同步：README、CHANGELOG、工具与权限、架构、测试策略、仓库地图、路线图
+- **验证边界**：MCP 无会话模式和终端，`allowedModes` 仅用于收紧 `write_file`；策略仍无热更新；VS Code 原生 Chat 隐藏逻辑只有纯函数断言与构建验证，未在真 IDE 界面确认；其余真机手测未做
+- 全量本地验证：`pnpm verify`、`pnpm check:jb`、`pnpm golden:replay` 均已重新跑通
+
 ### 新增（企业集中策略文件）
 
 - 协议：新增严格 schema 的 `Policy`（`version:1`、`allowedModes`、`allowedTools`、`allowTerminal`、`sensitivePaths`）与 `PolicySummary`；`initialize` 增加 `policy` / `policySource` / `policyPath`，结果回显生效摘要；新增 `effectivePolicyModes` / `effectivePolicyTools` / `policyAllowsTool` / `summarizePolicy`；`sensitivePathReason` 与终端命令静态扫描支持策略追加路径；protocol 141 项测试（新增 policy 5 项）

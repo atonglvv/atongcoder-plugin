@@ -135,7 +135,9 @@ base64/编码、别名、shell 函数、脚本或外部程序间接读取；子�
 - **Core 裁决**：`session/create` 与 `session/load` 拒绝未授权模式；发给模型的工具定义按 `allowedTools`/`allowTerminal` 过滤；`PermissionEngine` 在路径/敏感/终端规则之前再次拒绝未授权工具与模式；策略敏感路径进入权限引擎、编辑器网关结果过滤、上下文构建、L1 索引枚举与终端命令静态扫描。
 - **双端壳**：VS Code（`extensions/vscode/src/policy.ts`）与 JetBrains（`Policy.kt`）都按同样规则读取/校验，在 `initialize` 传 `policy`、`policySource` 与 `policyPath`；会话默认模式取策略允许的 `act` 或第一档。握手回显 `policy` 摘要。
 - **策略文件保护**：权限引擎拒绝 Agent 写入 `.vibecoding/policy.json` 或壳传入的 `policyPath`；策略文件不在工作区内时还受路径围栏保护。
-- **验证边界**：策略只约束经 Core 的会话工具循环与 `tool/invoke`；**VS Code 原生 Chat 自己执行的写入/终端不读这份策略**，独立 MCP server 也不读。策略在启动/握手时加载，未实现热更新；真 IDE 的手工验证未做。没有策略文件时行为与之前完全一致。
+- **MCP server**：独立进程也读取同一份策略（`packages/mcp/src/policy.ts`，定位/校验规则与双端壳一致）。`tools/list` 只暴露策略允许的工具；`allowedModes` 仅含 `plan` 时即使 `--allow-write` 也不暴露 `write_file`；策略敏感路径进入读取/列目录/检索/写入检查与遍历过滤；Agent 同样不能写入策略文件。加载失败时进程退出（fail closed）。MCP 无会话模式与终端，因此这两项按无操作处理。
+- **VS Code 原生 Chat**：策略生效时 `VibecodingLanguageModelProvider` 不再列出 Vibecoding 模型，`provideLanguageModelChatResponse` 也直接拒绝，防止模型调用 VS Code 自己执行的写入/终端工具绕过 Core 裁决。其他模型若调用 `vibecoding_*` 只读工具，仍由 Core 按策略拒绝或允许。
+- **验证边界**：策略在启动/握手时加载，未实现热更新（MCP 需重启进程，IDE 需重启扩展宿主/Core）；VS Code 原生 Chat 隐藏逻辑只有纯函数断言与构建验证，没有在真 IDE 界面里确认；JetBrains/MCP 的真机手测未做。没有策略文件时行为与之前完全一致。
 
 ## 4. 失败关闭（fail closed）
 

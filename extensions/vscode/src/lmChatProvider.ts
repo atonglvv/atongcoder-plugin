@@ -119,6 +119,11 @@ export class VibecodingLanguageModelProvider implements vscode.LanguageModelChat
     try {
       // 原生 Chat 第一次列模型时懒启动 Core；用户不需要先去面板里发一条消息
       const client = await this.ensureClient()
+      // 企业策略无法约束 VS Code 原生 Chat 自己执行的写入/终端工具：隐藏 Vibecoding 模型，避免绕过。
+      if (!client.nativeChatAllowed()) {
+        this.modelIds = new Map()
+        return []
+      }
       const list = await client.listProviders()
       const models: vscode.LanguageModelChatInformation[] = []
       const next = new Map<string, string>()
@@ -164,6 +169,11 @@ export class VibecodingLanguageModelProvider implements vscode.LanguageModelChat
       client = await this.ensureClient()
     } catch (err) {
       throw new Error(err instanceof Error ? err.message : String(err))
+    }
+    if (!client.nativeChatAllowed()) {
+      throw new Error(
+        '企业策略已生效：Vibecoding 原生 Chat 通道已禁用（无法对其自有写入/终端工具施加策略），请在 Vibecoding 面板中使用',
+      )
     }
 
     const completionId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`

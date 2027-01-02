@@ -2,8 +2,10 @@
 // MCP stdio 入口：一行一个 JSON-RPC 帧（MCP stdio transport 的换行分隔格式）。
 // 日志只允许写 stderr；stdout 只能输出协议帧。
 import { createInterface } from 'node:readline'
+import { resolve } from 'node:path'
 
 import { MCP_SERVER_VERSION, McpServer } from './server.js'
+import { loadPolicyFile } from './policy.js'
 
 interface Args {
   workspace: string
@@ -55,17 +57,32 @@ function main(): void {
     process.exit(0)
   }
 
+  const workspace = resolve(args.workspace)
+  const loadedPolicy = loadPolicyFile(workspace)
+  if (loadedPolicy.error !== undefined) {
+    process.stderr.write(`[mcp] 企业策略加载失败：${loadedPolicy.error}\n`)
+    process.exit(1)
+  }
+
   let server: McpServer
   try {
-    server = new McpServer({ workspace: args.workspace, allowWrite: args.allowWrite })
+    server = new McpServer({
+      workspace,
+      allowWrite: args.allowWrite,
+      policy: loadedPolicy.policy,
+      policySource: loadedPolicy.source,
+      policyPath: loadedPolicy.path,
+    })
   } catch (err) {
     process.stderr.write(`[mcp] 无法打开工作区：${(err as Error).message}\n`)
     process.exit(1)
   }
 
   process.stderr.write(
-    `[mcp] 启动 v${MCP_SERVER_VERSION}，workspace=${args.workspace}，` +
-      `allowWrite=${args.allowWrite ? 'true' : 'false'}\n`,
+    `[mcp] 启动 v${MCP_SERVER_VERSION}，workspace=${workspace}，` +
+      `allowWrite=${args.allowWrite ? 'true' : 'false'}` +
+      (loadedPolicy.policy === undefined ? '' : `，policy=${loadedPolicy.source ?? 'unknown'}`) +
+      '\n',
   )
 
   const rl = createInterface({ input: process.stdin, crlfDelay: Infinity })
